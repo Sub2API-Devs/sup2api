@@ -17,6 +17,7 @@ import UsageCharts from '@/components/stats/UsageCharts.vue'
 import { autoGranularity, browserTZ, formatMs, formatTokens, hitRate, hourAllowed, num, rowTokens, type Granularity, type RankMetric } from '@/components/stats/stats'
 import { useUsageSummary } from '@/views/usage/useUsageSummary'
 import AccountStatusCard from './AccountStatusCard.vue'
+import { throughputFigures } from './throughput'
 import { errorMessage } from '@/utils/errors'
 import { formatMoney, formatNumber } from '@/utils/format'
 
@@ -65,12 +66,11 @@ const cards = computed(() => {
     read: num(today?.cache_read_tokens),
     write: num(today?.cache_creation_tokens),
     hit: h == null ? '—' : (h * 100).toFixed(1) + '%',
-    rpm: num(o?.last_5m.requests) / 5,
-    tpm: num(o?.last_5m.tokens) / 5,
     firstToken: num(today?.first_token_ms_avg),
     latency: num(today?.latency_ms_avg)
   }
 })
+const throughput = computed(() => throughputFigures(overview.value, t))
 const first = computed(() => loadingOverview.value && !overview.value)
 
 // The charts' range: last 7 days by default, automatic granularity.
@@ -154,10 +154,12 @@ watch(() => loadingOverview.value || users.loading.value || groups.loading.value
       <SStatCard :label="t('dashboard.user.hitRate')" :value="cards.hit" :sub="t('dashboard.user.hitRateSub')" icon="check" tone="success" :loading="first" />
       <SStatCard
         :label="t('dashboard.user.performance')"
-        :value="t('dashboard.user.rpm', { n: formatNumber(cards.rpm, 1) })"
-        :sub="t('dashboard.user.tpm', { n: formatTokens(cards.tpm) })"
+        :value="throughput.value"
+        :sub="throughput.sub"
+        :sub2="throughput.sub2"
         icon="cpu"
         tone="accent"
+        data-testid="card-throughput"
         :loading="first"
       />
       <SStatCard

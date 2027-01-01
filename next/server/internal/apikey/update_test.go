@@ -76,7 +76,7 @@ func TestAPIKeyCapsSetByOwner(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, core.KeyLimits{RPM: 0, TPM: 100000, Concurrency: 5}, p.KeyLimits, "absent fields stay, 0 clears")
 
-	for _, body := range []map[string]any{{"rpm_limit": -1}, {"tpm_limit": maxTPM + 1}, {"max_concurrency": maxConcurrency + 1}} {
+	for _, body := range []map[string]any{{"rpm_limit": -1}, {"tpm_limit": core.MaxTPMLimit + 1}, {"max_concurrency": core.MaxConcurrencyLimit + 1}} {
 		status, _ = e.do(e.user, "PATCH", path, body)
 		require.Equal(t, 400, status, body)
 	}

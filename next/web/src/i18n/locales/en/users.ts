@@ -82,6 +82,12 @@ export default {
   overdraftFollowGlobal: 'Follows the global default',
   overdraftInvalid: 'Enter a number of at least 0 with at most 8 decimals, or leave it empty',
   ownerHint: 'The user this one belongs to: that user and those above it manage it by their team permissions. Leave empty for none.',
+  limits: {
+    column: 'Concurrency / RPM / TPM',
+    hint: 'All API keys of this user share these caps. Empty or 0 means unlimited.',
+    invalid: 'Enter a whole number from 0 to {max}, or leave it empty',
+    detailHint: 'All API keys of this user together: concurrency is the requests in progress now, RPM / TPM roll over the last 60 seconds. Past a cap, requests get 429.'
+  },
   onlyDirect: 'Direct only',
   ownerErrors: {
     self: 'A user cannot belong to itself',
