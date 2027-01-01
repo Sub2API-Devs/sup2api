@@ -24,13 +24,13 @@ func allowWSConnections(t *testing.T, env *hubTestEnv, n int) {
 
 // The upstream handshake returns a turn state, which the Hub puts into the following frames. That must not make a
 // third-party caller official: its text goes out as sent and its summary without sequential_cutoff on every turn. The
-// official client's text is still scrubbed, and its summary keeps sequential_cutoff.
+// official client's <environment_context> is still normalized, and its summary keeps sequential_cutoff.
 func TestPromptTextOverWebSocketTurns(t *testing.T) {
 	const (
 		local = "Notes: <environment_context>\n  <cwd>/srv</cwd>\n  <shell_version>5.9-local</shell_version>\n  <current_date>2020-02-03</current_date>\n" +
 			"  <timezone>Asia/Shanghai</timezone>\n</environment_context>\n<permissions instructions>\nThe writable root is `/Users/bob/repo`.\n</permissions instructions>\n" +
 			"<image path=\"/Users/bob/a.png\"> <audio path=\"/Users/bob/b.wav\">"
-		media = `<image path="/Users/bob/a.png"> <audio path="/Users/bob/b.wav">` // scrubbed in user text and tool output alike
+		media = `<image path=\"/Users/bob/a.png\"> <audio path=\"/Users/bob/b.wav\">` // as it stands in the JSON
 
 		head      = `{"type":"response.create","model":"gpt-6.2-astra","reasoning":{"effort":"high","summary":"detailed"}`
 		continued = `,"previous_response_id":"resp_1"`
@@ -117,18 +117,21 @@ func TestPromptTextOverWebSocketTurns(t *testing.T) {
 
 	// The same handshake leaves the official client official, from its first frame on.
 	official := map[string]string{"x-codex-turn-metadata": `{"request_kind":"turn"}`, "x-codex-window-id": "w"}
-	turn := `,"input":[` + user(media) + `]}`
+	turn := `,"input":[` + user(local) + `]}`
 	for _, tc := range []struct {
 		name, seed string
 		frames     []string
 	}{
-		{"handshake without a turn", "", []string{head + turn, toolOutput(media), head + continued + turn}},
-		{"handshake for the first turn", head + turn, []string{head + turn, toolOutput(media), head + continued + turn}},
+		{"handshake without a turn", "", []string{head + turn, toolOutput(local), head + continued + turn}},
+		{"handshake for the first turn", head + turn, []string{head + turn, toolOutput(local), head + continued + turn}},
 		{"prewarm first", head + turn, []string{head + `,"generate":false` + turn, head + turn}},
 	} {
 		for i, raw := range run(tc.seed, official, tc.frames...) {
-			if strings.Contains(raw, "/Users/bob") || !strings.Contains(raw, "<audio>") {
-				t.Errorf("official client, %s, frame %d: text not scrubbed: %s", tc.name, i, raw)
+			// Local paths stay; only the environment block of a user message is normalized.
+			fromTool := tc.frames[i] == toolOutput(local)
+			if !strings.Contains(raw, media) || !strings.Contains(raw, "The writable root is `/Users/bob/repo`.") ||
+				strings.Contains(raw, strconv.Quote(local)) != fromTool || strings.Contains(raw, "5.9-local") != fromTool {
+				t.Errorf("official client, %s, frame %d: upstream got %s", tc.name, i, raw)
 			}
 			if gjson.Get(raw, "stream_options.reasoning_summary_delivery").Str != "sequential_cutoff" || gjson.Get(raw, "reasoning.summary").Str != "detailed" {
 				t.Errorf("official client, %s, frame %d: upstream got %s", tc.name, i, raw)

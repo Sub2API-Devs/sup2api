@@ -132,8 +132,8 @@ func leadingItemsHaveOfficialMarkers(items []gjson.Result) bool {
 }
 
 // isOfficialCodexSender reports whether an official client sent the request, going by the headers and client_metadata
-// alone: anyone can copy an official prompt. Only official text is scrubbed. isOfficialCodexTrack1 also looks at the
-// body, but only picks the layout.
+// alone: anyone can copy an official prompt. Only an official client's <environment_context> is normalized.
+// isOfficialCodexTrack1 also looks at the body, but only picks the layout.
 func isOfficialCodexSender(cm gjson.Result, inboundHeaders map[string]string, hasCodexTurnMeta bool) bool {
 	return hasCodexTurnMeta || hasOfficialCodexHeaderMarkers(cm, inboundHeaders)
 }

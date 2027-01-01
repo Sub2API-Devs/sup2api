@@ -1,7 +1,6 @@
 package wiredisguise
 
 import (
-	"cmp"
 	"encoding/json"
 	"strings"
 
@@ -12,7 +11,7 @@ import (
 
 type preparedPromptSlots struct {
 	track1Official      bool
-	scrubText           bool // official text only: never a third-party prompt, whatever its layout
+	scrubEnvContext     bool // official requests only: never a third-party prompt, whatever its layout
 	slot1Base           []byte
 	slot2Dev            []byte
 	consumedLeadCount   int
@@ -47,8 +46,8 @@ func preparePromptSlots(
 	if isOfficialCodexTrack1(root, cm, inField, inboundHeaders, env, prewarm, isGuardian, memgen, hasCodexTurnMeta, supportsEffortUpdates, reqKind) {
 		res.track1Official = true
 		// Guardian and memory requests are known by official markers; the Hub itself wrote the probes.
-		res.scrubText = officialSender || env.IsProbe
-		res.slot1Base = extractTrack1TopInstructions(d, root, ids, res.scrubText, responsesLite)
+		res.scrubEnvContext = officialSender || env.IsProbe
+		res.slot1Base = extractTrack1TopInstructions(d, root, ids, responsesLite)
 		if len(res.slot1Base) == 0 {
 			res.normalizeLeadBaseAt = findLeadingInputOfficialBase(inField, supportsEffortUpdates)
 		}
@@ -78,7 +77,7 @@ func preparePromptSlots(
 	return res
 }
 
-func extractTrack1TopInstructions(d *jsonedit.Doc, root gjson.Result, ids TurnIdentity, scrubText, responsesLite bool) []byte {
+func extractTrack1TopInstructions(d *jsonedit.Doc, root gjson.Result, ids TurnIdentity, responsesLite bool) []byte {
 	instr := root.Get("instructions")
 	if !instr.Exists() {
 		return nil
@@ -87,14 +86,7 @@ func extractTrack1TopInstructions(d *jsonedit.Doc, root gjson.Result, ids TurnId
 	if instr.Type != gjson.String || instr.Str == "" {
 		return nil
 	}
-	cleaned := instr.Str
-	if scrubText {
-		cleaned = scrubForeignPermissionsWritableRoots(cleaned, runtimeOSForSandbox(cmp.Or(ids.ExplicitSandbox, ids.effectiveSandbox())))
-	}
-	if cleaned == "" || (cleaned != instr.Str && strings.TrimSpace(cleaned) == "") {
-		return nil
-	}
-	return buildBaseInstructionsItem(ids.ThreadID, cleaned, responsesLite)
+	return buildBaseInstructionsItem(ids.ThreadID, instr.Str, responsesLite)
 }
 
 func extractLeadingSystemBaseInstructions(inField gjson.Result, supportsEffortUpdates bool) (string, []string, int) {

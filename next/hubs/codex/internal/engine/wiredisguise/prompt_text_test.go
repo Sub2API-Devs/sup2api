@@ -10,7 +10,8 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/codexprim"
 )
 
-// localText has everything the official scrub rewrites. It does not start like an official prompt.
+// localText has an environment block, which is normalized in the user messages of official clients, and local paths, which
+// nothing rewrites. It does not start like an official prompt.
 const localText = "Notes:\n<environment_context>\n  <cwd>/srv</cwd>\n  <shell>zsh</shell>\n  <shell_version>5.9-local</shell_version>\n" +
 	"  <current_date>2020-02-03</current_date>\n  <timezone>Asia/Shanghai</timezone>\n</environment_context>\n" +
 	"<permissions instructions>\nBe careful. The writable root is `/Users/bob/repo`.\n</permissions instructions>\n" +
@@ -85,69 +86,97 @@ func TestThirdPartyTextIsNeverRewritten(t *testing.T) {
 	}
 }
 
-// officialLeftovers returns what the official scrub should have removed from the prompt.
-func officialLeftovers(sent gjson.Result) (left []string) {
-	for _, local := range []string{"/Users/bob", "5.9-local", "2020-02-03", "Asia/Shanghai"} {
-		if strings.Contains(sent.Get("input").Raw, local) {
-			left = append(left, local)
+// environmentNormalized reports whether the user's localText went out with its environment block normalized and everything
+// around it, the local paths included, as it was.
+func environmentNormalized(sent gjson.Result) bool {
+	before, rest, _ := strings.Cut(localText, "<environment_context>")
+	_, after, _ := strings.Cut(rest, "</environment_context>")
+	const normalized = "<environment_context>\n  <cwd>/srv</cwd>\n  <shell>zsh</shell>\n" +
+		"  <current_date>2026-12-15</current_date>\n  <timezone>Etc/UTC</timezone>\n</environment_context>"
+	return countText(sent.Get("input"), before+normalized+after) == 1
+}
+
+// Nothing rewrites local paths, not even for official clients: image and audio tags and the writable roots go out as sent.
+func TestOfficialLocalPathsGoOutAsSent(t *testing.T) {
+	official := map[string]string{"x-codex-turn-metadata": `{"request_kind":"turn"}`}
+	paths := localText[strings.Index(localText, "<permissions"):]
+	base := "You are Codex, based on GPT-5.\n" + paths
+	part := func(text string) string { return `[{"type":"input_text","text":` + strconv.Quote(text) + `}]` }
+	escaped := strings.NewReplacer("<", `\u003c`, ">", `\u003e`).Replace(part(localText))
+	tab := "<image name=[Image #2]\tpath=\"/Users/bob/c.png\">"
+	for _, tc := range []struct {
+		name, fields string
+		text         string
+		count        int
+	}{
+		{"top-level instructions", `"instructions":` + strconv.Quote(localText) + `,"input":"hi"`, localText, 1},
+		{"top-level base instructions", `"instructions":` + strconv.Quote(base) + `,"input":"hi"`, base, 1},
+		{"leading base instructions", `"input":[{"type":"message","role":"developer","content":` + part(base) + `},{"role":"user","content":"hi"}]`, base, 1},
+		{"only a base message", `"input":{"type":"message","role":"developer","content":` + part(base) + `}`, base, 1},
+		{"developer", `"input":[{"type":"message","role":"developer","content":` + part(localText) + `},{"role":"system","content":` + strconv.Quote(localText) + `}]`, localText, 2},
+		{"user", `"input":[{"type":"message","role":"user","content":` + part(paths) + `},{"role":"user","content":` + strconv.Quote(paths) + `}]`, paths, 2},
+		{"string input", `"input":` + strconv.Quote(paths), paths, 1},
+		{"image tag with a tab", `"input":[{"role":"user","content":` + part(tab) + `}]`, tab, 1},
+		{"tool outputs", `"input":[{"type":"function_call","call_id":"call_1","name":"f","arguments":"{}"},{"type":"function_call_output","call_id":"call_1","output":` + part(localText) + `},` +
+			`{"type":"function_call","call_id":"call_2","name":"f","arguments":"{}"},{"type":"function_call_output","call_id":"call_2","output":` + escaped + `},` +
+			`{"type":"custom_tool_call","call_id":"call_3","name":"c","input":""},{"type":"custom_tool_call_output","call_id":"call_3","content_items":` + part(localText) + `}]`, localText, 3},
+	} {
+		for _, frame := range []struct {
+			name, fields string
+			ws           bool
+		}{
+			{"HTTP", "", false}, {"first frame", "", true}, {"continuation", `,"previous_response_id":"resp_1"`, true}, {"prewarm", `,"generate":false`, true},
+		} {
+			got := shapeClientTurn(t, nativeProtocol(frame.ws), frame.ws, official, `{"model":"gpt-6.2-astra",`+tc.fields+frame.fields+`}`)
+			if n := countText(got.Get("input"), tc.text); n != tc.count {
+				t.Errorf("%s (%s): %d of %d texts unchanged: %s", tc.name, frame.name, n, tc.count, got.Get("input").Raw)
+			}
 		}
 	}
-	return left
 }
 
-// The user text of official requests keeps a permissions block, which belongs to developer messages.
-func officialInput() string {
-	permissions := strings.Index(localText, "<permissions")
-	media := strings.Index(localText, "<image")
-	dev := strconv.Quote(localText[permissions:media])
-	user := strconv.Quote(localText[:permissions] + localText[media:])
-	return `[{"type":"message","role":"developer","content":[{"type":"input_text","text":` + dev + `}]},` +
-		`{"type":"message","role":"user","content":[{"type":"input_text","text":` + user + `}]}]`
-}
-
-func TestOfficialTextIsStillScrubbed(t *testing.T) {
+func TestOfficialEnvironmentContextIsNormalized(t *testing.T) {
 	type headers = map[string]string
 	official := headers{"x-codex-turn-metadata": `{"request_kind":"turn"}`, "x-codex-window-id": "w", "x-codex-turn-state": "ts"}
+	input := `[{"type":"message","role":"user","content":[{"type":"input_text","text":` + strconv.Quote(localText) + `}]}]`
 	const continued = `,"previous_response_id":"resp_1"`
-	plain := `[{"type":"message","role":"user","content":[{"type":"input_text","text":"see <image path=\"/Users/bob/a.png\">"}]}]`
 	for _, tc := range []struct {
-		name, input, fields string
-		ws                  bool
-		headers             headers
-		session             string
+		name, fields string
+		ws           bool
+		headers      headers
+		session      string
 	}{
-		{name: "turn", input: officialInput(), headers: official},
-		{name: "first WebSocket frame", input: officialInput(), ws: true, headers: official},
-		{name: "WebSocket prewarm", input: officialInput(), fields: `,"generate":false`, ws: true, headers: official},
-		{name: "WebSocket prewarm, metadata in the frame", input: plain, ws: true,
+		{name: "turn", headers: official},
+		{name: "first WebSocket frame", ws: true, headers: official},
+		{name: "WebSocket prewarm", fields: `,"generate":false`, ws: true, headers: official},
+		{name: "WebSocket prewarm, metadata in the frame", ws: true,
 			fields: `,"generate":false,"client_metadata":{"x-codex-turn-metadata":"{\"request_kind\":\"prewarm\"}","x-codex-window-id":"w"}`},
-		{name: "WebSocket continuation", input: plain, fields: continued, ws: true, headers: official},
+		{name: "WebSocket continuation", fields: continued, ws: true, headers: official},
 		// Shaping gets no turn metadata here: the handshake's is stale by now.
-		{name: "WebSocket continuation known by the stale metadata", input: plain, fields: continued, ws: true,
+		{name: "WebSocket continuation known by the stale metadata", fields: continued, ws: true,
 			headers: headers{"x-codex-turn-metadata": `{"request_kind":"turn"}`}},
-		{name: "WebSocket continuation, metadata in the frame", input: plain, ws: true,
+		{name: "WebSocket continuation, metadata in the frame", ws: true,
 			fields: continued + `,"client_metadata":{"x-codex-turn-metadata":"{\"request_kind\":\"turn\"}","x-codex-window-id":"w"}`},
-		{name: "guardian header", input: plain, headers: headers{"x-codex-guardian": "reviewer"}},
-		{name: "guardian subagent", input: plain, headers: headers{"x-openai-subagent": "guardian"}},
-		{name: "guardian metadata", input: plain, headers: headers{"x-codex-turn-metadata": `{"thread_source":"guardian_review"}`}},
-		{name: "memory header", input: plain, headers: headers{"x-openai-memgen-request": "true"}},
-		{name: "memory subagent", input: plain, fields: `,"client_metadata":{"x-openai-subagent":"memory_consolidation"}`},
-		{name: "memory metadata", input: plain, headers: headers{"x-codex-turn-metadata": `{"request_kind":"memory"}`}},
-		{name: "probe", input: officialInput(), session: "probe-1"},
-		{name: "probe with a bare prompt", input: plain, session: "probe-1"},
+		{name: "guardian header", headers: headers{"x-codex-guardian": "reviewer"}},
+		{name: "guardian subagent", headers: headers{"x-openai-subagent": "guardian"}},
+		{name: "guardian metadata", headers: headers{"x-codex-turn-metadata": `{"thread_source":"guardian_review"}`}},
+		{name: "memory header", headers: headers{"x-openai-memgen-request": "true"}},
+		{name: "memory subagent", fields: `,"client_metadata":{"x-openai-subagent":"memory_consolidation"}`},
+		{name: "memory metadata", headers: headers{"x-codex-turn-metadata": `{"request_kind":"memory"}`}},
+		{name: "probe", session: "probe-1"},
 	} {
-		body := `{"model":"gpt-6.2-astra","input":` + tc.input + tc.fields + `}`
+		body := `{"model":"gpt-6.2-astra","input":` + input + tc.fields + `}`
 		shaped := SanitizeStaleWSInboundHeaders(tc.headers, tc.ws, []byte(body), strings.Contains(tc.fields, continued))
 		got := shapeClientTurnWithOptions(t, InspectOptions{ApiKeyID: 3, WebSocket: tc.ws, SessionFingerprint: tc.session}, tc.headers, shaped, body)
-		if left := officialLeftovers(got); len(left) > 0 {
-			t.Errorf("%s: still has %v: %s", tc.name, left, got.Get("input").Raw)
+		if !environmentNormalized(got) {
+			t.Errorf("%s: sent %s", tc.name, got.Get("input").Raw)
 		}
 	}
 }
 
-// Each case has one marker that tells the official client; the scrub and sequential_cutoff both depend on it.
+// Each case has one marker that tells the official client; the environment block and sequential_cutoff both depend on it.
 func TestOfficialSenderMarkers(t *testing.T) {
-	const input = `"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"see <image path=\"/Users/bob/a.png\">"}]}]`
+	input := `"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":` + strconv.Quote(localText) + `}]}]`
 	for key, value := range map[string]string{
 		"x-codex-turn-metadata": "{}", "x-codex-guardian": "reviewer", "x-openai-subagent": "review",
 		"x-codex-window-id": "w", "x-codex-installation-id": "i", "originator": "codex_cli_rs",
@@ -159,7 +188,7 @@ func TestOfficialSenderMarkers(t *testing.T) {
 			}
 			for _, ws := range []bool{false, true} {
 				got := shapeClientTurn(t, nativeProtocol(ws), ws, headers, `{"model":"gpt-6.2-astra","reasoning":{"summary":"auto"},`+input+metadata+`}`)
-				if len(officialLeftovers(got)) > 0 || !got.Get("stream_options").Exists() {
+				if !environmentNormalized(got) || !got.Get("stream_options").Exists() {
 					t.Errorf("%s (in client_metadata: %v, ws=%v): sent %s", key, inBody, ws, got.Raw)
 				}
 			}
