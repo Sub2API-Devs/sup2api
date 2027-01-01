@@ -3749,7 +3749,7 @@ go-redis 收不到应答时会重发同一次调用，所以准入、结算和�
 - 处理函数只读 Valkey，不查 PostgreSQL，也不经过 66.3 的缓存；响应带 `Cache-Control: no-store`。
 - 读不到 Valkey 时仍是 200，省略 `live`（`{"data":{}}`），并记 WARN。
 - 没有 `usage:all:read` 返回 403 `permission_denied`，只有自助权限或账号侧权限（`usage:account:read`）的用户看不到全站流量。
-- 控制台顶栏在余额胶囊左侧常驻「并发 / RPM / TPM」胶囊，只对持有 `usage:all:read` 的用户渲染和轮询；标签页隐藏时暂停，切回时立即刷新。
+- 控制台顶栏在余额胶囊左侧常驻「并发 / RPM / TPM」胶囊，只对持有 `usage:all:read` 的用户在桌面/平板视口（≥768px）渲染和轮询；窄屏不挂载，标签页切到后台时暂停，两者都不轮询，恢复时立即刷新。
 
 **`group_by=upstream_model`**：管理员的 `/usage/summary` 可按上游实际模型分组；自助接口返回 400，与 `user` 相同。
 
