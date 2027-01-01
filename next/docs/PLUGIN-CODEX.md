@@ -180,7 +180,8 @@ docker build --build-arg REVISION=$(git rev-parse HEAD) -f next/hubs/codex/Docke
 
 说明：
 
-- **不算官方标记的内容**：`x-codex-turn-state`（请求头和 `client_metadata` 里都一样，客户可能把它传回来，上游握手返回时 Hub 也会把它写进首帧的 `client_metadata`）、`previous_response_id`、WebSocket 预热，以及 `input` 里的任何内容（压缩项、`encrypted_content`、照抄的官方提示词）。第三方请求带这些时仍走 Track 2，各轮形式一致。
+- **不算官方标记的内容**：`x-codex-turn-state`（请求头和 `client_metadata` 里都一样，客户可能把它传回来，上游握手返回时 Hub 也会把它写进首帧的 `client_metadata`）、`previous_response_id`、WebSocket 预热，以及 `input` 里的任何内容（压缩项、`encrypted_content`、照抄的官方提示词）。第三方请求带这些时仍走 Track 2，带完整历史的请求与首轮形式一致。
+- **续接帧例外**：带 `previous_response_id` 的 WebSocket 续接帧只含增量，第一条是 `system` 消息时不提升为 `model.base_instructions`，只把角色改为 `developer`。
 - **旧版官方客户端**：没有头和元数据标识、顶层 `instructions` 又不是官方基座指令的（例如用了自定义指令），按第三方处理。官方 0.180.0 每个请求都带标识，不受影响。
 - **第三方照抄官方基座指令**：放进顶层 `instructions` 时按官方处理，走 Track 1 的布局，环境信息里的日期、时区等会被统一；路径和其他文字不动。
 - **本地路径原样发给上游，官方请求也一样**（2027-01-01 用户决定）：消息和工具输出里 `<image>`、`<audio>` 标签的 `path`，以及 `<permissions instructions>` 里的 `The writable root(s)...` 句子都不删除。理由是与官方客户端发出的内容一致，模型也需要知道文件位置和可写目录。代价是多人共用一个账号时，上游会看到各人的真实路径。元数据里的 `workspaces` 仍整键省略（§5.2）。
@@ -189,7 +190,7 @@ docker build --build-arg REVISION=$(git rev-parse HEAD) -f next/hubs/codex/Docke
 |---|---|---|
 | 识别条件（`isOfficialCodexSender`） | 满足上面任一条（已运行 `isolated_dynamic_tools` 的官方 App-Server 请求归入本轨，绝不二次包裹） | 其余全部入站请求（对齐官方 App-Server `isolated_dynamic_tools: true`：`SessionIsolation::Explicit` + `ExplicitSessionInstructions` + `ToolPolicy { dynamic_tools_only: true }`，`BaseInstructionsProvenance::Custom`） |
 | 工具布局 | 原样保留官方 `input` 消息结构与工具布局（工具 Schema 仍按 `0.180.0` 15 键规范校验） | 携带外部工具且满足 Auto-RLite 条件时剥离顶层 `tools`，在 `input[0]` 生成 `additional_tools`（`at_<UUIDv5(thread,tools)>`，`functions` 命名空间，`parallel_tool_calls: false`）；无工具时两者一并省略 |
-| 基座指令（`model.base_instructions`） | 顶层 `instructions` 或 `input[]` 前导 `developer`/`system` 若带官方基座指令，归一化为无 `turn_id` / 无 `create_time` 的 `msg_<UUIDv5(thread,text)>` `model.base_instructions` | 紧随 `additional_tools` 之后（无工具时位于 `input[0]`）：将非空顶层 `instructions`（或缺省/为空时的首条纯文本 `role: "system"` 首段，同条剩余非空段转为 `"generic.developer_instructions"` `developer`）100% 原文零改动封装为 `msg_<UUIDv5(thread,text)>` `model.base_instructions`（RLite 带 `provenance: {"type":"harness","hook":false}`，无 `turn_id`/`create_time`）；均为空或缺失时**直接省略该条目** |
+| 基座指令（`model.base_instructions`） | 顶层 `instructions` 或 `input[]` 前导 `developer`/`system` 若带官方基座指令，归一化为无 `turn_id` / 无 `create_time` 的 `msg_<UUIDv5(thread,text)>` `model.base_instructions` | 紧随 `additional_tools` 之后（无工具时位于 `input[0]`）：将非空顶层 `instructions`（或缺省/为空时的首条纯文本 `role: "system"` 首段，续接帧除外；同条剩余非空段转为 `"generic.developer_instructions"` `developer`）100% 原文零改动封装为 `msg_<UUIDv5(thread,text)>` `model.base_instructions`（RLite 带 `provenance: {"type":"harness","hook":false}`，无 `turn_id`/`create_time`）；均为空或缺失时**直接省略该条目** |
 | 上下文与正文处理 | 只统一 user 消息里 `<environment_context>` 的环境信息：日期改为 UTC `YYYY-MM-DD` `<current_date>`，时区改为 `<timezone>Etc/UTC</timezone>`，去掉 `<shell_version>` 和非官方子标签，保留 `<cwd>`/`<shell>`/`<filesystem>` 等官方子标签。始终执行，与遥测开关无关。**本地路径一律不删**（见上文）。条目 `id` 与 `passthrough` 照常加盐并钳制时间戳 | **零合成提示词注入**（绝不注入 `"You are Codex..."`、`<permissions instructions>`、`<environment_context>`、`AGENTS.md`）、**零第三方品牌词表/正则替换**；后续 `developer`/`system`（仅角色名转为 `"developer"`）、`user`、`assistant`、`function_call`、`function_call_output` 正文与代码 diff 100% 字节级原样保留；辅助标题/分类请求由 Agent 无关的 `isAuxiliaryHelperCall` 借用 `CallerScope` 隔离的 `HelperTurn` |
 
 ### 5.4 `service_tier` 官方模型目录校验
