@@ -163,7 +163,7 @@ func (b *boot) buildIdentity() error {
 	b.bill.Authz = az
 	b.bill.Users = az
 	b.idm = iam.New(iam.Deps{DB: b.db, Redis: b.rdb, SessionRedis: b.sessRdb, Config: b.cfg, Events: b.events, Authz: az, Owners: az, Bus: b.cl.Bus,
-		Cipher: b.cipher})
+		Cipher: b.cipher, UserWindows: ratelimit.NewMinute(b.rdb, core.UserSlots), Slots: b.cl.Slots})
 	if b.managed == nil || b.managed.prepare.Bootstrap {
 		if err := b.idm.Bootstrap(b.ctx); err != nil {
 			return fmt.Errorf("bootstrap admin: %w", err)
@@ -180,7 +180,7 @@ func (b *boot) buildKeys() error {
 	b.grp.Keys, b.seg.Keys, b.idm.Keys = b.keys, b.keys, b.keys
 	b.keys.Cipher = b.cipher
 	// Per-key caps the owners set (CONTRACTS §60): minute windows and slots.
-	b.keys.Windows, b.keys.Slots = ratelimit.NewMinute(b.rdb, "apikey"), b.cl.Slots
+	b.keys.Windows, b.keys.Slots = ratelimit.NewMinute(b.rdb, core.KeySlots), b.cl.Slots
 	b.keys.Balances = b.bill
 	// A capped key that billing used up is refused at once (CONTRACTS §168).
 	b.settler.SetKeyQuotas(b.keys)

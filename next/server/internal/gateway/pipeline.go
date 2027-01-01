@@ -159,9 +159,9 @@ type call struct {
 	usage *pendingExtract
 	// Context of the currently selected account's concurrency lease.
 	slotCtx context.Context
-	// accountHold and keyHold are the holds of the account last admitted by
-	// the limiter and of the API key, until their tokens settle (CONTRACTS §78).
-	accountHold, keyHold *core.RateHold
+	// rates is what the request holds of its caller's and its account's caps
+	// (rate_tracker.go).
+	rates rateTracker
 	// sessionAt is when the account last admitted by the limiter counted the
 	// request's session, until releaseSession takes it off (CONTRACTS §71.3).
 	sessionAt    time.Time
@@ -265,17 +265,16 @@ func (c *call) run(ctx context.Context) {
 	c.serveRequest(ctx)
 }
 
-// serveRequest serves a read request of an authenticated key: within the
-// key's caps, after the hooks.
+// serveRequest serves a read request of an authenticated key: within its
+// caller's caps, after the hooks.
 func (c *call) serveRequest(ctx context.Context) {
-	ctx, releaseKey, e := c.admitCaps(ctx) // 3. The caps of the API key.
+	ctx, e := c.admitCaller(ctx) // 3. The caps of the user and the API key.
 	if e != nil {
 		c.fail(e)
 		return
 	}
-	defer releaseKey()
-	// A request that never reaches countTokens gives its reservations back.
-	defer c.releaseHolds(ctx)
+	// A request that never reaches settleRates gives its reservations back.
+	defer c.closeRates(ctx)
 	// 4. Hooks (may deny or patch the body).
 	if e := c.applyHooks(ctx); e != nil {
 		c.fail(e)
@@ -309,26 +308,6 @@ func (c *call) readRequest(ctx context.Context) *gwError {
 	// body from a distant client can be most of the first-token time.
 	c.rec.UploadMs = int(c.g.now().Sub(c.start) / time.Millisecond)
 	return c.checkModel(ctx)
-}
-
-// admitCaps admits the request under the caps of its API key and returns
-// the release of what it holds. They depend on the key alone, so a capped
-// request is refused before any hook runs (as new-api rate-limits before
-// moderation); a task snapshot is read locally and is not capped.
-func (c *call) admitCaps(ctx context.Context) (context.Context, func(), *gwError) {
-	if c.ep.TaskQuery() || c.tokenCounting() {
-		return ctx, func() {}, nil
-	}
-	tokens := int64(0)
-	if c.principal.KeyLimits.TPM > 0 {
-		tokens = c.rateTokens(ctx)
-	}
-	admitted, releaseKey, hold, e := c.g.admitKey(ctx, c.principal, c.rid, tokens)
-	if e != nil {
-		return ctx, nil, e
-	}
-	c.keyHold = hold
-	return admitted, releaseKey, nil
 }
 
 // applyHooks runs the hooks, which may deny the request or patch its body,

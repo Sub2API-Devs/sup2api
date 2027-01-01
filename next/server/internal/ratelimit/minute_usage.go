@@ -113,7 +113,7 @@ func (m *Minute) holding(ctx context.Context, sets []Limits, session string) ([]
 	_, err := m.rdb.Pipelined(ctx, func(p redis.Pipeliner) error {
 		clock = p.Time(ctx)
 		for i, l := range sets {
-			_, members := SessionKeys(m.scope, l.ID, l.Sub, l.sessionWindow())
+			_, members := SessionKeys(m.scopeOf(l.Scope), l.ID, l.Sub, l.sessionWindow())
 			seen[i] = p.ZScore(ctx, members, session)
 		}
 		return nil
@@ -150,7 +150,7 @@ func (m *Minute) read(ctx context.Context, sets []Limits) ([]counts, error) {
 	if m.shared == nil {
 		return m.load(ctx, sets)
 	}
-	return m.shared.Get(ctx, countersOf(sets))
+	return m.shared.Get(ctx, m.countersOf(sets))
 }
 
 // readNow is read of counters read after the call.
@@ -158,7 +158,7 @@ func (m *Minute) readNow(ctx context.Context, sets []Limits) ([]counts, error) {
 	if m.shared == nil {
 		return m.load(ctx, sets)
 	}
-	return m.shared.Fresh(ctx, countersOf(sets))
+	return m.shared.Fresh(ctx, m.countersOf(sets))
 }
 
 // load reads the counters of each set. Each batch takes its own time: a set

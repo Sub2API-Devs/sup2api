@@ -150,9 +150,9 @@ func (s *wsSession) finish(ctx context.Context, t *wsTurn, out wsOutcome) {
 	if out.errType != errTypeClientCanceled {
 		cl.rateEstimate.prompt = 0
 	}
-	defer cl.releaseHolds(ctx)
+	defer cl.closeRates(ctx)
 	if id != nil {
-		cl.countTokens(ctx, id.ID)
+		cl.settleRates(ctx, id.ID)
 		if rec.Success {
 			s.g.d.Accounts.TouchLastUsed(context.WithoutCancel(ctx), id.ID)
 		}

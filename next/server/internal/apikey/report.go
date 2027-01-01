@@ -102,7 +102,7 @@ func (s *Service) KeyUsage(ctx context.Context, p *core.APIKeyPrincipal) (any, e
 }
 
 func rateReports(k *APIKey) []RateReport {
-	var live KeyLive
+	var live core.LiveLimits
 	if k.Live != nil {
 		live = *k.Live
 	}

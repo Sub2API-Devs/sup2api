@@ -1,0 +1,94 @@
+package gateway
+
+import (
+	"testing"
+
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/ratelimit"
+)
+
+// newWSLimitsEnv is a WebSocket gateway on the cluster's slots and windows.
+func newWSLimitsEnv(t *testing.T) (*wsEnv, limitsEnv) {
+	t.Helper()
+	e := newWSEnv(t)
+	e.cslots, _ = clusterQueue(e.rdb, fakeNode{})
+	e.gw.d.Slots = e.cslots
+	e.gw.d.KeyWindows = ratelimit.NewMinute(e.rdb, core.KeySlots)
+	l := limitsEnv{e.env}
+	l.at(0)
+	return e, l
+}
+
+// A session takes the caller's slots for its turns only; each turn is
+// counted and settled at both levels.
+func TestWebSocketTurnsCountAtEveryLevel(t *testing.T) {
+	e, l := newWSLimitsEnv(t)
+	slots := func() [3]int {
+		return [3]int{l.inFlight(core.UserSlots, testUser), l.inFlight(core.KeySlots, 5), l.inFlight("ws", 5)}
+	}
+	c := e.mustDial()
+	waitFor(t, func() bool { return slots() == [3]int{0, 0, 1} })
+	first := e.turn(c, "first")
+	waitFor(t, func() bool { return slots() == [3]int{0, 0, 1} })
+
+	hold := make(chan struct{})
+	e.wsUp.mu.Lock()
+	e.wsUp.hold = hold
+	e.wsUp.mu.Unlock()
+	c.send(create(wsModel, "hold"))
+	c.until("response.created")
+	if got := slots(); got != [3]int{1, 1, 1} {
+		t.Fatalf("slots during a turn: %v", got)
+	}
+	close(hold)
+	c.until("response.completed")
+	second := e.record()
+	waitFor(t, func() bool { return slots() == [3]int{0, 0, 1} })
+
+	used := first.Tokens.Throughput(first.UsageSemantics) + second.Tokens.Throughput(second.UsageSemantics)
+	for scope, id := range map[string]int64{core.UserSlots: testUser, core.KeySlots: 5} {
+		if u := l.usage(scope, id); used == 0 || u.RPM != 2 || u.TPM != used {
+			t.Fatalf("%s: %+v, used %d", scope, u, used)
+		}
+	}
+}
+
+// The caps an administrator sets on the user during a session hold for its
+// next turn: an error frame, without a reconnect, and the session goes on
+// once they are lifted.
+func TestWebSocketTurnUsesFreshUserLimits(t *testing.T) {
+	e, l := newWSLimitsEnv(t)
+	c := e.mustDial()
+	e.turn(c, "first")
+	refused := func(msg string) {
+		t.Helper()
+		c.send(create(wsModel, "over"))
+		ev := c.until("error")
+		if last := ev[len(ev)-1]; last.Get("status").Int() != 429 || last.Get("error.code").String() != core.ErrRateLimited.Code || last.Get("error.message").String() != msg {
+			t.Fatalf("turn over the user's cap: %v", ev)
+		}
+		if r := e.record(); r.ErrorType != errTypeRateLimited {
+			t.Fatalf("record: %+v", r)
+		}
+		if u, k := l.inFlight(core.UserSlots, testUser), l.inFlight(core.KeySlots, 5); k != 0 || u > 1 {
+			t.Fatalf("a refused turn kept slots: user %d key %d", u, k)
+		}
+		if k := l.usage(core.KeySlots, 5); k.RPM != 1 {
+			t.Fatalf("a refused turn counted for the key: %+v", k)
+		}
+	}
+	l.limit(core.RateLimits{RPM: 1}, core.RateLimits{})
+	refused(msgPerMinute)
+	l.limit(core.RateLimits{TPM: 1}, core.RateLimits{})
+	refused(msgPerMinute)
+	l.limit(core.RateLimits{Concurrency: 1}, core.RateLimits{})
+	free := l.occupied(core.UserSlots, testUser) // a request of another key
+	refused(msgConcurrency)
+	free()
+	if r := e.turn(c, "again"); !r.Success {
+		t.Fatalf("turn with a free slot: %+v", r)
+	}
+	if keys, _ := e.wsUp.snapshot(); len(keys) != 1 {
+		t.Fatalf("session did not keep its upstream connection: %v", keys)
+	}
+}

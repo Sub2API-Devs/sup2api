@@ -84,7 +84,7 @@ func (c *call) dispatch(ctx context.Context) {
 		}
 		switch res.kind {
 		case attemptDone:
-			c.countTokens(ctx, ref.ID)
+			c.settleRates(ctx, ref.ID)
 			c.finishSticky(ctx, ref.ID, c.rec.Success)
 			if c.rec.Success {
 				c.g.d.Accounts.TouchLastUsed(context.WithoutCancel(ctx), ref.ID)

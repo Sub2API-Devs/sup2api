@@ -365,7 +365,7 @@ func (w *waitedRelay) deliver(ctx context.Context) attemptResult {
 	if w.spool.err != nil || !w.base.Success {
 		// The usage is committed although the buffered answer is incomplete;
 		// dispatch counts no tokens for an attempt that is not done.
-		c.countTokens(context.WithoutCancel(ctx), w.x.acc.ID)
+		c.settleRates(ctx, w.x.acc.ID)
 		e := fromCore(core.ErrUnavailable.WithMessage("upstream response incomplete"), errTypeUpstream)
 		e.LocalFailure = w.spool.err != nil // the spool failed here, not the account
 		return attemptResult{kind: attemptReturn, err: e}

@@ -159,11 +159,3 @@ func (s *Service) deleteMine(c *gin.Context) {
 	}
 	httpapi.NoContent(c)
 }
-
-// Upper bounds of the caps (0 = unlimited): far above any real use, they only
-// keep the numbers sane.
-const (
-	maxRPM         = 1_000_000
-	maxTPM         = 1_000_000_000_000
-	maxConcurrency = 100_000
-)

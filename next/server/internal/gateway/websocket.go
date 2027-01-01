@@ -167,7 +167,7 @@ type wsTurn struct {
 	cl      *call
 	usage   *usageAcc
 	lease   context.Context // the account slot lease
-	release func()          // account and user slots
+	release func()          // the slots of the account and of the caller
 }
 
 func (s *wsSession) run(ctx context.Context) {
