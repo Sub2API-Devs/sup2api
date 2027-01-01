@@ -29,9 +29,7 @@ type CreateUserInput struct {
 	// §103.3, core.OwnerGuard).
 	OwnerID *int64 `json:"owner_id"`
 	// The user's caps over all of its API keys, 0 = unlimited (CONTRACTS §60.5).
-	RPMLimit       int   `json:"rpm_limit"`
-	TPMLimit       int64 `json:"tpm_limit"`
-	MaxConcurrency int   `json:"max_concurrency"`
+	core.RateLimits
 }
 
 // IsDefaultRoles reports whether keys is empty or exactly the default role.
@@ -61,7 +59,8 @@ func (s *Service) CreateUser(ctx context.Context, actorID int64, in CreateUserIn
 		return nil, err
 	}
 	s.authz.Committed(ctx, v)
-	return s.withLive(ctx, u, nil)
+	s.fillLive(ctx, u)
+	return u, nil
 }
 
 func (s *Service) createUserTx(ctx context.Context, tx *gorm.DB, actorID int64, in CreateUserInput) (*User, int64, error) {
@@ -89,7 +88,7 @@ func (s *Service) createUserTx(ctx context.Context, tx *gorm.DB, actorID int64, 
 	if err != nil {
 		return nil, 0, err
 	}
-	if err := s.recordUserCreated(ctx, tx, actorID, id, email, roles, in.limits()); err != nil {
+	if err := s.recordUserCreated(ctx, tx, actorID, id, email, roles, in.RateLimits); err != nil {
 		return nil, 0, err
 	}
 	u, err := s.getUser(ctx, tx, id)
@@ -110,7 +109,7 @@ func validateCreate(ctx context.Context, in *CreateUserInput) (email string, fie
 	if f := validateOwner(in.OwnerID); f != nil {
 		fields = append(fields, *f)
 	}
-	return email, append(fields, in.limits().Check(ctx)...)
+	return email, append(fields, in.RateLimits.Check(ctx)...)
 }
 
 // insertNewUser hashes the password and inserts the user (insertUser),
@@ -121,7 +120,7 @@ func (s *Service) insertNewUser(ctx context.Context, tx *gorm.DB, email string, 
 		return 0, err
 	}
 	var id int64
-	err = insertUser(store.G(ctx, tx), email, in.DisplayName, string(hash), in.SegmentID, in.limits()).Row().Scan(&id)
+	err = insertUser(store.G(ctx, tx), email, in.DisplayName, string(hash), in.SegmentID, in.RateLimits).Row().Scan(&id)
 	if store.IsUniqueViolation(err, "") {
 		return 0, emailTaken()
 	}

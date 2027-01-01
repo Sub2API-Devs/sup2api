@@ -6,17 +6,14 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/ratelimit"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/x"
 )
 
 // The caps of a user over all of its API keys together (CONTRACTS §60.5).
 
-func (in *CreateUserInput) limits() core.RateLimits {
-	return core.RateLimits{RPM: in.RPMLimit, TPM: in.TPMLimit, Concurrency: in.MaxConcurrency}
-}
-
 // limits are the caps in sets, 0 for those it keeps.
 func (in UpdateUserInput) limits() core.RateLimits {
-	return core.RateLimits{RPM: deref(in.RPMLimit), TPM: deref(in.TPMLimit), Concurrency: deref(in.MaxConcurrency)}
+	return core.RateLimits{RPM: x.Deref(in.RPMLimit), TPM: x.Deref(in.TPMLimit), Concurrency: x.Deref(in.MaxConcurrency)}
 }
 
 // setLimits adds the caps in sets to m, by their column names, which are also
@@ -51,21 +48,4 @@ func (s *Service) fillLive(ctx context.Context, users ...*User) {
 	for _, u := range users {
 		u.Live = live[u.ID]
 	}
-}
-
-// withLive is u with its current use, once the read or the write that gave it
-// succeeded.
-func (s *Service) withLive(ctx context.Context, u *User, err error) (*User, error) {
-	if err != nil {
-		return nil, err
-	}
-	s.fillLive(ctx, u)
-	return u, nil
-}
-
-func deref[T any](p *T) (v T) {
-	if p != nil {
-		v = *p
-	}
-	return v
 }

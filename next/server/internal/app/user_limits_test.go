@@ -29,7 +29,7 @@ func TestUserLimitsReachAuthentication(t *testing.T) {
 	keys := apikey.New(db, nil, az, nil)
 	users.Keys = keys
 
-	u, err := users.CreateUser(t.Context(), 0, iam.CreateUserInput{Email: "caps@example.com", Password: "password-1", RPMLimit: 60})
+	u, err := users.CreateUser(t.Context(), 0, iam.CreateUserInput{Email: "caps@example.com", Password: "password-1", RateLimits: core.RateLimits{RPM: 60}})
 	require.NoError(t, err)
 	var group int64
 	require.NoError(t, db.SQL.QueryRowContext(t.Context(), `INSERT INTO groups (name) VALUES ('caps') RETURNING id`).Scan(&group))

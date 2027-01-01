@@ -3524,7 +3524,7 @@ GET `/groups/:id/models`（`group:read`）返回所有未删除成员账号的�
 
 ### 60.3 共享实现
 
-`internal/ratelimit.Minute` 是按作用域（`account`、`apikey`、`user`）的近 60 秒窗口；`account.Limiter` 是它的 `account` 作用域。Redis 键为 `rl:{作用域}:{id}:{rpmb|tpmb}`（§68.3，2026-11-11 起；此前 2026-11-04 起为 ZSET `rl:{作用域}:{id}:{rpm|tpm}`）。每次改键后，滚动升级期间新旧节点各计各的，这段时间和刚升级的 60 秒内限额偏松；回滚同理。
+`internal/ratelimit.Minute` 是按作用域（`account`、`apikey`、`user`、`global`）的近 60 秒窗口；`account.Limiter` 是它的 `account` 作用域。Redis 键为 `rl:{作用域}:{id}:{rpmb|tpmb}`（§68.3，2026-11-11 起；此前 2026-11-04 起为 ZSET `rl:{作用域}:{id}:{rpm|tpm}`）。每次改键后，滚动升级期间新旧节点各计各的，这段时间和刚升级的 60 秒内限额偏松；回滚同理。
 
 go-redis 收不到应答时会重发同一次调用，所以准入、结算和释放的脚本都是幂等的（核心 0.3.35）：
 

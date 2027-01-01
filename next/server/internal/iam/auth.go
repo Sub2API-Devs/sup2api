@@ -339,10 +339,8 @@ type Me struct {
 	AuthzVersion int64 `json:"authz_version"`
 	// The caller's own caps over all of its API keys and their current use,
 	// as User has them; only an administrator sets them.
-	RPMLimit       int              `json:"rpm_limit"`
-	TPMLimit       int64            `json:"tpm_limit"`
-	MaxConcurrency int              `json:"max_concurrency"`
-	Live           *core.LiveLimits `json:"live,omitempty"`
+	core.RateLimits
+	Live *core.LiveLimits `json:"live,omitempty"`
 }
 
 // GetMe returns the caller's profile and effective permissions (superusers
@@ -357,7 +355,7 @@ func (s *Service) GetMe(ctx context.Context, userID int64) (*Me, error) {
 		return nil, err
 	}
 	me := &Me{ID: u.ID, Email: u.Email, DisplayName: u.DisplayName, Roles: u.Roles, Superuser: set.Superuser, AuthzVersion: set.Version,
-		RPMLimit: u.RPMLimit, TPMLimit: u.TPMLimit, MaxConcurrency: u.MaxConcurrency, Live: u.Live}
+		RateLimits: u.RateLimits, Live: u.Live}
 	if set.Superuser {
 		if me.Permissions, err = s.authz.ActivePermissionKeys(ctx); err != nil {
 			return nil, err
