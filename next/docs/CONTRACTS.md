@@ -3747,9 +3747,9 @@ go-redis 收不到应答时会重发同一次调用，所以准入、结算和�
 
 - `live` 与上面 `GET /usage/overview` 的 `live` 同一来源、同一形状：用 `ratelimit.ReadLive` 读 `global` 维度（§60.5），空闲时三项都是 0。没有参数。
 - 处理函数只读 Valkey，不查 PostgreSQL，也不经过 66.3 的缓存；响应带 `Cache-Control: no-store`。
-- 读不到 Valkey 时仍是 200，省略 `live`（`data` 为 `{}`），并记 WARN。
+- 仅实时计数读不到时（如访问密钥调用，或限流计数读取失败）仍是 200，省略 `live`（`data` 为 `{}`），并记 WARN；控制台登录会话本身存于同一个 Valkey（§100.5），整个 Valkey 不可用时会在会话鉴权处先返回 503 `unavailable`（前端顶栏两种情况都显示 `—`）。
 - 没有 `usage:all:read` 返回 403 `permission_denied`，只有自助权限或账号侧权限（`usage:account:read`）的用户看不到全站流量。
-- 控制台顶栏在余额胶囊左侧常驻「并发 / RPM / TPM」胶囊，只对持有 `usage:all:read` 的用户在桌面/平板视口（≥768px）渲染和轮询；窄屏不挂载，标签页切到后台时暂停，两者都不轮询，恢复时立即刷新。
+- 控制台顶栏在余额胶囊左侧常驻「并发 / RPM / TPM」胶囊，只对持有 `usage:all:read` 的用户在桌面/平板视口（≥768px）渲染和轮询（单次请求 10 秒超时），并与全站仪表盘「性能」卡片共用同一份实时数据；窄屏（<768px）不挂载不轮询，标签页在后台时跳过定时刷新、回到前台后补刷错过的刷新（`useAutoRefresh`）。
 
 **`group_by=upstream_model`**：管理员的 `/usage/summary` 可按上游实际模型分组；自助接口返回 400，与 `user` 相同。
 
@@ -7376,7 +7376,7 @@ Valkey 里没有授权的缓存：每个用户在被问到时读一条语句，�
 - 在已有的 sid 上新建会话（回复丢失后的重试）先结束原来的会话，不会留下只能靠 `token_version` 结束的令牌。
 - 轮换时，上一次轮换留在宽限期里的令牌立即结束：任何时候一个会话最多一个旧令牌（`prev`）。
 - 超时：空闲 `SUB2API_SESSION_IDLE_TTL`（默认 168h = 7 天），绝对 `SUB2API_SESSION_MAX_TTL`（默认 720h = 30 天）；空闲必须为正且不大于绝对，否则启动失败。
-- 续期：`last_seen` 距今不足 5 分钟的请求只读；超过才用一个 Lua 脚本写一次（确认 `sid` 仍指向这个令牌、会话键还在，`HSET last_seen ip ua`（请求的地址与 User-Agent：`httpapi.Authenticate` 经 `core.WithClientIP`、`core.WithUserAgent` 放进 ctx；请求没有的沿用原值），两个键 `PEXPIRE` 到 min(空闲, 创建 + 绝对 − 现在)，`ZADD` 索引）。已撤销、已轮换或刚好过期的令牌不会被续期复活，也不会写出残缺的 HASH。
+- 续期：`last_seen` 距今不足 5 分钟的请求只读；超过才用一个 Lua 脚本写一次（确认 `sid` 仍指向这个令牌、会话键还在，`HSET last_seen ip ua`（请求的地址与 User-Agent：`httpapi.Authenticate` 经 `core.WithClientIP`、`core.WithUserAgent` 放进 ctx；请求没有的沿用原值），两个键 `PEXPIRE` 到 min(空闲, 创建 + 绝对 − 现在)，`ZADD` 索引）。已撤销、已轮换或刚好过期的令牌不会被续期复活，也不会写出残缺的 HASH。控制台的自动刷新请求（含顶栏实时速率轮询与列表定时刷新）走同一套会话鉴权，同样会在距上次记录满 5 分钟时给会话续期：保持可见的标签页不会触发 7 天空闲过期，30 天绝对上限（`SUB2API_SESSION_MAX_TTL`）不变。
 - 索引残留：键自然过期后 ZSET 里会留下 sid。登录时去掉分数早于空闲超时的成员；列出、撤销时去掉键已不存在的成员。
 - 新建、撤销、清理（`Prune`）、列出、轮换、是否存在都是单个 Lua 脚本，原子执行。清理与撤销是两段脚本：清理只删盖章低于版本的会话（连同低于版本的旧令牌），不改盖章，也不看时钟，所以提交后才签发的会话怎么都不受影响；撤销的“迟到判断”（下面 §100.4）只属于撤销。撤销单个会话且不需要改 `tv` 时只读这一个会话，不扫用户的全部会话。部署是单个 Valkey（`cluster.ParseRedisURL` 不支持 Cluster 模式），脚本里访问的键不全在 `KEYS` 里；以后要上 Cluster 需改用 hash tag。
 
