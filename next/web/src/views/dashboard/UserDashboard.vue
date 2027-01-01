@@ -9,11 +9,14 @@ import { useI18n } from 'vue-i18n'
 import { api } from '@sub2api/host'
 import { SFilterBar, SAlert, SButton, SDateRange, SEmpty, SGrid, SIcon, SSegmented, SSkeleton, SStatCard, rangeBounds, type RangeKey } from '@sub2api/ui'
 import type { AccountCounts, UsageLog, UsageOverview } from '@/api/types'
+import AccountRateLimitsCard from '@/components/limits/AccountRateLimitsCard.vue'
+import { rateLimited } from '@/components/limits/limitFigures'
 import PluginSlot from '@/components/plugin/PluginSlot.vue'
 import UsageCharts from '@/components/stats/UsageCharts.vue'
 import { autoGranularity, browserTZ, formatMs, formatTokens, hitRate, hourAllowed, num, rowTokens, type Granularity } from '@/components/stats/stats'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
+import { useRefreshMe } from '@/composables/useRefreshMe'
 import { ACCOUNT_ACTIONS } from '@/composables/useScope'
 import AccountStatusCard from './AccountStatusCard.vue'
 import { lt } from '@/i18n'
@@ -129,12 +132,14 @@ const quick = computed(() => {
   return list
 })
 
+const refreshMe = useRefreshMe()
 const chartsRevision = ref(0)
 function reload() {
   loadOverview()
   loadAccounts()
   loadRecent()
   auth.refreshBalance()
+  void refreshMe()
   chartsRevision.value++
 }
 watch(() => props.revision, reload)
@@ -148,6 +153,7 @@ watch(() => loadingOverview.value || loadingRecent.value || loadingAccounts.valu
       {{ t('stats.loadFailed', { msg: errorMessage(overviewError) }) }}
       <template #actions><SButton size="sm" icon="refresh" @click="loadOverview">{{ t('stats.retry') }}</SButton></template>
     </SAlert>
+    <AccountRateLimitsCard v-if="rateLimited(auth.me)" data-testid="dashboard-rate-limits" />
     <SGrid variant="stats" :cols="2" :xl-cols="4" data-testid="user-dashboard-cards">
       <SStatCard
         v-if="auth.balance !== null"
