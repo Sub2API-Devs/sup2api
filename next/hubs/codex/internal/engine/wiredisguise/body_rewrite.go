@@ -145,7 +145,7 @@ func shapeBodyMode(
 	ws := env.WebSocket
 	prewarm := ws && root.Get("generate").Type == gjson.False
 	inField := root.Get("input")
-	official := isOfficialCodexSender(root, cm, inboundHeaders, env, hasCodexTurnMeta)
+	official := isOfficialCodexSender(root, cm, inboundHeaders, env)
 	slots := preparePromptSlots(d, body, root, inField, env, ids, official, prewarm, isRLite, profile.SupportsReasoningEffortUpdates)
 	mergedMeta := mergeClientMetadata(cm, inboundHeaders, ids, model, reasoningEffort, isRLite, nowMs, ws, prewarm)
 	if mergedMeta.IsGuardian {

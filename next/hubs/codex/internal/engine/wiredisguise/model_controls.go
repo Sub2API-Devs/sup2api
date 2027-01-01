@@ -193,8 +193,8 @@ func resolveReasoningObjectSummary(sm gjson.Result, effectiveEffort string, hasC
 // upstream returned no summary with it. This is the wire shape of official codex-rs with
 // features.concurrent_reasoning_summaries=false.
 func asksForReasoningSummary(root gjson.Result) bool {
-	_, omitted, valid := normalizeReasoningSummaryValue(root.Get("reasoning.summary").Str)
-	return valid && !omitted
+	_, _, valid := normalizeReasoningSummaryValue(root.Get("reasoning.summary").Str)
+	return valid
 }
 
 func applyStreamOptions(d *jsonedit.Doc, root gjson.Result, emulateClient, addDelivery bool, reasoningSummary string) {

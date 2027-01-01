@@ -120,6 +120,7 @@ func TestOfficialOpeningsKeepTheirLayout(t *testing.T) {
 // them, whether or not the message says what it is.
 func TestOfficialLeadingBaseInstructions(t *testing.T) {
 	const claim = `"internal_chat_message_metadata_passthrough":{"content_item_kinds":["model.base_instructions"]}`
+	const tools = `{"type":"additional_tools","role":"developer","tools":[]}`
 	official := map[string]string{"x-codex-turn-metadata": `{"request_kind":"turn"}`}
 	for _, opening := range officialOpenings {
 		text := opening + "\n" + localText
@@ -127,11 +128,13 @@ func TestOfficialLeadingBaseInstructions(t *testing.T) {
 		for name, message := range map[string]string{"plain": plain, "claimed": strings.TrimSuffix(plain, "}") + "," + claim + "}"} {
 			for _, model := range []string{"gpt-6.2-astra", "gpt-5.4"} {
 				for _, ws := range []bool{false, true} {
-					got := shapeClientTurn(t, nativeProtocol(ws), ws, official, `{"model":"`+model+`",`+inputOf(message, userInput("hi"))+`}`)
-					wantID := "msg_" + ThreadContentUUIDv5(got.Get("client_metadata.thread_id").Str, []byte(text))
-					want := []string{`developer ["model.base_instructions"] ` + text, "user hi"}
-					if sent := outline(got.Get("input")); !slices.Equal(sent, want) || got.Get("input.0.id").Str != wantID {
-						t.Errorf("%s (%s, ws=%v) %.60q: id %q, want %q; sent %q", name, model, ws, opening, got.Get("input.0.id").Str, wantID, sent)
+					for at, lead := range [][]string{nil, {tools}} { // at is where the message stands
+						got := shapeClientTurn(t, nativeProtocol(ws), ws, official, `{"model":"`+model+`",`+inputOf(append(lead, message, userInput("hi"))...)+`}`)
+						id, wantID := got.Get("input").Array()[at].Get("id").Str, "msg_"+ThreadContentUUIDv5(got.Get("client_metadata.thread_id").Str, []byte(text))
+						want := []string{"additional_tools", `developer ["model.base_instructions"] ` + text, "user hi"}[1-at:]
+						if sent := outline(got.Get("input")); !slices.Equal(sent, want) || id != wantID {
+							t.Errorf("%s (%s, ws=%v, tools first: %v) %.60q: id %q, want %q; sent %q", name, model, ws, at == 1, opening, id, wantID, sent)
+						}
 					}
 				}
 			}
