@@ -56,6 +56,7 @@ type (
 	AccountAutomationPolicy = account.AccountAutomationPolicy
 	WSHandshakeLineage      = clientsim.WSHandshakeLineage
 	RequestParamError       = wiredisguise.RequestParamError
+	TimezoneChoice          = codexprim.AccountTimezone
 )
 
 // IsFedRAMP reports whether idToken marks a FedRAMP ChatGPT account.
@@ -164,6 +165,9 @@ type AccountRuntimeInfo struct {
 	AutoResetDays           *float64           `json:"auto_reset_days,omitempty"`
 	AutoCreditsMode         string             `json:"auto_credits_mode,omitempty"`
 	TelemetryMode           string             `json:"telemetry_mode,omitempty"`
+	Timezone                string             `json:"timezone,omitempty"`
+	ProxyTimezone           string             `json:"proxy_timezone,omitempty"`    // "" while unknown
+	ProxyTimezoneFP         string             `json:"proxy_timezone_fp,omitempty"` // the proxy ProxyTimezone is of
 }
 
 // NormalizeAccountType canonicalizes auth_type values ("oauth", "device", "codex_oauth", "codex_device").
@@ -339,4 +343,6 @@ type AccountBackend interface {
 	SaveRefreshedCredentials(ctx context.Context, update TokenRefreshUpdate) error
 	MarkRefreshRejected(ctx context.Context, accountID int64, usedRefreshToken, reason string) error
 	UpdateQuotaSnapshot(ctx context.Context, accountID int64, snap QuotaSnapshotUpdate) error
+	// SaveProxyTimezone stores the time zone ("" when unknown) of the proxy with the fingerprint proxyFP.
+	SaveProxyTimezone(ctx context.Context, accountID int64, timezone, proxyFP string) error
 }

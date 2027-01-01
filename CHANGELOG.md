@@ -8,11 +8,23 @@
 
 记录已合入 `develop`（部分或全部生产环境已先行灰度上线核验、待晋升 `main` 打 tag 发 GitHub Release）或尚未上线的改动。晋升 `main` 发正式 Release 时改成对应发布日期的一节。
 
-### codex-hub（未发布；无数据库迁移，只需更新 `codex-hub`；核心、全部插件与 `sub2api-codex-cli` 版本不变）：客户显式请求时返回网页搜索结果和推理摘要，第三方正文不再被清理
+### codex-hub 与 codex 0.9.11（未发布；先升 `codex-hub`，自动执行自有迁移 0005，再升插件；无核心与插件数据库迁移；核心、其余插件与 `sub2api-codex-cli` 版本不变）：全局客户端身份必填，账号可以设置时区
+
+- **全局客户端身份必须填写**（CONTRACTS §177.3）：Hub 管理台和插件设置页不再有“跟随默认”，默认选中 `MacOS · Desktop`，提交空的 User-Agent 返回 400。以前没填过的，升级后仍按内置的 macOS Desktop 发送，与升级前相同，不用处理。
+- **新账号没有选身份时跟随全局**：不再从四个 macOS 版本里挑一个存进账号。已存了身份的账号不变。
+- **账号可以设置时区**（CONTRACTS §177.3、`PLUGIN-CODEX.md` §4.4）：在 Hub 管理台编辑账号时选择跟随代理 IP、跟随全局或指定时区，新账号默认跟随代理 IP。官方 Codex 客户端请求里的时区和日期按它改写，以前一律是 UTC；第三方请求的正文不变。
+  - 跟随代理 IP 时，`codex-hub` 在后台走该账号的代理向 `ipwho.is` 查询时区，不带账号信息，查到后存下，不拖慢请求。没配代理或查不到时用 `Etc/UTC`。
+  - 全局时区在 Hub 管理台「设置」里选，默认是服务器时区，只对“跟随全局”的账号生效。服务器时区可以用环境变量 `TZ` 指定；容器没设时通常是 `Etc/UTC`。
+- **已有账号的时区不变**：迁移 0005 把它们写成指定的 `Etc/UTC`，与升级前发出的相同，也不会触发查询。需要时再逐个修改。
+- **插件里“客户端在线会话保持”（`telemetry_enabled`）的本地默认值改为关闭**，与 Hub 一致；已连接 Hub 的以 Hub 的设置为准，不受影响。
+- **升级**：插件 0.9.10 配新 Hub 可用，只是选“跟随默认”保存会得到 400，所以升完 Hub 后尽快升插件。
+- ⚠️ **回退**：`codex-hub` 可以换回旧版，新增的列不影响它。但在 Hub 管理台保存过设置后，旧版会因为不认识 `timezone` 拒绝启动，换回前先在 Hub 的数据库和 schema 里执行 `UPDATE hub_settings SET settings_json = settings_json - 'timezone';`（`PLUGIN-CODEX.md` §9）。
+
+### codex-hub（未发布；这项改动本身无数据库迁移，只需更新 `codex-hub`；核心、全部插件与 `sub2api-codex-cli` 版本不变）：客户显式请求时返回网页搜索结果和推理摘要，第三方正文不再被清理
 
 - **`/v1/responses` 可以拿到网页搜索的结果和来源**（`PLUGIN-CODEX.md` §5.2）：出站请求顶层 `tools` 仍带托管 `web_search` 工具（含 `web_search_preview` 写法），并且客户在 `include` 里写 `web_search_call.results` 或 `web_search_call.action.sources` 时，`codex-hub` 把写了的值发给上游，结果随 `web_search_call` 原样返回，HTTP 与 WebSocket 相同。以前这两个值会被过滤。官方 CLI 不会发送这两个值，所以只在客户显式请求时放行；没有写的请求，发给上游的内容不因此改变，只有历史里带搜索结果的除外（见下一条）。
 - **下一轮不重复发送搜索结果**：客户把带 `results`、`action.sources` 的 `web_search_call` 放回 `input` 时，`codex-hub` 去掉这两个字段再发给上游，`id`、`status` 和 `action` 的其他字段按原有规则处理。
-- **第三方客户端可以拿到推理摘要**（`PLUGIN-CODEX.md` §5.2）：请求里的 `reasoning.summary` 是 `auto`、`concise` 或 `detailed`，又没传 `stream_options` 时，`codex-hub` 不再自动补 `sequential_cutoff`；实测补了它就没有返回摘要（2027-01-01，`gpt-6.2-astra` 与 `gpt-6.2-sol`，带与不带各 3 条）。HTTP 与 WebSocket 相同，多轮对话带回上一轮的回答、密文、压缩历史或 `x-codex-turn-state` 时同样有效。从 Chat 接口转换来的请求带了 effort 参数，或从 Messages、Gemini 接口转换来的请求要求返回思考内容时，也一样。官方 Codex 客户端的请求（判断方法见下文）、没写 `summary` 的请求和自己传了 `stream_options` 的请求不变。实测执行了网页搜索的那一轮没有返回 `reasoning` 项，也就没有摘要（15 条全部如此）。
+- **第三方客户端可以拿到推理摘要**（`PLUGIN-CODEX.md` §5.2）：请求里的 `reasoning.summary` 是 `auto`、`concise` 或 `detailed`，又没传 `stream_options` 时，`codex-hub` 不再自动补 `sequential_cutoff`；实测补了它就没有返回摘要（2027-01-01，`gpt-6.2-astra` 与 `gpt-6.2-sol`，带与不带各 3 条）。HTTP 与 WebSocket 相同，多轮对话带回上一轮的回答、密文、压缩历史或 `x-codex-turn-state` 时同样有效。从 Chat 接口转换来的请求带了 effort 参数，或从 Messages、Gemini 接口转换来的请求要求返回思考内容时，也一样；Gemini 请求还要给出档位（`thinkingLevel`）或非 0 预算（`thinkingBudget`），只写 `includeThoughts: true` 不会带上 `summary`。官方 Codex 客户端的请求（判断方法见下文）、没写 `summary` 的请求和自己传了 `stream_options` 的请求不变。实测执行了网页搜索的那一轮没有返回 `reasoning` 项，也就没有摘要（15 条全部如此）。
   - ⚠️ **已知限制（只更新了 `codex-hub`、核心还没到 0.3.37 时存在）**：客户端关了思考、没要求返回思考或要求不返回，但带了思考或 effort 类参数时，可能收到思考内容，因为旧核心的协议转换器这时也会请求摘要。核心 0.3.37 起由协议转换器修正。有四种情况：
     - Messages：`thinking: {"type": "disabled"}` 同时带 `output_config.effort`；
     - Messages：只写 `output_config.effort`，没写 `thinking`；

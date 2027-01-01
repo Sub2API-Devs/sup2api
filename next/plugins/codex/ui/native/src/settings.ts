@@ -1,6 +1,7 @@
 import type { Rules } from '@sub2api/ui'
 import { HEADER_VALUE, hubRules, type HubConnection } from '@subhub/plugin-ui'
 import type { AutomationDefaults, HubRemoteSettings } from './host'
+import { defaultPresetIdentity } from './presets/selector'
 
 // Codex plugin settings (Go: persona.Settings, validated by
 // persona.ParseAndValidateSettings and synced to Codex Hub PUT /api/v1/settings):
@@ -19,17 +20,19 @@ export const DEFAULT_AUTOMATION: AutomationDefaults = {
   auto_credits_enabled: false
 }
 
+const DEFAULT_IDENTITY = defaultPresetIdentity()
+
 /** What the form shows for the settings of Codex Hub while they are unknown. */
 export const REMOTE_DEFAULTS: HubRemoteSettings = {
-  user_agent: '',
-  originator: '',
+  user_agent: DEFAULT_IDENTITY.userAgent,
+  originator: DEFAULT_IDENTITY.originator,
   session_pool_size: 4,
   session_ttl_minutes: 240,
   turn_pool_size: 5,
   turn_ttl_minutes: 10,
   native_websocket_enabled: true,
   ws_max_connections: 8,
-  telemetry_enabled: true,
+  telemetry_enabled: false,
   encrypted_rectify_enabled: true,
   require_proxy: false,
   ...DEFAULT_AUTOMATION
@@ -43,7 +46,7 @@ export const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-
 
 /** The rules of the settings Codex Hub owns; those of the connection are CODEX_HUB's. */
 export const REMOTE_SETTINGS_RULES: Rules<CodexSettingsValue> = {
-  user_agent: { type: 'string', pattern: HEADER_VALUE },
+  user_agent: { type: 'string', required: true, pattern: HEADER_VALUE },
   originator: { type: 'string', pattern: HEADER_VALUE },
   session_pool_size: { type: 'integer', min: 0, max: 64 },
   session_ttl_minutes: { type: 'integer', min: 5, max: 1440 },

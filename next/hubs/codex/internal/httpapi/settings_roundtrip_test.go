@@ -6,7 +6,10 @@ import (
 	"maps"
 	"net/http"
 	"reflect"
+	"strings"
 	"testing"
+
+	"github.com/tidwall/gjson"
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/httpapi"
 )
@@ -41,7 +44,7 @@ func TestSettingsFullRoundTrip(t *testing.T) {
 	requestSettings(t, env, tok, http.MethodPut, builtin)
 	got := requestSettings(t, env, tok, http.MethodGet, nil)
 	for k, want := range builtin {
-		if k != "configured_originator" && k != "configured_user_agent" && !reflect.DeepEqual(got[k], want) {
+		if !reflect.DeepEqual(got[k], want) {
 			t.Errorf("unmodified round trip changed %s: %v -> %v", k, want, got[k])
 		}
 	}
@@ -57,23 +60,31 @@ func TestSettingsFullRoundTrip(t *testing.T) {
 		t.Fatalf("settings after editing one field = %v, want %v", got, edited)
 	}
 
-	// Explicitly cleared identity: the echoed default_* / configured_* values must not restore it.
-	cleared := maps.Clone(got)
-	cleared["originator"], cleared["user_agent"] = "", ""
-	requestSettings(t, env, tok, http.MethodPut, cleared)
-	checkCleared := func(when string) {
-		t.Helper()
-		cur := requestSettings(t, env, tok, http.MethodGet, nil)
-		if cur["configured_originator"] != "" || cur["configured_user_agent"] != "" ||
-			cur["originator"] != builtin["originator"] || cur["user_agent"] != builtin["user_agent"] ||
-			cur["session_pool_size"] != 7.0 {
-			t.Fatalf("%s: settings = %v, want the built-in identity and session_pool_size 7", when, cur)
+	// The User-Agent cannot be cleared, under none of its names, and the refused submission changes nothing.
+	for _, body := range []map[string]any{{"user_agent": ""}, {"user_agent": " ", "session_pool_size": 9}, {"configured_user_agent": ""}, {"default_user_agent": ""}} {
+		st, _, raw := env.doJSON(t, http.MethodPut, "/api/v1/settings", tok, nil, body)
+		if msg := gjson.GetBytes(raw, "error.message").Str; st != http.StatusBadRequest || !strings.Contains(msg, "user_agent must not be empty") || !strings.Contains(msg, "不能为空") {
+			t.Errorf("PUT %v = %d %s", body, st, raw)
 		}
 	}
-	checkCleared("after clearing")
+	if got = requestSettings(t, env, tok, http.MethodGet, nil); !reflect.DeepEqual(got, edited) {
+		t.Fatalf("settings after refused submissions = %v, want %v", got, edited)
+	}
 
+	// A row an older version saved with an empty identity loads as the default one and can still be edited.
+	if err := env.st.SaveHubSettings(context.Background(), []byte(`{"originator":"","user_agent":"","session_pool_size":7}`)); err != nil {
+		t.Fatal(err)
+	}
 	if err := httpapi.SyncSettingsFromStore(context.Background(), env.st, env.eng); err != nil {
 		t.Fatalf("SyncSettingsFromStore: %v", err)
 	}
-	checkCleared("after reloading from the store")
+	old := requestSettings(t, env, tok, http.MethodPut, map[string]any{"turn_pool_size": 3})
+	for _, k := range []string{"originator", "user_agent", "configured_originator", "configured_user_agent"} {
+		if old[k] != builtin[k] || old[k] == "" {
+			t.Errorf("%s of an old row = %v, want %v", k, old[k], builtin[k])
+		}
+	}
+	if old["session_pool_size"] != 7.0 || old["turn_pool_size"] != 3.0 {
+		t.Errorf("old row = %v", old)
+	}
 }

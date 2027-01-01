@@ -11,11 +11,8 @@ import {
 const props = defineProps<{
   originator: string
   userAgent: string
-  /** What empty fields fall back to: the global settings, or the built-in default. */
-  inheritFrom: 'global' | 'default'
-  /** Values in effect while the fields are empty, when known. */
-  fallbackOriginator?: string
-  fallbackUserAgent?: string
+  /** The global identity: there is nothing to follow, so a User-Agent must be given. */
+  required?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -44,21 +41,11 @@ function updateIdentity(originator: string, userAgent: string) {
   emit('update:userAgent', userAgent)
 }
 
-const inheritCopy = computed(() =>
-  props.inheritFrom === 'global'
-    ? { label: t('common.followGlobal'), hint: t('identity.inheritHint') }
-    : { label: t('identity.followDefault'), hint: t('identity.followDefaultHint') }
-)
-
-const preview = computed(() => ({
-  originator: props.originator || props.fallbackOriginator,
-  userAgent: props.userAgent || props.fallbackUserAgent
-}))
+const userAgentMissing = computed(() => props.required && !props.userAgent.trim())
 
 const presetOptions = computed(() => {
-  const list: { key: ClientPresetKey; label: string }[] = [
-    { key: 'inherit', label: inheritCopy.value.label }
-  ]
+  const list: { key: ClientPresetKey; label: string }[] = []
+  if (!props.required) list.push({ key: 'inherit', label: t('common.followGlobal') })
   for (const p of OFFICIAL_CLIENT_PRESETS) {
     list.push({ key: p.key, label: p.label })
   }
@@ -100,41 +87,42 @@ function onSelectPreset(val: ClientPresetKey) {
     </el-radio-group>
 
     <div v-if="selectedPreset === 'inherit'" class="cxh-identity-hint">
-      {{ inheritCopy.hint }}
+      {{ t('identity.inheritHint') }}
     </div>
 
-    <div
-      v-if="selectedPreset !== 'custom' && preview.originator && preview.userAgent"
-      class="cxh-identity-preview"
-    >
+    <div v-else-if="selectedPreset !== 'custom'" class="cxh-identity-preview">
       <div class="cxh-preview-row">
         <span class="cxh-preview-label">Originator:</span>
-        <code class="cxh-mono cxh-preview-code">{{ preview.originator }}</code>
+        <code class="cxh-mono cxh-preview-code">{{ originator }}</code>
       </div>
       <div class="cxh-preview-row">
         <span class="cxh-preview-label">User-Agent:</span>
-        <code class="cxh-mono cxh-ua-code">{{ preview.userAgent }}</code>
+        <code class="cxh-mono cxh-ua-code">{{ userAgent }}</code>
       </div>
     </div>
 
-    <div v-if="selectedPreset === 'custom'" class="cxh-custom-inputs">
+    <div v-else class="cxh-custom-inputs">
       <div class="cxh-custom-item">
         <span class="cxh-custom-label">Originator</span>
         <el-input
           :model-value="originator"
-          :placeholder="fallbackOriginator || t('identity.originatorPlaceholder')"
+          :placeholder="t('identity.originatorPlaceholder')"
           clearable
           @update:model-value="(v) => updateIdentity(v, userAgent)"
         />
+        <span v-if="required" class="cxh-custom-hint">{{ t('identity.originatorOptionalHint') }}</span>
       </div>
       <div class="cxh-custom-item">
         <span class="cxh-custom-label">User-Agent</span>
         <el-input
           :model-value="userAgent"
-          :placeholder="fallbackUserAgent || t('identity.userAgentPlaceholder')"
+          :placeholder="t('identity.userAgentPlaceholder')"
           clearable
           @update:model-value="(v) => updateIdentity(originator, v)"
         />
+        <span v-if="userAgentMissing" class="cxh-custom-error" role="alert">
+          {{ t('identity.userAgentRequired') }}
+        </span>
       </div>
     </div>
   </div>
@@ -208,5 +196,16 @@ function onSelectPreset(val: ClientPresetKey) {
   font-size: 12px;
   color: var(--cxh-text-secondary);
   font-weight: 500;
+}
+
+.cxh-custom-hint,
+.cxh-custom-error {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--cxh-muted);
+}
+
+.cxh-custom-error {
+  color: var(--cxh-danger-text);
 }
 </style>

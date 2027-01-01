@@ -13,6 +13,7 @@ import (
 	codexbridge "github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/bridge"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/account"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/clientsim"
+	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/codexprim"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/persona"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/bridge"
@@ -41,7 +42,7 @@ type Config struct {
 	ProactiveRefreshWindow   time.Duration
 	EnsureValidWindow        time.Duration
 	KVSweepInterval          time.Duration
-	DisableProactiveLoop     bool
+	DisableProactiveLoop     bool // neither refreshes tokens nor looks up proxy time zones in the background
 	// ProxyPolicy checks a proxy URL against the address policy of the hub and returns it normalized and in a form
 	// for display. TestProxy refuses to run without it.
 	ProxyPolicy      func(rawURL string) (normalized, display string, err error)
@@ -67,6 +68,9 @@ type Engine struct {
 	refreshWindow   time.Duration
 	ensureWindow    time.Duration
 	sweepInterval   time.Duration
+
+	serverTimezone    *time.Location
+	proxyTimezoneWake chan struct{}
 
 	settings    atomic.Pointer[persona.Settings]
 	host        *LocalHost
@@ -124,6 +128,9 @@ func New(cfg Config) (*Engine, error) {
 		sweepInterval:   cmp.Or(cfg.KVSweepInterval, defaultKVSweepInterval),
 		bridge:          cfg.Bridge,
 		usageCache:      make(map[int64]cachedUsageEntry),
+
+		serverTimezone:    codexprim.ServerTimezone(),
+		proxyTimezoneWake: make(chan struct{}, 1),
 	}
 	e.settings.Store(initialSettings)
 	refresher, err := hubcore.NewTokenRefresher(hubcore.TokenRefresherConfig{
@@ -259,6 +266,9 @@ func (e *Engine) startBackgroundLoops() {
 			defer e.bgWG.Done()
 			e.runProactiveRefreshLoop()
 		}()
+	}
+	if !e.cfg.DisableProactiveLoop && e.accounts != nil {
+		e.bgWG.Go(e.runProxyTimezoneLoop)
 	}
 }
 

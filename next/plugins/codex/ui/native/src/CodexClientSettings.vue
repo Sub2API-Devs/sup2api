@@ -2,18 +2,14 @@
 // Default client identity, session and turn pools, and the upstream connection of Codex Hub.
 import { computed } from 'vue'
 import {
-  SHint,
   SInput,
-  SSegmented,
   SSettingRow,
   SSettingsGroup,
   SSwitch,
-  type PluginSettingsForm,
-  type SelectOption
+  type PluginSettingsForm
 } from '@sub2api/ui'
 import { useCodexHost } from './host'
-import { CODEX_CLI_VERSION, CODEX_DESKTOP_SUFFIX_VERSION, DESKTOP_ORIGINATOR, type PresetIdentity } from './presets/catalog'
-import { defaultPresetIdentity } from './presets/selector'
+import type { PresetIdentity } from './presets/catalog'
 import type { CodexSettingsValue } from './settings'
 import UserAgentPresetPicker from './UserAgentPresetPicker.vue'
 
@@ -24,29 +20,9 @@ const uaValue = computed(() => String(props.settings.get('user_agent') ?? ''))
 const originatorValue = computed(() => String(props.settings.get('originator') ?? ''))
 const identityError = computed(() => props.settings.error('user_agent') || props.settings.error('originator'))
 
-type SettingsIdentityMode = 'host' | 'preset'
-const identityMode = computed<SettingsIdentityMode>(() =>
-  uaValue.value.trim() === '' && originatorValue.value.trim() === '' ? 'host' : 'preset'
-)
-const identityModeOptions = computed<SelectOption[]>(() => [
-  { value: 'host', label: t('settings.modeHost') },
-  { value: 'preset', label: t('settings.modePreset') }
-])
-
 function onIdentityChange(next: PresetIdentity) {
   props.settings.set('user_agent', next.userAgent)
   props.settings.set('originator', next.originator)
-}
-
-function onSelectIdentityMode(raw: SelectOption['value']) {
-  const nextMode = raw === 'preset' ? 'preset' : 'host'
-  if (nextMode === 'host') {
-    onIdentityChange({ userAgent: '', originator: '' })
-    return
-  }
-  if (uaValue.value.trim() === '' && originatorValue.value.trim() === '') {
-    onIdentityChange(defaultPresetIdentity())
-  }
 }
 </script>
 
@@ -60,28 +36,7 @@ function onSelectIdentityMode(raw: SelectOption['value']) {
       :error="identityError"
     >
       <div class="codex-settings-ua">
-        <div>
-          <SSegmented
-            :model-value="identityMode"
-            :options="identityModeOptions"
-            :aria-label="t('settings.upstreamIdentity')"
-            :disabled="!canEdit"
-            size="sm"
-            data-testid="codex-settings-ua-mode"
-            @update:model-value="onSelectIdentityMode"
-          />
-        </div>
-        <SHint v-if="identityMode === 'host'" size="xs" data-testid="codex-settings-ua-host-hint">
-          {{
-            t('settings.hostModeHint', {
-              version: CODEX_CLI_VERSION,
-              desktopVersion: CODEX_DESKTOP_SUFFIX_VERSION,
-              originator: DESKTOP_ORIGINATOR
-            })
-          }}
-        </SHint>
         <UserAgentPresetPicker
-          v-else
           :user-agent="uaValue"
           :originator="originatorValue"
           :disabled="!canEdit"

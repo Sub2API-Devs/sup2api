@@ -27,8 +27,9 @@ const (
 
 type accountDTO struct {
 	store.AccountView
-	TelemetryOnline   bool `json:"telemetry_online"`
-	TelemetrySessions int  `json:"telemetry_sessions"`
+	TelemetryOnline   bool   `json:"telemetry_online"`
+	TelemetrySessions int    `json:"telemetry_sessions"`
+	EffectiveTimezone string `json:"effective_timezone"`
 }
 
 type importAccountRequest struct {
@@ -50,6 +51,7 @@ func (s *Server) enrichAccountView(v store.AccountView, p *authz.Principal) acco
 		AccountView:       v,
 		TelemetryOnline:   online,
 		TelemetrySessions: ts.ActiveSessions,
+		EffectiveTimezone: s.eng.EffectiveTimezone(engine.TimezoneChoice{Setting: v.Timezone, HasProxy: v.HasProxy, ProxyZone: v.ProxyTimezone}).String(),
 	}
 }
 
@@ -267,6 +269,7 @@ type decodedAccountPatchPayload struct {
 	AutoResetDays         *float64 `json:"auto_reset_days"`
 	AutoCreditsMode       *string  `json:"auto_credits_mode"`
 	TelemetryMode         *string  `json:"telemetry_mode"`
+	Timezone              *string  `json:"timezone"`
 }
 
 // parseAccountPatchJSON decodes an account PATCH body. Unknown fields are ignored, among them the status
@@ -311,6 +314,7 @@ func (s *Server) parseAccountPatchJSON(c *gin.Context, rawBody []byte) (store.Ac
 		AutoResetDays:         decoded.AutoResetDays,
 		AutoCreditsMode:       decoded.AutoCreditsMode,
 		TelemetryMode:         decoded.TelemetryMode,
+		Timezone:              decoded.Timezone,
 	}
 	if rawDays, hasDays := rawMap["auto_reset_days"]; hasDays && bytes.Equal(bytes.TrimSpace(rawDays), []byte("null")) {
 		patch.ClearAutoResetDays = true
@@ -344,6 +348,14 @@ func (s *Server) validateAccountPatchPayload(c *gin.Context, decoded *decodedAcc
 	if decoded.UserAgent != nil && !paramoverride.ValidHeaderValue(*decoded.UserAgent) {
 		hubhttp.RespondError(c, http.StatusBadRequest, "invalid_user_agent", "user_agent must not contain control characters / user_agent 不能包含控制字符")
 		return false
+	}
+	if decoded.Timezone != nil {
+		tz := strings.TrimSpace(*decoded.Timezone)
+		if !engine.IsAccountTimezone(tz) {
+			hubhttp.RespondError(c, http.StatusBadRequest, "invalid_timezone", "timezone must be proxy, global or an IANA time zone name such as Asia/Shanghai / timezone 必须是 proxy、global 或 IANA 时区名，例如 Asia/Shanghai")
+			return false
+		}
+		decoded.Timezone = &tz
 	}
 	if decoded.AutoResetDays != nil && (*decoded.AutoResetDays < 0 || *decoded.AutoResetDays > 7) {
 		hubhttp.RespondError(c, http.StatusBadRequest, "invalid_auto_reset_days", "auto_reset_days must be between 0 and 7 / auto_reset_days 必须在 0 到 7 之间")

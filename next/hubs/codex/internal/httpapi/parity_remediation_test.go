@@ -115,14 +115,12 @@ func TestParityAccountSelfSettingsSummariesAndUsageHeaders(t *testing.T) {
 		t.Fatalf("free plan /account/usage headers = %+v (status=%d)", freeHdr, freeSt)
 	}
 
-	// 5. GET /api/v1/settings exposes empty configured_originator / configured_user_agent when using built-in defaults,
+	// 5. GET /api/v1/settings names the built-in identity as the configured one when none was saved,
 	// and PUT /api/v1/settings updates them while keeping backward-compatible originator / user_agent keys!
 	initSetSt, _, initSetBody := env.doJSON(t, http.MethodGet, "/api/v1/settings", adminTok, nil, nil)
 	if initSetSt != http.StatusOK ||
-		!gjson.GetBytes(initSetBody, "data.configured_originator").Exists() ||
-		gjson.GetBytes(initSetBody, "data.configured_originator").Str != "" ||
-		!gjson.GetBytes(initSetBody, "data.configured_user_agent").Exists() ||
-		gjson.GetBytes(initSetBody, "data.configured_user_agent").Str != "" ||
+		gjson.GetBytes(initSetBody, "data.configured_originator").Str != "Codex Desktop" ||
+		!strings.HasPrefix(gjson.GetBytes(initSetBody, "data.configured_user_agent").Str, "Codex Desktop/") ||
 		gjson.GetBytes(initSetBody, "data.originator").Str == "" ||
 		gjson.GetBytes(initSetBody, "data.user_agent").Str == "" {
 		t.Fatalf("GET /api/v1/settings default configured_* mismatch: %d %s", initSetSt, initSetBody)

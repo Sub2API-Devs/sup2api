@@ -57,55 +57,58 @@ func pkceLogin(t *testing.T, eng *Engine, script *scriptedBridge, start OAuthSta
 	return authorize.Query().Get("originator"), calls[0], payload
 }
 
-func checkMacOSAccount(t *testing.T, payload *AuthorizedAccountPayload) {
-	t.Helper()
-	orig, ua := persona.DefaultMacOSClientIdentity(payload.InstallationID)
-	if !codexprim.IsUUIDv4(payload.InstallationID) || payload.Originator != orig || payload.UserAgent != ua || payload.PinUserAgentVersion {
-		t.Fatalf("payload identity = %q %q pinned=%v installation=%q", payload.Originator, payload.UserAgent, payload.PinUserAgentVersion, payload.InstallationID)
-	}
-	if payload.Credentials.UserAgent != ua || payload.Credentials.Originator != orig || personaTLSProfile(ua, orig) != "rustls" {
-		t.Fatalf("credentials = %+v", payload.Credentials)
-	}
-}
+// A login nobody chose an identity for stores none, and its requests carry the one of the hub.
+func TestNewAccountsFollowTheHubIdentity(t *testing.T) {
+	const linuxUA = "codex-tui/0.180.0 (Ubuntu 24.04; x86_64) xterm-256color (codex-tui; 0.180.0)"
+	for _, hub := range []struct{ settings, originator, tls string }{
+		{`{"telemetry_enabled":false}`, "Codex Desktop", "rustls"},
+		{`{"telemetry_enabled":false,"user_agent":"` + linuxUA + `"}`, "codex-tui", "native"},
+	} {
+		eng, script, _ := startLoginEngine(t, hub.settings)
+		check := func(payload *AuthorizedAccountPayload, calls ...subhubtest.Call) {
+			t.Helper()
+			if payload.Originator != "" || payload.UserAgent != "" || payload.Credentials.UserAgent != "" || !codexprim.IsUUIDv4(payload.InstallationID) {
+				t.Errorf("%s: payload = %+v", hub.settings, payload)
+			}
+			for _, call := range calls {
+				// The official client sends no User-Agent to the authorization server.
+				if call.Header(codexprim.InternalTLSProfileHeader) != hub.tls || call.Header("user-agent") != "" {
+					t.Errorf("%s: %s: headers = %v", hub.settings, call.URL, call.Headers)
+				}
+			}
+		}
 
-func TestNewPKCEAccountIsMacOSFromTheFirstRequest(t *testing.T) {
-	eng, script, _ := startLoginEngine(t, `{"telemetry_enabled":false}`)
-	originator, call, payload := pkceLogin(t, eng, script, OAuthStartInput{PinUserAgentVersion: true}, CodexOAuthExchangeInput{})
-	checkMacOSAccount(t, payload)
-	if originator != payload.Originator || call.Header(codexprim.InternalTLSProfileHeader) != "rustls" {
-		t.Fatalf("authorize originator %q, token call headers %v", originator, call.Headers)
-	}
-	// The official client sends no User-Agent with the code exchange.
-	if ua := call.Header("user-agent"); ua != "" {
-		t.Fatalf("token call user agent = %q", ua)
-	}
+		originator, call, payload := pkceLogin(t, eng, script, OAuthStartInput{}, CodexOAuthExchangeInput{})
+		check(payload, call)
+		if originator != hub.originator {
+			t.Errorf("%s: authorize originator %q", hub.settings, originator)
+		}
+		const installation = "7d9f3f0e-52a5-4c0c-9a53-0f3f1f0a4b11"
+		if _, _, payload = pkceLogin(t, eng, script, OAuthStartInput{InstallationID: installation}, CodexOAuthExchangeInput{}); payload.InstallationID != installation {
+			t.Errorf("installation id = %q", payload.InstallationID)
+		}
 
-	const installation = "7d9f3f0e-52a5-4c0c-9a53-0f3f1f0a4b11"
-	_, _, payload = pkceLogin(t, eng, script, OAuthStartInput{InstallationID: installation}, CodexOAuthExchangeInput{})
-	checkMacOSAccount(t, payload)
-	if payload.InstallationID != installation {
-		t.Fatalf("installation id = %q", payload.InstallationID)
-	}
-}
+		started, err := eng.StartDeviceOAuth(context.Background(), OAuthStartInput{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := eng.PollDeviceOAuth(context.Background(), DeviceOAuthPollInput{SessionID: started.SessionID})
+		if err != nil || res.Status != DevicePollDone {
+			t.Fatalf("poll = %+v, %v", res, err)
+		}
+		calls := script.take()
+		if len(calls) != 3 {
+			t.Fatalf("%d calls, want 3", len(calls))
+		}
+		check(res.Account, calls...)
 
-func TestNewDeviceAccountIsMacOSFromTheFirstRequest(t *testing.T) {
-	eng, script, _ := startLoginEngine(t, `{"telemetry_enabled":false}`)
-	started, err := eng.StartDeviceOAuth(context.Background(), OAuthStartInput{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	res, err := eng.PollDeviceOAuth(context.Background(), DeviceOAuthPollInput{SessionID: started.SessionID})
-	if err != nil || res.Status != DevicePollDone {
-		t.Fatalf("poll = %+v, %v", res, err)
-	}
-	checkMacOSAccount(t, res.Account)
-	calls := script.take()
-	if len(calls) != 3 {
-		t.Fatalf("%d calls, want 3", len(calls))
-	}
-	for _, call := range calls {
-		if call.Header(codexprim.InternalTLSProfileHeader) != "rustls" {
-			t.Fatalf("%s: headers = %v", call.URL, call.Headers)
+		// The proxy test without an account asks as the hub identity too.
+		eng.cfg.ProxyPolicy = proxyPolicy(false)
+		if _, err := eng.TestProxy(context.Background(), ProxyProbeInput{ProxyURL: testProxy}); err != nil {
+			t.Fatal(err)
+		}
+		if calls = script.take(); len(calls) != 1 || calls[0].Header("user-agent") != eng.DefaultAgent().UserAgent || calls[0].Header(codexprim.InternalTLSProfileHeader) != hub.tls {
+			t.Errorf("%s: proxy test calls = %+v", hub.settings, calls)
 		}
 	}
 }
@@ -135,12 +138,6 @@ func TestLoginKeepsAnIdentityThatWasChosen(t *testing.T) {
 		if payload.AccountID == 9 && payload.InstallationID != "0c4a4f2e-6c3e-4e0d-8d5b-2f9f6a1f7c22" {
 			t.Errorf("%s: installation id changed to %q", name, payload.InstallationID)
 		}
-	}
-
-	settings, _ := json.Marshal(map[string]any{"user_agent": windowsUA, "telemetry_enabled": false})
-	eng, script, _ = startLoginEngine(t, string(settings))
-	if _, _, payload := pkceLogin(t, eng, script, OAuthStartInput{}, CodexOAuthExchangeInput{}); payload.UserAgent != "" || payload.Originator != "" {
-		t.Errorf("with a hub-wide identity the account got %q %q", payload.Originator, payload.UserAgent)
 	}
 }
 

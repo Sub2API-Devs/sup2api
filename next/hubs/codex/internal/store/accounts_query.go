@@ -151,6 +151,7 @@ func toAccountView(a GPTAccount, rawKey, keyPrefix string) AccountView {
 		StatusReason:            a.StatusReason,
 		AccountQuotaState:       a.AccountQuotaState,
 		AccountAutomationState:  autoState,
+		AccountTimezoneState:    a.AccountTimezoneState,
 		TotalRequests:           a.TotalRequests,
 		LastUsedAt:              a.LastUsedAt,
 		LastError:               a.LastError,

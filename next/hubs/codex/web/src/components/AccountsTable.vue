@@ -180,6 +180,11 @@ function handleMoreCommand(cmd: string, row: unknown) {
             {{ summarizeClientIdentity(asAcc(row).originator, asAcc(row).user_agent).badge }}
           </div>
         </el-tooltip>
+        <div class="cxh-cell-sub cxh-timezone-line">
+          {{ t('timezone.label') }}:
+          <!-- Long names wrap after a slash. -->
+          <template v-for="part in asAcc(row).effective_timezone.split(/(?<=\/)/)" :key="part">{{ part }}<wbr /></template>
+        </div>
       </template>
     </el-table-column>
 
@@ -245,6 +250,7 @@ function handleMoreCommand(cmd: string, row: unknown) {
 .cxh-acc-name { max-width: 100%; font-weight: 600; color: var(--cxh-text); font-size: 13.5px; }
 .cxh-cell-sub { margin-top: 4px; font-size: 12px; color: var(--cxh-muted); }
 .cxh-cell-sub.is-warn { color: var(--cxh-warn-text); }
+.cxh-timezone-line { overflow-wrap: anywhere; line-height: 1.4; }
 .cxh-session-line { margin-top: 5px; white-space: nowrap; display: flex; align-items: center; gap: 6px; font-size: 12px; }
 .cxh-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
 .cxh-dot.is-online { background: var(--cxh-dot-online); box-shadow: 0 0 0 3px var(--cxh-dot-online-ring); }

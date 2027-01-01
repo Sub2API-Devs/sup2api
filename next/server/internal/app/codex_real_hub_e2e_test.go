@@ -754,6 +754,13 @@ type realHubTrackingProxy struct {
 	targets []string
 }
 
+// isLoopbackTarget tells the test proxies what they may dial. The hubs also send requests of their own through the proxy
+// of an account, such as the time zone lookup of codex-hub, and those must not leave the machine.
+func isLoopbackTarget(hostPort string) bool {
+	host, _, err := net.SplitHostPort(hostPort)
+	return err == nil && (host == "localhost" || net.ParseIP(host).IsLoopback())
+}
+
 func newRealHubTrackingProxy(t *testing.T) *realHubTrackingProxy {
 	t.Helper()
 	tr := &http.Transport{
@@ -770,6 +777,10 @@ func newRealHubTrackingProxy(t *testing.T) *realHubTrackingProxy {
 		p.mu.Lock()
 		p.targets = append(p.targets, targetHost)
 		p.mu.Unlock()
+		if !isLoopbackTarget(targetHost) {
+			http.Error(w, "the test proxy only reaches this machine", http.StatusBadGateway)
+			return
+		}
 
 		if r.Method == http.MethodConnect {
 			upConn, err := net.DialTimeout("tcp", targetHost, 5*time.Second)

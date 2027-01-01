@@ -211,7 +211,7 @@ func (s *Service) HandlePutHubSettings(ctx context.Context, req *pluginv1.HTTPRe
 			"configure Codex Hub service URL and management API key in plugin settings first / 请先在 Codex 插件设置中配置 Codex Hub 服务地址与管理密钥",
 		), nil
 	}
-	st, _, err := persona.ParseAndValidateSettings(req.GetBody())
+	st, _, err := persona.ParseSubmittedSettings(req.GetBody())
 	if err != nil {
 		if fe, okFE := pluginsdk.AsFieldErrors(err); okFE {
 			return pluginsdk.FieldErrorResponse("invalid request / 请求参数不正确", fe), nil
