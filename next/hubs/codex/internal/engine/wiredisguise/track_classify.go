@@ -131,11 +131,13 @@ func leadingItemsHaveOfficialMarkers(items []gjson.Result) bool {
 	return false
 }
 
-// isOfficialCodexSender reports whether an official client sent the request, going by the headers and client_metadata
-// alone: anyone can copy an official prompt. Only an official client's <environment_context> is normalized.
-// isOfficialCodexTrack1 also looks at the body, but only picks the layout.
-func isOfficialCodexSender(cm gjson.Result, inboundHeaders map[string]string, hasCodexTurnMeta bool) bool {
-	return hasCodexTurnMeta || hasOfficialCodexHeaderMarkers(cm, inboundHeaders)
+// isOfficialCodexSender reports whether an official client sent the request; only its <environment_context> is normalized.
+// It goes by the headers and client_metadata. Top-level base instructions are the one exception in the body: older
+// clients identify themselves only by the originator header, which the core does not forward. Input never counts, as
+// anyone may quote an official prompt there; isOfficialCodexTrack1 looks at it, but only picks the layout.
+func isOfficialCodexSender(root, cm gjson.Result, inboundHeaders map[string]string, hasCodexTurnMeta bool) bool {
+	return hasCodexTurnMeta || hasOfficialCodexHeaderMarkers(cm, inboundHeaders) ||
+		isOfficialCodexBaseInstructions(root.Get("instructions").Str)
 }
 
 // isOfficialCodexTrack1 picks the layout: message structure and tools stay as sent (Track 1) instead of being wrapped as

@@ -196,7 +196,23 @@ func TestOfficialSenderMarkers(t *testing.T) {
 	}
 }
 
-// A prompt that looks official is still the caller's own: without official headers or metadata it goes out as sent.
+// An older official client whose originator header was lost on the way is known by its top-level base instructions alone.
+func TestTopLevelBaseInstructionsAreOfficial(t *testing.T) {
+	input := `"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":` + strconv.Quote(localText) + `}]}]`
+	for _, base := range []string{"You are Codex, based on GPT-5.\n" + localText, "You are a coding agent running in the Codex CLI."} {
+		for _, ws := range []bool{false, true} {
+			got := shapeClientTurn(t, nativeProtocol(ws), ws, nil,
+				`{"model":"gpt-6.2-astra","reasoning":{"summary":"auto"},"instructions":`+strconv.Quote(base)+`,`+input+`}`)
+			if !environmentNormalized(got) || countText(got.Get("input"), base) != 1 ||
+				got.Get("stream_options").Raw != `{"reasoning_summary_delivery":"sequential_cutoff"}` {
+				t.Errorf("%.30q (ws=%v): sent %s", base, ws, got.Raw)
+			}
+		}
+	}
+}
+
+// An official prompt quoted anywhere else is still the caller's own: without official headers or metadata it goes out as
+// sent.
 func TestCopiedOfficialPromptIsNotOfficial(t *testing.T) {
 	const (
 		base   = "You are Codex, based on GPT-5.\n"
@@ -210,7 +226,7 @@ func TestCopiedOfficialPromptIsNotOfficial(t *testing.T) {
 	enc := "gAAAAAB" + codexprim.ShortSHA256Hex("a", 32) + codexprim.ShortSHA256Hex("b", 32) + codexprim.ShortSHA256Hex("c", 32)
 	plain := message("user", localText, "")
 	for _, tc := range []struct{ name, fields string }{
-		{"top-level base instructions", `"instructions":` + strconv.Quote(base+localText) + `,"input":[` + plain + `]`},
+		{"base prompt quoted inside the instructions", `"instructions":` + strconv.Quote("Act as a reviewer. "+base+localText) + `,"input":[` + plain + `]`},
 		{"string input with a base prompt", `"input":` + strconv.Quote(base+localText)},
 		{"string input with an environment block", `"input":` + strconv.Quote(env)},
 		{"string input with a permissions block", `"input":` + strconv.Quote(permissions)},
@@ -221,6 +237,7 @@ func TestCopiedOfficialPromptIsNotOfficial(t *testing.T) {
 		{"passthrough on a message", `"input":[` + message("user", localText, `,"internal_chat_message_metadata_passthrough":{"turn_id":"0197c520-0000-7000-8000-000000000001"}`) + `]`},
 		{"additional_tools", `"input":[{"type":"additional_tools","role":"developer","tools":[]},` + message("developer", base+localText, "") + `,` + plain + `]`},
 		{"configuration_update first", `"input":[` + update + message("developer", base+localText, "") + `,` + plain + `]`},
+		{"compaction first", `"input":[{"type":"compaction","encrypted_content":"` + enc + `"},` + message("developer", base+localText, "") + `,` + plain + `]`},
 		{"encrypted base prompt", `"input":[` + message("developer", base+localText, `,"encrypted_content":"`+enc+`"`) + `]`},
 	} {
 		for _, model := range []string{"gpt-6.2-astra", "gpt-6-sol"} { // with and without configuration_update support
@@ -228,7 +245,7 @@ func TestCopiedOfficialPromptIsNotOfficial(t *testing.T) {
 				body := `{"model":"` + model + `","reasoning":{"summary":"auto"},` + tc.fields + `}`
 				got := shapeClientTurn(t, nativeProtocol(ws), ws, nil, body)
 				want := 0
-				for _, text := range []string{localText, base + localText, env, permissions} {
+				for _, text := range []string{localText, base + localText, "Act as a reviewer. " + base + localText, env, permissions} {
 					n := countText(gjson.Parse(body), text)
 					want += n
 					if sent := countText(got.Get("input"), text); sent != n {
