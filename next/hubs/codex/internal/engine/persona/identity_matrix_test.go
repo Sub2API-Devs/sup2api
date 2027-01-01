@@ -11,11 +11,11 @@ func TestIdentityMatrixIsUnchanged(t *testing.T) {
 	const (
 		tui     = "codex-tui/0.150.0 (Ubuntu 24.04; x86_64) xterm-256color (codex-tui; 0.150.0)"
 		cli     = "Codex CLI/0.140.0 (Windows 10.0.26100; x86_64) WindowsTerminal"
-		legacy  = "codex-tui/0.174.0 (Debian 13.0.0; x86_64) xterm-256color (codex-tui; 0.174.0)"
 		desktop = "Codex Desktop/0.180.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)"
 		tuiNow  = "codex-tui/0.180.0 (Ubuntu 24.04; x86_64) xterm-256color (codex-tui; 0.180.0)"
 		cliNow  = "Codex CLI/0.180.0 (Windows 10.0.26100; x86_64) WindowsTerminal"
 	)
+	legacy := LegacyDefaultUserAgents()[0] // names the system and terminal the test runs on
 	accounts := []struct {
 		name, ua, originator string
 		pinned               bool

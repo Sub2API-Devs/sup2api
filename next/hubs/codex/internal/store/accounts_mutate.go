@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -94,12 +95,26 @@ func (s *Store) applyProxyPatch(accountID int64, updates map[string]any, proxyUR
 	if err != nil || !change.Set {
 		return err
 	}
-	sealed, display, err := s.SealProxy(accountID, change)
+	columns, err := s.proxyColumns(accountID, change)
 	if err != nil {
 		return err
 	}
-	updates["proxy_enc"], updates["proxy_display"] = sealed, display
+	maps.Copy(updates, columns)
 	return nil
+}
+
+// proxyColumns returns what change writes. Removing the proxy forgets its time zone, or the next proxy would start with
+// it; replacing the proxy keeps the zone until the new one is known.
+func (s *Store) proxyColumns(accountID int64, change subhubstore.ProxyChange) (map[string]any, error) {
+	sealed, display, err := s.SealProxy(accountID, change)
+	if err != nil {
+		return nil, err
+	}
+	columns := map[string]any{"proxy_enc": sealed, "proxy_display": display}
+	if change.URL == "" {
+		columns["proxy_timezone"], columns["proxy_timezone_fp"] = "", ""
+	}
+	return columns, nil
 }
 
 func applyAutomationPatch(updates map[string]any, patch AccountPatch) error {
@@ -187,9 +202,9 @@ func (s *Store) SaveRefreshedTokens(
 }
 
 // SaveProxyTimezone stores the time zone found for the proxy with the fingerprint proxyFP, and nothing else: updated_at
-// keeps telling when the account was edited.
+// keeps telling when the account was edited. An account whose proxy was removed during the lookup is not found.
 func (s *Store) SaveProxyTimezone(ctx context.Context, id int64, timezone, proxyFP string) error {
-	res := s.db.WithContext(ctx).Model(&GPTAccount{}).Where("id = ?", id).
+	res := s.db.WithContext(ctx).Model(&GPTAccount{}).Where("id = ? AND length(proxy_enc) > 0", id).
 		UpdateColumns(map[string]any{"proxy_timezone": timezone, "proxy_timezone_fp": proxyFP})
 	if res.Error != nil {
 		return fmt.Errorf("store: save proxy time zone of account %d: %w", id, res.Error)

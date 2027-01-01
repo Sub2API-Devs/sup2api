@@ -160,8 +160,12 @@ func (s *Store) reauthorizeAccountTx(tx *gorm.DB, targetID int64, in UpsertAccou
 		return nil, err
 	}
 	if proxy.Set {
-		if acc.ProxyEnc, acc.ProxyDisplay, err = s.SealProxy(acc.ID, proxy); err != nil {
+		columns, err := s.proxyColumns(acc.ID, proxy)
+		if err != nil {
 			return nil, err
+		}
+		if err := tx.Model(&acc).Updates(columns).Error; err != nil { // sets the fields of acc too
+			return nil, fmt.Errorf("store: update proxy of account %d: %w", targetID, err)
 		}
 	}
 	applyReauthFields(&acc, in, finalCredsEnc, switchedIdentity)

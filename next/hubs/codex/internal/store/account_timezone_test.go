@@ -112,3 +112,49 @@ func TestAccountTimezoneIsStored(t *testing.T) {
 		t.Errorf("unknown account: %v", err)
 	}
 }
+
+// Going from one proxy to none and then to another must not bring back the zone of the first; going straight from one
+// to the other keeps it until the new one is known.
+func TestRemovingTheProxyForgetsItsTimezone(t *testing.T) {
+	const proxyA, proxyB = "http://198.51.100.9:8080", "http://198.51.100.10:8080"
+	st := openTestStore(t, nil)
+	ctx := context.Background()
+	patch := func(id int64, proxyURL string) store.AccountView {
+		t.Helper()
+		view, err := st.UpdateAccountFields(ctx, id, store.AccountPatch{ProxyURL: &proxyURL})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return *view
+	}
+	login := func(id int64, proxyURL string) store.AccountView {
+		t.Helper()
+		saveTimezoneAccount(t, st, store.UpsertAccountInput{AccountID: id, ProxyURL: proxyURL, ClearProxy: proxyURL == ""})
+		view, err := st.GetAccountViewByID(ctx, id) // what was stored, not what was answered
+		if err != nil {
+			t.Fatal(err)
+		}
+		return *view
+	}
+	for name, change := range map[string]func(id int64, proxyURL string) store.AccountView{"PATCH": patch, "login": login} {
+		acc := saveTimezoneAccount(t, st, store.UpsertAccountInput{Name: name, ProxyURL: proxyA})
+		if err := st.SaveProxyTimezone(ctx, acc.ID, "Asia/Shanghai", "0123456789abcdef"); err != nil {
+			t.Fatal(err)
+		}
+		known := store.AccountTimezoneState{Timezone: "proxy", ProxyTimezone: "Asia/Shanghai", ProxyTimezoneFP: "0123456789abcdef"}
+		if got := change(acc.ID, proxyB); got.AccountTimezoneState != known || got.ProxyDisplay != proxyB {
+			t.Errorf("%s, another proxy: %+v behind %q", name, got.AccountTimezoneState, got.ProxyDisplay)
+		}
+		unknown := store.AccountTimezoneState{Timezone: "proxy"}
+		if got := change(acc.ID, ""); got.AccountTimezoneState != unknown || got.HasProxy || got.ProxyDisplay != "" {
+			t.Errorf("%s, no proxy: %+v, proxy %v %q", name, got.AccountTimezoneState, got.HasProxy, got.ProxyDisplay)
+		}
+		// A lookup that was under way when the proxy was removed comes too late.
+		if err := st.SaveProxyTimezone(ctx, acc.ID, "Asia/Shanghai", "0123456789abcdef"); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("%s, late answer: %v", name, err)
+		}
+		if got := change(acc.ID, proxyA); got.AccountTimezoneState != unknown || !got.HasProxy {
+			t.Errorf("%s, a proxy again: %+v, proxy %v", name, got.AccountTimezoneState, got.HasProxy)
+		}
+	}
+}
