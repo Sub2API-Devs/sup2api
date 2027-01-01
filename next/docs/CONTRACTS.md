@@ -362,6 +362,7 @@
 | `rl:account:{id}:spms:{秒}`、`rl:account:{id}:m:{key}:spms:{秒}`、`rl:account:{id}:md:{model}:spms:{秒}` | ZSET 同一周期内出现过的粘性会话：member = 粘性会话键（WebSocket 连接没有粘性键时为 `conn:{首轮请求 ID}`，§71.2），score = 最后出现的段号；每次写入删除 score < 当前段 − 20 的成员，TTL 同上。`req:{请求 ID}` 不写入。周期是 key 名的一部分，改周期即换新计数。2026-11-11 前是 ZSET `…:spm`（score = 毫秒时间），不再读写 | A |
 | `rl:apikey:{id}:rpmb`、`rl:apikey:{id}:tpmb` | HASH API Key 近 60 秒窗口的分段计数，格式同账号（§60.3、§68.3）；API Key 没有会话上限 | A |
 | `rl:user:{id}:rpmb`、`rl:user:{id}:tpmb` | HASH 用户（名下全部 API Key 合计）近 60 秒窗口的分段计数，格式同上（§60.5） | A |
+| `rl:global:1:rpmb`、`rl:global:1:tpmb` | HASH 全站近 60 秒窗口的分段计数，格式同上；只统计，不设上限（§60.5） | A |
 | `slot:account-model:{key}:{id}` | ZSET 账号某个模型列表的并发槽位，格式同 `slot:{kind}:{id}`（§68.2） | D |
 | `queue:account:{id}` | HASH 账号的排队者：field = `{boot_id}:{请求 ID}:{随机}`（与它拿到的槽位成员相同），value = JSON `{num, seen, caps}`（号、最近来问的 Redis 毫秒时间、它模型的有上限槽位键和上限）；只由占位脚本写入（入队和占位是同一步），3 秒没来问的行作废，键在最后一次写入 3 秒后过期（§78.5） | D |
 | `queue:accounts` | ZSET 有人排队的账号：member = 账号 id，score = 最近有排队者来问的 Redis 毫秒时间；每次写入和读取时删掉 3 秒前的，最后一人离队时移除，键在最后一次写入 3 秒后过期（§78.5） | D |
@@ -3554,7 +3555,9 @@ go-redis 收不到应答时会重发同一次调用，所以准入、结算和�
 - `GET /users`、`GET /segments/:id/members`、`GET /users/:id`、上面两个写接口、`PUT /users/:id/roles` 和 `GET`/`PUT /me` 都返回这三个字段与 `live`（口径同 60.1，读不到时省略）。用户在 `/me` 上只能看，不能改。
 - 上限随 Key 的鉴权行一起读出（`lookupColumns`，热路径不多查一次库），PATCH 提交后按用户广播 `apikey:changed`（§168）：HTTP 的下一个请求、WebSocket 的下一轮立即按新值执行，不用重连。
 
-**入口维度是一张声明表**（`gateway/rate_dimensions.go` 的 `CallerDimensions`）：每项给出作用域和“请求算在谁头上、上限是多少”，现有 `user`（`core.UserSlots`）和 `apikey`（`core.KeySlots`）两项。`Resolve` 只看鉴权主体 `APIKeyPrincipal`，返回整型 ID：增减从它可得的整型 ID 维度（如 `user`、`apikey` 及后续 `group`、`segment`、`owner`）只改这张表，准入、回滚、结算都不用动；字符串或请求上下文维度（如客户端 IP）引入时再扩展 `Resolve` 的入参与键类型。没设上限的维度也计数，供列表显示。
+**入口维度是一张声明表**（`gateway/rate_dimensions.go` 的 `CallerDimensions`）：每项给出作用域和“请求算在谁头上、上限是多少”，现有 `user`（`core.UserSlots`）、`apikey`（`core.KeySlots`）和只统计的 `global`（`core.GlobalSlots`）三项。`Resolve` 只看鉴权主体 `APIKeyPrincipal`，返回整型 ID：增减从它可得的整型 ID 维度（如 `user`、`apikey` 及后续 `group`、`segment`、`owner`）只改这张表，准入、回滚、结算都不用动；字符串或请求上下文维度（如客户端 IP）引入时再扩展 `Resolve` 的入参与键类型。没设上限的维度也计数，供列表显示。
+
+**`global` 是全站统计维度**：主体固定为 `core.GlobalSubjectID`（1），上限恒为 0，所以不会拒绝请求，也没有设置项。它与另两项在同一次脚本里计数（`slot:global:1`、`rl:global:1:rpmb|tpmb`），不多一次 Valkey 往返；豁免也相同（`*.count_tokens` 与任务查询不计，被其他维度拒绝的请求不计）。全站仪表盘从它读实时用量（§66.6）。
 
 统一协调器 `rateTracker`（`gateway/rate_tracker.go`）是唯一的入口和出口，HTTP 与 WebSocket 每一轮共用：
 
@@ -3567,8 +3570,8 @@ go-redis 收不到应答时会重发同一次调用，所以准入、结算和�
 
 - **全有或全无**：两个脚本都先检查全部维度再写入，维度个数由 `#KEYS` 决定，脚本里没有业务名。任一维度超限时，其他维度不占槽、不计 RPM、不预占 TPM。
 - **429 文案统一**，不透露是哪一级超限：并发超限为 `too many concurrent requests`，`Retry-After: 5`；RPM / TPM 超限为 `rate limit exceeded: too many requests or tokens per minute`，`Retry-After` 取各超限维度等待时间的最大值（向上取整，至少 1 秒），按它重试不会再被另一级拒绝。WebSocket 回同样的错误事件，连接保持。
-- WebSocket 空闲连接不占 `user`、`apikey` 槽，只在一轮进行中占用；连接数另计（`ws`）。
-- 列表的 `live` 统一由 `ratelimit.ReadLive` 读取：窗口与并发槽并行读，任一失败记 WARN 并省略 `live`。
+- WebSocket 空闲连接不占 `user`、`apikey`、`global` 槽，只在一轮进行中占用；连接数另计（`ws`）。
+- 列表与仪表盘概览（§66.2、§66.6）的 `live` 统一由 `ratelimit.ReadLive` 读取：窗口与并发槽并行读，任一失败记 WARN 并省略 `live`。
 
 ## 61. API Key 的额度（2026-10-26，用户要求，同样由创建者设置）
 
@@ -3675,11 +3678,13 @@ go-redis 收不到应答时会重发同一次调用，所以准入、结算和�
 {"tz":"Asia/Shanghai",
  "today":{…},"yesterday":{…},"last_30d":{…},
  "last_5m":{"requests":60,"tokens":241000},
+ "live":{"rpm":14,"tpm":52000,"concurrency":3},
  "api_keys":{"total":3,"active":2}}
 ```
 
 - `today`/`yesterday`/`last_30d` 是同一形状：`requests, success, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens（含 1 小时写）, prompt_tokens（语义未知的历史行在内时为 null）, total_cost, standard_cost, latency_ms_avg, first_token_ms_avg`，口径同 66.1。
-- 窗口：今天、昨天是 `tz` 的日历日；`last_30d` 是今天加前 29 个日历日（与控制台的「近 30 天」一致）；`last_5m` 是最近 5 分钟，界面除以 5 得 RPM / TPM。一次扫描调用者近 30 天的行。
+- 窗口：今天、昨天是 `tz` 的日历日；`last_30d` 是今天加前 29 个日历日（与控制台的「近 30 天」一致）；`last_5m` 是最近 5 分钟，没有 `live` 时界面除以 5 得 RPM / TPM。一次扫描调用者近 30 天的行。
+- `live`（核心 0.3.36）：调用者名下全部 Key 合计的近 1 分钟请求数、token 数与在途并发，取自限流的 `user` 维度（§60.5），不查库；读不到 Valkey 时省略。「性能」卡片优先显示它，没有时显示 `last_5m` 的平均值。
 - `api_keys`：未删除的 Key 数；`active` 另要求 `status='active'` 且未过期。
 - 不含余额：控制台从 `GET /me/balance` 取（顶栏已在取）。
 
@@ -3701,7 +3706,8 @@ go-redis 收不到应答时会重发同一次调用，所以准入、结算和�
 - `GET /usage/overview`：按「时区 + 两个权限」缓存。15 秒内直接返回；15 到 30 秒返回旧值并在后台刷新；超过 30 秒等待重新查询。
 - `GET /usage/summary`：按完整查询串缓存 30 秒。默认范围的 `from` 是本地零点、`to` 为空，所以相同页面能命中；`1h`、`24h` 的 `from` 每次都变，等于不缓存。
 - 同一个键同时只查一次，错误不缓存，单个缓存最多 256 项。刷新按钮也读缓存，所以最多可能晚 30 秒。
-- 每个节点各有一份缓存，不同节点的数字可能差几十秒。旧版的卡片缓存放在 Redis，这里没有用，因为用量模块没有 Redis 依赖。
+- 每个节点各有一份缓存，不同节点的数字可能差几十秒。旧版的卡片缓存放在 Redis，这里没有用。
+- 概览的 `live` 不进缓存：每次请求在取得概览之后现读 Valkey（`Service.fillOverviewLive`），命中缓存（`hit`）时也是当前值。
 - 不缓存：`/me/usage/*`（只查自己的行，旧版也不缓存）和 `/usage/realtime`（§66.7）。
 
 ### 66.4 菜单（`authz/menus.go`）
@@ -3730,6 +3736,7 @@ go-redis 收不到应答时会重发同一次调用，所以准入、结算和�
 
 - `users`（`user:read`）：未删除的用户数；`new_today` 是 `tz` 今天注册的；`active_today` 是今天有使用记录的不同用户数。
 - `accounts`（`account:read`）：未删除的账号数；`available` 是 `status='active'` 且可调度；`auto_disabled` 是控制台的"自动禁用"（`auto_disabled`、遗留的 `error`、启用但不可调度），`disabled` 是手动禁用（2026-10-30 起，原 `error` 字段改名）。全部是 COUNT，不受列表分页影响。
+- `live`（核心 0.3.36）：形状同 66.2，是全站合计，取自 `global` 维度（§60.5），不进缓存（66.3）。账号侧概览 `/account-usage/overview` 只覆盖部分账号，不返回 `live`，以免泄露全站流量。
 - 进程内缓存，见 66.3（它扫描全部用户近 30 天的行）。
 
 **`group_by=upstream_model`**：管理员的 `/usage/summary` 可按上游实际模型分组；自助接口返回 400，与 `user` 相同。

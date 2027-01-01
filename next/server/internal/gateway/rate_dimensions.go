@@ -26,6 +26,10 @@ var CallerDimensions = []CallerDimension{
 	{Scope: core.KeySlots, Resolve: func(p *core.APIKeyPrincipal) (int64, core.RateLimits, bool) {
 		return p.KeyID, p.KeyLimits, p.KeyID > 0
 	}},
+	// The whole site, for the operator's dashboard: counted, never capped.
+	{Scope: core.GlobalSlots, Resolve: func(p *core.APIKeyPrincipal) (int64, core.RateLimits, bool) {
+		return core.GlobalSubjectID, core.RateLimits{}, p != nil
+	}},
 }
 
 // callerTargets are the subjects of dims that p's requests count for.

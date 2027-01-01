@@ -69,3 +69,24 @@ describe('user dashboard account limits', () => {
     expect(w.find(card).exists()).toBe(false)
   })
 })
+
+describe('user dashboard throughput', () => {
+  const card = async (live?: object) => {
+    mocks.perms = new Set(['usage:self:read'])
+    mocks.get.mockImplementation(async (path: string) => (path === '/me/usage/overview' ? { yesterday: {}, last_30d: {}, last_5m: { requests: 12, tokens: 600 }, live } : null))
+    const w = mount(UserDashboard, { global: { plugins: [i18n] } })
+    await flushPromises()
+    return w.get('[data-testid="card-throughput"]').text()
+  }
+
+  it('shows the last minute and the requests in flight when they are live', async () => {
+    const text = await card({ rpm: 7, tpm: 900, concurrency: 0 })
+    for (const s of ['7 RPM', '900 TPM · 近 1 分钟', '当前并发 0']) expect(text).toContain(s)
+  })
+
+  it('shows the average of the last 5 minutes otherwise', async () => {
+    const text = await card()
+    for (const s of ['2.4 RPM', '120 TPM · 近 5 分钟']) expect(text).toContain(s)
+    expect(text).not.toContain('当前并发')
+  })
+})

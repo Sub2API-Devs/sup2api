@@ -50,8 +50,9 @@ const (
 
 var _ core.RateWindows = (*Minute)(nil)
 
-// Minute holds the windows of one scope ("account", "apikey", "user"); a set
-// of caps naming another scope is counted there, in the same script.
+// Minute holds the windows of one scope ("account", "apikey", "user",
+// "global"); a set of caps naming another scope is counted there, in the same
+// script.
 type Minute struct {
 	rdb   redis.UniversalClient
 	scope string

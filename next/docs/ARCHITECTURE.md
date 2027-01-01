@@ -181,7 +181,7 @@ flowchart LR
   subgraph redis["Redis"]
     live["node:live（ZSET）<br/>存活节点 + 心跳时间"]
     info["node:info:{boot_id}<br/>node:plugins:{boot_id}<br/>TTL 15s"]
-    slots["slot:account:{id} · slot:apikey:{id} · slot:user:{id}<br/>并发槽位"]
+    slots["slot:account:{id} · slot:apikey:{id} · slot:user:{id} · slot:global:1<br/>并发槽位"]
     cool["cooldown:account:{id}"]
     bal["balance:{user_id}<br/>余额缓存"]
     locks["lock:*<br/>任务、事件投递、对账、内置插件安装<br/>插件锁 lock:plugin:{key}:*"]
@@ -833,7 +833,7 @@ sequenceDiagram
 - 限流：rpm/tpm 按 20 段（每段 3 秒）分段计数，判断和展示都用近 60 秒窗口，最老的一段整段过期前都算，所以不会超过上限，额度最多晚 3 秒释放（CONTRACTS §68.3），tpm 设了上限时准入即预占（§78.3）；tpd 已移除；spm 是滚动窗口内去重的会话数，窗口长度可按账号设置（`spm_window_seconds`，60–86400 秒，默认 60，CONTRACTS §71.1；会话 = 粘性会话键，无粘性规则时每请求一会话；窗口内已有的会话总是放行）。达到上限的账号在本窗口内不参与调度；还没有任何尝试失败而全部不可用时返回 429 `rate_limited`
 - 模型映射：选定账号后，核心把请求里的模型（body `modelPath` / 路径参数 / `RequestMeta.model`）换成映射后的模型再交给插件，`usage_logs.upstream_model` 记录映射后的模型；计费、白名单、粘性、钩子都看客户端模型
 - 每个节点缓存分组内的账号快照（过期后先用旧快照、后台刷新），`account:changed` 广播时按账号失效相关分组（CONTRACTS §167）
-- 并发：账号槽位按 `accounts.max_concurrency`，API Key 槽位按 `api_keys.max_concurrency`、用户槽位按 `users.max_concurrency`（名下全部 Key 合计），后两者由一次脚本同时占用（CONTRACTS §60、§60.5），都在 Redis 用 Lua 原子获取
+- 并发：账号槽位按 `accounts.max_concurrency`，API Key 槽位按 `api_keys.max_concurrency`、用户槽位按 `users.max_concurrency`（名下全部 Key 合计），后两者连同只统计的全站槽位 `slot:global:1` 由一次脚本同时占用（CONTRACTS §60、§60.5），都在 Redis 用 Lua 原子获取
 
 ### 6.3 网关钩子
 
