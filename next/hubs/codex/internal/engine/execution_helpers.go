@@ -30,7 +30,7 @@ type wsShapeOpts struct {
 	ws           bool
 	wsFrameOnly  bool
 	replaceTurn  bool
-	restored     *wiredisguise.LineageOverride
+	handshake    *WSHandshakeLineage // of the connection the request goes out on
 	outHandshake *WSHandshakeLineage
 }
 
@@ -65,7 +65,7 @@ func (e *Engine) shapeResponsesRequest(
 		EmulateClient:       true,
 		WebSocket:           opts.ws,
 		WSFrameOnly:         opts.wsFrameOnly,
-		RestoredLineage:     opts.restored,
+		Handshake:           opts.handshake,
 		ReplaceActiveTurn:   opts.replaceTurn,
 		OutHandshakeLineage: opts.outHandshake,
 	})
@@ -174,6 +174,8 @@ func (e *Engine) retryOpenWSOn401(
 	}
 	upReq, _, err := e.shapeResponsesRequest(ctx, *effAcc, effMeta, cleanHeaders, seedBody, wsShapeOpts{
 		ws:           true,
+		handshake:    hsLin,
+		replaceTurn:  !hsLin.IsPrewarm,
 		outHandshake: hsLin,
 	})
 	if err != nil {

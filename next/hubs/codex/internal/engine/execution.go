@@ -270,7 +270,7 @@ func (e *Engine) ShapeWSTurnFrameWithLineage(
 		ws:          true,
 		wsFrameOnly: true,
 		replaceTurn: matchHandshakeTurn1 && handshake != nil && !handshake.IsPrewarm,
-		restored:    resolveWSFrameLineageOverride(handshake, matchHandshakeTurn1),
+		handshake:   handshake,
 	})
 	if err != nil {
 		return nil, err
