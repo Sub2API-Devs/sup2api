@@ -94,11 +94,10 @@ func TestThirdPartyLayout(t *testing.T) {
 		{name: "encrypted system prompt", fields: inputOf(with(s, `"encrypted_content":"`+enc+`"`), u), want: []string{"developer  " + system, user}},
 		{name: "function call first", fields: inputOf(call, output, u), want: []string{"function_call call_1", "function_call_output call_1 done", user}},
 
-		{name: "additional_tools first", fields: inputOf(tools, s, u), want: []string{"additional_tools", base, user}},
+		{name: "additional_tools first", fields: inputOf(tools, s, u), want: []string{"additional_tools", developer + system, user}},
 		{name: "additional_tools with instructions", fields: `"instructions":` + strconv.Quote(system) + `,` + inputOf(tools, u), want: []string{"additional_tools", base, user}},
 		{name: "additional_tools without a system prompt", fields: inputOf(tools, u), want: []string{"additional_tools", user}},
 		{name: "only additional_tools", fields: inputOf(tools), want: []string{"additional_tools"}},
-		{name: "continuation with additional_tools", wsOnly: true, fields: inputOf(tools, s, u) + continued, want: []string{"additional_tools", developer + system, user}},
 
 		{name: "quoted official prompt", fields: inputOf(textMessage("developer", official), u), want: []string{developer + official, user}},
 		{name: "quoted official prompt in a continuation", wsOnly: true, fields: inputOf(textMessage("developer", official), u) + continued, want: []string{developer + official, user}},
@@ -143,19 +142,6 @@ func TestThirdPartyTurnsShareTheirPrefix(t *testing.T) {
 	}
 	if kinds := first.Get("input.1.internal_chat_message_metadata_passthrough.content_item_kinds.0").Str; kinds != "model.base_instructions" {
 		t.Errorf("first turn: %s", first.Get("input").Raw)
-	}
-}
-
-// Without client emulation nothing is taken out of input, as for official clients; the text is still not official.
-func TestLayoutWithoutClientEmulation(t *testing.T) {
-	system := "Act as a reviewer.\n" + localText
-	for _, ws := range []bool{false, true} {
-		got := shapeClientTurnWithOptions(t, InspectOptions{ClientProtocol: nativeProtocol(ws), ApiKeyID: 3, WebSocket: ws}, nil, nil,
-			`{"model":"gpt-6.2-astra",`+inputOf(textMessage("system", system), textMessage("user", localText))+`}`)
-		want := []string{`developer ["generic.developer_instructions"] ` + system, "user " + localText}
-		if sent := outline(got.Get("input")); !slices.Equal(sent, want) {
-			t.Errorf("ws=%v: sent %q, want %q", ws, sent, want)
-		}
 	}
 }
 

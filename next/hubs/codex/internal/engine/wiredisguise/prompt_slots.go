@@ -43,18 +43,16 @@ func preparePromptSlots(
 		slot1Base:           takeTopInstructions(d, root, ids, responsesLite),
 		normalizeLeadBaseAt: -1,
 	}
-	if official || !env.EmulateClient {
-		if len(res.slot1Base) == 0 {
-			res.normalizeLeadBaseAt = findLeadingInputOfficialBase(inField, supportsEffortUpdates)
-		}
+	if len(res.slot1Base) > 0 {
+		return res
+	}
+	if official {
+		res.normalizeLeadBaseAt = findLeadingInputOfficialBase(inField, supportsEffortUpdates)
 		return res
 	}
 
 	// Track 2: Non-official / third-party API request -> uniform codex-rs 0.180.0
 	// isolated_dynamic_tools encapsulation (BaseInstructionsProvenance::Custom, zero text modification).
-	if len(res.slot1Base) > 0 {
-		return res
-	}
 	if env.WebSocket && env.PreviousResponseID != "" {
 		return res // only the new items: the system prompt went out in an earlier turn
 	}
@@ -83,28 +81,20 @@ func takeTopInstructions(d *jsonedit.Doc, root gjson.Result, ids TurnIdentity, r
 	return buildBaseInstructionsItem(ids.ThreadID, instr.Str, responsesLite)
 }
 
-// extractLeadingSystemBaseInstructions takes the system prompt out of input: its first item, or the second when
-// additional_tools come first. consumed counts the items up to and including it.
-func extractLeadingSystemBaseInstructions(inField gjson.Result, supportsEffortUpdates bool) (baseText string, residualParts []string, consumed int) {
+func extractLeadingSystemBaseInstructions(inField gjson.Result, supportsEffortUpdates bool) (string, []string, int) {
+	var first gjson.Result
 	if inField.IsObject() {
-		return parseSystemBaseMessage(inField)
-	}
-	if !inField.IsArray() {
+		first = inField
+	} else if inField.IsArray() {
+		kept, _ := filterConfigurationUpdates(inField.Array(), supportsEffortUpdates)
+		if len(kept) == 0 {
+			return "", nil, 0
+		}
+		first = kept[0]
+	} else {
 		return "", nil, 0
 	}
-	kept, _ := filterConfigurationUpdates(inField.Array(), supportsEffortUpdates)
-	lead := 0
-	if len(kept) > 0 && isAdditionalToolsItem(kept[0]) {
-		lead = 1
-	}
-	if lead == len(kept) {
-		return "", nil, 0
-	}
-	baseText, residualParts, consumed = parseSystemBaseMessage(kept[lead])
-	if consumed > 0 {
-		consumed += lead
-	}
-	return baseText, residualParts, consumed
+	return parseSystemBaseMessage(first)
 }
 
 func parseSystemBaseMessage(elem gjson.Result) (string, []string, int) {
