@@ -113,6 +113,16 @@ describe('operator dashboard', () => {
     expectNext(answering.card())
   })
 
+  it.each([['figures', NEXT, expectNext], ['failure', new Error('503'), expectUnread]])('keeps the %s of a later poll when a slower overview comes without the counters', async (_, polled, expectPolled) => {
+    let answer: (o: object) => void = () => {}
+    const { w, card, poll } = await open(new Promise<object>((r) => (answer = r)))
+    await poll(polled)
+    answer(overview)
+    await flushPromises()
+    expect(w.text()).toContain('$3.50') // the overview is in
+    expectPolled(card())
+  })
+
   it('does not pass an earlier average off as current when the overview cannot be read again', async () => {
     const { w, card } = await open(overview)
     expect(card()).toContain('100 TPM · 近 5 分钟')
