@@ -132,6 +132,33 @@ describe('operator dashboard', () => {
     expectUnread(card())
   })
 
+  it('shows no earlier figures as live when the overview cannot be read again and nothing polls', async () => {
+    const { w, card } = await open({ ...overview, ...NEXT })
+    expectNext(card())
+    get.mockRejectedValue(new Error('503'))
+    await w.setProps({ revision: 1 })
+    await flushPromises()
+    expectUnread(card())
+    expect(useLiveRatesStore().live).toBeNull() // and so does the top bar
+
+    get.mockResolvedValue({ ...overview, ...NEXT })
+    await w.setProps({ revision: 2 })
+    await flushPromises()
+    expectNext(card())
+  })
+
+  it('keeps the figures of a later poll when a slower overview fails', async () => {
+    const { w, card, poll } = await open({ ...overview, live: { rpm: 1, tpm: 2, concurrency: 3 } })
+    let fail: (e: Error) => void = () => {}
+    get.mockImplementation(() => new Promise((_, reject) => (fail = reject)))
+    await w.setProps({ revision: 1 })
+    await poll(NEXT)
+    fail(new Error('503'))
+    await flushPromises()
+    expect(w.text()).toContain('503') // the failure is in
+    expectNext(card())
+  })
+
   it('shows no throughput when neither the overview nor the counters were read', async () => {
     get.mockRejectedValue(new Error('503'))
     const w = render()
