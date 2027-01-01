@@ -1,17 +1,14 @@
 import type { GroupPricingSummary, MyGroupPricing } from '../pricing'
+import type { RateLimited, RateLimits } from './common'
 import type { ConversionLossPolicy } from './conversion'
 import type { EnvironmentValues } from './system'
 
 // ------------------------------------------------------------------ keys, groups, proxies
 
 /** Caps the owner sets on an API key; 0 = unlimited (CONTRACTS §60). */
-export interface KeyLimits {
-  rpm_limit: number
-  tpm_limit: number
-  max_concurrency: number
-}
+export type KeyLimits = RateLimits
 
-export interface ApiKey extends Partial<KeyLimits> {
+export interface ApiKey extends RateLimited {
   /** Spend cap in USD (decimal string, "0" = unlimited) and what was charged (CONTRACTS §61). */
   quota_limit?: string
   quota_used?: string
@@ -34,8 +31,6 @@ export interface ApiKey extends Partial<KeyLimits> {
   key?: string // plaintext, only in create or authorized reveal responses
   /** Platforms reachable with this key (same as its group's). */
   platforms?: string[]
-  /** Current use across the nodes: this minute's requests and tokens, requests in flight. */
-  live?: { rpm: number; tpm: number; concurrency: number }
 }
 
 export interface Group extends Partial<GroupPricingSummary>, Partial<MyGroupPricing> {

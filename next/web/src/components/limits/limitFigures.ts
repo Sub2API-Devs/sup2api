@@ -1,5 +1,6 @@
 // Figures used against a cap (concurrency, RPM, TPM, sessions) and their
-// colours, shared by every list that shows limits: accounts and API keys.
+// colours, shared by every list that shows limits: accounts, API keys and users.
+import type { RateLimited } from '@/api/types'
 import { formatCompact } from '@/utils/format'
 
 type LimitFigureKey = 'concurrency' | 'rpm' | 'tpm' | 'sessions'
@@ -47,6 +48,23 @@ export const NEAR_CAP: Record<Exclude<UsageLevel, 'ok'>, { fill: string; ring: s
 }
 
 const counted = (f: LimitFigure): f is LimitFigure & { used: number } => f.used !== undefined && f.limit > 0
+
+/**
+ * The concurrency, RPM and TPM of a key or user in list order, capped or not.
+ * The server leaves `live` out when it cannot read the counters: the use is
+ * then unknown, not 0.
+ */
+export const rateFigures = (x: RateLimited): LimitFigure[] => [
+  { key: 'concurrency', used: x.live?.concurrency, limit: x.max_concurrency || 0 },
+  { key: 'rpm', used: x.live?.rpm, limit: x.rpm_limit || 0 },
+  { key: 'tpm', used: x.live?.tpm, limit: x.tpm_limit || 0 }
+]
+
+/** Whether any of the three rates is capped. */
+export const rateLimited = (x: RateLimited | null | undefined) => !!(x?.max_concurrency || x?.rpm_limit || x?.tpm_limit)
+
+/** Whole percent of max in use, rounded down: 100 only once it is reached. */
+export const usedPercent = (used: number, max: number) => `${Math.floor((used / max) * 100 + 1e-9)}%`
 
 /** Share of the cap in use, 0–1; 0 without a cap or a count. */
 export const usedShare = (f: LimitFigure) => (counted(f) ? Math.min(f.used / f.limit, 1) : 0)

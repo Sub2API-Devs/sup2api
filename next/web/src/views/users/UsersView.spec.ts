@@ -58,7 +58,7 @@ async function render() {
   await flushPromises()
   return w
 }
-const row = (w: Awaited<ReturnType<typeof render>>, id: number) => w.findAll('.row-actions')[mocks.users.findIndex((u) => (u as User).id === id)]
+const row = (w: Awaited<ReturnType<typeof render>>, id: number) => w.findAll('tbody .row-actions')[mocks.users.findIndex((u) => (u as User).id === id)]
 const actions = (w: Awaited<ReturnType<typeof render>>, id: number) => row(w, id).findAll('button').map((b) => b.attributes('data-action'))
 
 beforeEach(() => {

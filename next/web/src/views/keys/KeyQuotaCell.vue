@@ -11,7 +11,8 @@ import type { ApiKey } from '@/api/types'
 import { LEVEL_TEXT, usageLevel } from '@/components/limits/limitFigures'
 import { formatMoney, formatNumber } from '@/utils/format'
 import KeyUsageCell from './KeyUsageCell.vue'
-import { quotaOf, usageTone, usedPercent } from './keyLimits'
+import { usedPercent } from '@/components/limits/limitFigures'
+import { quotaOf, usageTone } from './keyLimits'
 import { USAGE_PERIODS, type KeyUsage } from './keyUsage'
 
 const props = defineProps<{ apiKey: ApiKey; usage?: KeyUsage }>()

@@ -1,4 +1,4 @@
-import type { LText } from './common'
+import type { LText, RateLimited } from './common'
 
 // ------------------------------------------------------------------ auth / me
 
@@ -13,7 +13,8 @@ export interface TokenResponse {
   flow_token?: string
 }
 
-export interface Me {
+/** The caller; its account's rate caps are read-only here, an administrator sets them. */
+export interface Me extends RateLimited {
   id: number
   email: string
   display_name: string

@@ -1,9 +1,10 @@
 import type { SegmentRef } from '../pricing'
-import type { LText, Money } from './common'
+import type { LText, Money, RateLimited } from './common'
 
 // ------------------------------------------------------------------ users, roles, permissions
 
-export interface User {
+/** The rate caps of a user hold over all of its API keys together. */
+export interface User extends RateLimited {
   id: number
   email: string
   display_name: string
