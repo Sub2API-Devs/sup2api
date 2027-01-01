@@ -1,4 +1,4 @@
-import type { Money } from './common'
+import type { Money, RateLive } from './common'
 import type { AnswerSource, ConversionTrace } from './conversion'
 
 /** Account counts by status (GET /accounts/summary, usage overview `accounts`). */
@@ -135,6 +135,8 @@ export interface UsageOverview {
   yesterday: UsageTotals
   last_30d: UsageTotals
   last_5m: { requests: number; tokens: number }
+  /** The caller's use now, or the whole site's in the operator view; absent when the counters cannot be read. */
+  live?: RateLive
   /** The caller's keys (self view only). */
   api_keys?: { total: number; active: number }
   /** Operator view with user:read. */

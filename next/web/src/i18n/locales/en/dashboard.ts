@@ -27,6 +27,8 @@ export default {
     performance: 'Throughput',
     rpm: '{n} RPM',
     tpm: '{n} TPM · last 5 minutes',
+    liveTpm: '{n} TPM · last 1m',
+    liveConcurrency: '{n} in flight',
     response: 'Average response',
     firstTokenLabel: 'average first token',
     duration: 'total {t}',

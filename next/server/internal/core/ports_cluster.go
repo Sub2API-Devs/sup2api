@@ -230,8 +230,9 @@ type BusReconnects interface {
 // Slots is the distributed concurrency limiter. Members are prefixed with
 // the boot id so slots of dead nodes can be reclaimed safely.
 type Slots interface {
-	// Acquire takes one slot of kind ("account"|UserSlots|KeySlots|"ws") for id if fewer than
-	// limit are held (limit <= 0 = unlimited). release is idempotent.
+	// Acquire takes one slot of kind ("account"|"ws"|UserSlots|KeySlots|
+	// GlobalSlots) for id if fewer than limit are held (limit <= 0 =
+	// unlimited). release is idempotent.
 	Acquire(ctx context.Context, kind string, id int64, limit int, requestID string) (release func(), ok bool, err error)
 	InUse(ctx context.Context, kind string, id int64) (int, error)
 	InUseMany(ctx context.Context, kind string, ids []int64) (map[int64]int, error)

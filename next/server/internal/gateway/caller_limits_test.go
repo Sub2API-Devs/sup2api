@@ -172,6 +172,7 @@ func TestCallerRefusalCountsAtNoLevel(t *testing.T) {
 			free := e.occupied(tc.full, tc.fullID)
 			e.refused(testKey, msgConcurrency, "5")
 			e.requireUntouched(tc.untouched, tc.untouchedOther)
+			e.requireUntouched(core.GlobalSlots, core.GlobalSubjectID)
 			free()
 
 			if ok, _, err := ratelimit.NewMinute(e.rdb, tc.full).Admit(context.Background(), tc.fullID, 0, 0); !ok || err != nil {
@@ -232,6 +233,7 @@ func TestTokenCountingIsFreeAtEveryLevel(t *testing.T) {
 	}
 	e.requireUntouched(core.UserSlots, testUser)
 	e.requireUntouched(core.KeySlots, 5)
+	e.requireUntouched(core.GlobalSlots, core.GlobalSubjectID)
 	e.served(testKey)
 }
 
@@ -248,7 +250,7 @@ func TestDeclaredDimensionsNeedNothingElse(t *testing.T) {
 			return 8, core.RateLimits{RPM: 100, TPM: 100000, Concurrency: 100}, true
 		}},
 		CallerDimension{Scope: "none", Resolve: func(*core.APIKeyPrincipal) (int64, core.RateLimits, bool) { return 0, core.RateLimits{RPM: 1}, false }})
-	levels := map[string]int64{core.UserSlots: testUser, core.KeySlots: 5, "group": testGroup, "segment": 8}
+	levels := map[string]int64{core.UserSlots: testUser, core.KeySlots: 5, core.GlobalSlots: core.GlobalSubjectID, "group": testGroup, "segment": 8}
 	requireAll := func(rpm, tpm int64) {
 		t.Helper()
 		for scope, id := range levels {
