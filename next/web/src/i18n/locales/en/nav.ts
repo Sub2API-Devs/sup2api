@@ -64,7 +64,7 @@ export default {
     lastMinuteRpm: 'Requests / min (RPM)',
     lastMinuteTpm: 'Tokens / min (TPM)',
     degraded: 'Live counters unavailable',
-    hint: 'Site-wide live: in-flight concurrency · last-minute request / token rate'
+    hint: 'TPM counts uncached input + output tokens of requests finished in the last minute, excluding in-flight requests and cached tokens.'
   },
   changePassword: 'Change password',
   logout: 'Sign out',

@@ -16,6 +16,7 @@ import RankingBars from '@/components/stats/RankingBars.vue'
 import UsageCharts from '@/components/stats/UsageCharts.vue'
 import { autoGranularity, browserTZ, formatMs, formatTokens, hitRate, hourAllowed, num, rowTokens, type Granularity, type RankMetric } from '@/components/stats/stats'
 import { useUsageSummary } from '@/views/usage/useUsageSummary'
+import { useLiveRatesStore } from '@/stores/liveRates'
 import AccountStatusCard from './AccountStatusCard.vue'
 import { throughputFigures } from './throughput'
 import { errorMessage } from '@/utils/errors'
@@ -25,6 +26,7 @@ const props = withDefaults(defineProps<{ revision?: number }>(), { revision: 0 }
 const emit = defineEmits<{ (e: 'update:loading', v: boolean): void }>()
 const { t } = useI18n()
 const router = useRouter()
+const liveRates = useLiveRatesStore()
 
 // Today's figures.
 const overview = ref<UsageOverview | null>(null)
@@ -33,8 +35,10 @@ const loadingOverview = ref(false)
 async function loadOverview() {
   loadingOverview.value = true
   overviewError.value = null
+  const stamp = liveRates.stamp()
   try {
     overview.value = await api.get<UsageOverview>('/usage/overview', { tz: browserTZ() })
+    liveRates.adopt(overview.value?.live, stamp)
   } catch (e) {
     overviewError.value = e
   } finally {
@@ -70,7 +74,8 @@ const cards = computed(() => {
     latency: num(today?.latency_ms_avg)
   }
 })
-const throughput = computed(() => throughputFigures(overview.value, t))
+// The top bar's polled counters: both places change together.
+const throughput = computed(() => throughputFigures(overview.value, t, liveRates.loaded ? liveRates.live : overview.value?.live))
 const first = computed(() => loadingOverview.value && !overview.value)
 
 // The charts' range: last 7 days by default, automatic granularity.

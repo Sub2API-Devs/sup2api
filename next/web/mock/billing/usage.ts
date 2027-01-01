@@ -59,16 +59,18 @@ on('GET', '/me/usage/summary', (req) =>
 // GET /me/prices lives in pricing.ts: it depends on the caller's segment and groups.
 // GET /me/usage/overview (CONTRACTS §66): the windows from the same rows.
 on('GET', '/me/usage/overview', (req) => ({ ...overviewOf(usageRows.filter((u) => u.user_id === 1), req.query.tz || 'UTC'), api_keys: { total: 2, active: 2 } }))
+/** The site's live counters: the same in the overview and in GET /usage/live. */
+const SITE_LIVE = { rpm: 19, tpm: 99300, concurrency: 3 }
 // GET /usage/overview (CONTRACTS §66.6): all users, plus users and accounts.
 on('GET', '/usage/overview', (req) => {
   const tz = req.query.tz || 'UTC'
   const o = overviewOf(usageRows, tz)
   const today = zoned(new Date().toISOString(), tz).day
   const active = new Set(usageRows.filter((u) => zoned(u.created_at, tz).day === today).map((u) => u.user_id)).size
-  return { ...o, users: { total: 4, new_today: 1, active_today: active }, accounts: { total: 6, available: 4, auto_disabled: 1, disabled: 1 } }
+  return { ...o, live: SITE_LIVE, users: { total: 4, new_today: 1, active_today: active }, accounts: { total: 6, available: 4, auto_disabled: 1, disabled: 1 } }
 })
 // GET /usage/live: the site's counters alone, polled by the top bar.
-on('GET', '/usage/live', () => ({ live: { rpm: 19, tpm: 99300, concurrency: 3 } }))
+on('GET', '/usage/live', () => ({ live: SITE_LIVE }))
 on('GET', '/usage/realtime', (req) => realtimeOf(usageRows, req.query))
 on('GET', '/me/usage/realtime', (req) => realtimeOf(usageRows.filter((u) => u.user_id === 1), req.query))
 on('GET', '/usage/export', (req) => usageCSV(usageRows, req.query, 'all'))

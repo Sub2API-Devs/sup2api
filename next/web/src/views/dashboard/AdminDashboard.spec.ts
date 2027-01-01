@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
 import { ref } from 'vue'
 import { i18n } from '@/i18n'
+import { useLiveRatesStore } from '@/stores/liveRates'
 import AdminDashboard from './AdminDashboard.vue'
 
 const { get, push } = vi.hoisted(() => ({ get: vi.fn(), push: vi.fn() }))
@@ -29,6 +31,7 @@ const render = () => mount(AdminDashboard, { global: { plugins: [i18n] } })
 describe('operator dashboard', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    setActivePinia(createPinia())
     summaries.length = 0
     i18n.global.locale.value = 'zh'
   })
@@ -61,6 +64,26 @@ describe('operator dashboard', () => {
     const average = await card(overview)
     for (const text of ['2 RPM', '100 TPM · 近 5 分钟']) expect(average).toContain(text)
     expect(average).not.toContain('当前并发')
+  })
+
+  it('follows the counters the top bar polls, without reading the overview again', async () => {
+    get.mockResolvedValue({ ...overview, live: { rpm: 1, tpm: 2, concurrency: 3 } })
+    const w = render()
+    await flushPromises()
+    const card = () => w.get('[data-testid="card-throughput"]').text()
+    const liveRates = useLiveRatesStore()
+    expect(liveRates.live).toEqual({ rpm: 1, tpm: 2, concurrency: 3 }) // and the top bar follows the overview
+
+    get.mockResolvedValue({ live: { rpm: 42, tpm: 180_000, concurrency: 6 } })
+    await liveRates.refresh()
+    await flushPromises()
+    for (const text of ['42 RPM', '180.0K TPM · 近 1 分钟', '当前并发 6']) expect(card()).toContain(text)
+
+    get.mockRejectedValue(new Error('503'))
+    await liveRates.refresh()
+    await flushPromises()
+    expect(card()).toContain('100 TPM · 近 5 分钟')
+    expect(get.mock.calls.filter(([path]) => path === '/usage/overview')).toHaveLength(1)
   })
 
   it('ranks the top 10 users and opens their records with the range', async () => {
