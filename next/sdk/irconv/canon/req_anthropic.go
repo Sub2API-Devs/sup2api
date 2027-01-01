@@ -601,6 +601,8 @@ type anthropicParser struct {
 	// sig reads the signature values the core placed in the client's
 	// history (nil: none are).
 	sig SignatureCodec
+	// thinks: thinking is enabled or adaptive.
+	thinks bool
 }
 
 func parseAnthropicRequest(req ParseInput, l *losses) (*Request, error) {
@@ -614,6 +616,7 @@ func parseAnthropicRequest(req ParseInput, l *losses) (*Request, error) {
 			return nil, err
 		}
 	}
+	p.c.Reply.ReasoningUnrequested = p.reasoningUnrequested()
 	if p.c.Model == "" {
 		return nil, cfail("model", "expected nonempty string")
 	}
@@ -754,11 +757,17 @@ func (p *anthropicParser) thinking(v any) error {
 	default:
 		return cfail("thinking.type", "expected enabled, adaptive or disabled")
 	}
+	p.thinks = true
 	if p.c.Reasoning == nil {
 		p.c.Reasoning = &Reasoning{Path: "thinking", Effort: effort, Budget: budget}
 	}
 	return nil
 }
+
+// reasoningUnrequested reports an effort without thinking, once every member
+// is read: output_config.effort says how much work the reply is worth, only
+// thinking asks to see it (a model that thinks by default omits the text).
+func (p *anthropicParser) reasoningUnrequested() bool { return p.c.Reasoning != nil && !p.thinks }
 
 func (p *anthropicParser) outputConfig(v any) error {
 	const path = "output_config"
