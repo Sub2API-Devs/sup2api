@@ -289,7 +289,7 @@ func (p *IngestPool) OnStdoutLine(line []byte) {
 	// [P0] F-02: Aux helpers NEVER touch L1 thr:meta, thr:rs, or resp lineage!
 	if !isAux && metaThreadID != "" && !obs.IsWSUpgradeRequired() {
 		if !(failed && is401) {
-			p.stateMgr.SyncThreadMetaTurnStateL1Fast(obs.AccountID, metaThreadID, obs.TurnState, "", failed, nowMs)
+			p.stateMgr.SyncThreadMetaTurnStateL1Fast(obs.AccountID, metaThreadID, obsTurn, obs.TurnState, "", failed, nowMs)
 		}
 		if obs.Kind == ObsKindTurnDone && len(obs.ReasoningItems) > 0 {
 			p.stateMgr.MergeReasoningItemsL1Fast(obs.AccountID, metaThreadID, obs.ReasoningItems, nowMs)

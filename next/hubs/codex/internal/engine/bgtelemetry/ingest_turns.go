@@ -52,7 +52,8 @@ func (p *IngestPool) syncThreadMetaObsCASWithInitial(
 	failed, rollbackFirst, initialKnown bool, initialRaw []byte, nowMs int64,
 ) simstate.ThreadMeta {
 	meta, _, _ := p.stateMgr.UpdateThreadMetaCASWithInitial(ctx, accountID, metaThreadID, nowMs, initialKnown, initialRaw, nil, func(cur *simstate.ThreadMeta, _ bool) bool {
-		return simstate.ApplyObsFieldsToMeta(cur, obs.TurnState, obs.ResponseID, failed, rollbackFirst)
+		return !cur.IgnoresObservationsOf(obs.TurnID) &&
+			simstate.ApplyObsFieldsToMeta(cur, obs.TurnState, obs.ResponseID, failed, rollbackFirst)
 	})
 	return meta
 }
