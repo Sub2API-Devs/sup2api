@@ -41,9 +41,7 @@ pnpm-debug.log*
 # 环境配置
 # ===================
 .env
-.env.local
-.env.ccgateway
-.env.*.local
+.env.*
 *.env
 !.env.example
 docker-compose.override.yml
@@ -84,6 +82,9 @@ temp/
 # 构建产物
 # ===================
 dist/
+# The tracked placeholders; the .gitignore beside each dist/ ignores its built files.
+!next/server/web/dist/
+!next/server/web/dist/index.html
 !next/hubs/*/internal/webui/dist/
 !next/hubs/*/internal/webui/dist/index.html
 # Rust helpers copied in for go build -tags embedcli
@@ -107,7 +108,7 @@ deploy/*.backup
 # ===================
 # 其他
 # ===================
-tests
+/tests/
 CLAUDE.md
 .claude
 # Only the repository root's own scripts/ directory. This used to be a bare
@@ -136,10 +137,6 @@ issues/
 .vite/
 # 本地闭源插件开发目录及构建产物不进入 Sub2API 仓库
 /plugins/
-
-# Shell release verification is source code, not a generated release directory.
-!next/shell/internal/release/
-!next/shell/internal/release/*.go
 
 # Local MCP configs (keep MCP settings out of git)
 .mcp.json
