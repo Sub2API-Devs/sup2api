@@ -15,6 +15,10 @@ if ! printf '%s\n' "$version" | grep -qxE "$semver"; then
   exit 2
 fi
 
+# A line that holds exactly this version where sed below writes it.
+v=$(printf '%s' "$version" | sed 's/\./\\./g')
+written="^(var Version = \"$v\"|ARG VERSION=$v|VERSION=.*:-$v\})\$|runtime-contract v$v( |\$)"
+
 tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT
 bad=0
@@ -24,7 +28,7 @@ for f in "$main" next/Dockerfile next/deploy/docker/build-go.sh \
     -e "s/^(ARG VERSION=)$semver/\1$version/" \
     -e "s/^(VERSION=.*:-)$semver/\1$version/" \
     -e "s#(runtime-contract v)$semver[^ ]*#\1$version#" "$f" >"$tmp"
-  if ! grep -qF "$version" "$tmp"; then
+  if ! grep -qE "$written" "$tmp"; then
     echo "::error file=$f::no core version found; update $0" >&2
     bad=1
   elif ! cmp -s "$tmp" "$f"; then

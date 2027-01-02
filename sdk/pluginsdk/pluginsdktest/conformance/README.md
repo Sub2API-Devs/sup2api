@@ -66,7 +66,7 @@ func TestConformance(t *testing.T) { conformance.Run(t, conformancePlugin(), con
 | `11_websocket` | 声明了 `platform.websocket.v1` 就必须有 WebSocket 用例（反之亦然，`declaration` 项）。每一轮：恰好一次中继、不等待、返回 `host_usage`；URL 是 ws(s) 或 http(s) 的绝对地址；至少一个握手头；消息是合法 JSON |
 | `12_balance` | 每个声明了 `balance` 或有用例的账号类型一项（`balance: <类型>`），用这种类型第一个用例的账号查。声明了的：用 `Harness.Balance` 查两次，请求的主机要过清单的主机规则，回答一次全是传输错误、一次全是空的 200，两次都必须是错误结果（`error_type` 不为 0），不许 panic、不许当成余额；插件不实现 `BalanceReader`（回 `UNIMPLEMENTED`）失败；没有用例的账号可查也失败。没声明的：`BuildBalanceRequest` 必须回 `UNIMPLEMENTED`（否则读出来的余额核心从不显示） |
 
-## 回答的八条检查（协议转换设计 #25 §PA.5）
+## 回答的八条检查（CONTRACTS §151）
 
 第 13 条对每个插件都跑。第 14 到 20 条只对"插件负责回答"的用例跑（账号类型在该端点的 `answer` 是 `plugin`），套件用 `Harness.ExecuteStream` 把 `Case.Answer` 里录制的上游回答喂给插件，判断插件写出的声明协议回答。声明协议是内置协议时，套件用该协议自己的 reader 读回答（`irtest.CheckStream`）；不是内置协议时读不了，相应的项只打日志。
 
