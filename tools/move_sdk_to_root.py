@@ -12,21 +12,34 @@ reformats the Go files it touched and tidies the go.mod files (the order of
 imports and requirements changes) and regenerates sdk/gen when the protos
 changed. Running it again changes nothing.
 
-On a branch made before the move: run it, commit, then merge develop. In
-another repository that requires the SDK: run a copy of it there. Needs go and
-gofmt on PATH, and buf with its two plugins (CONTRACTS §2) when protos
-changed. Paths that reach the modules through a relative directory
+On a branch made before the move: run it, commit, then merge develop. The
+go.mod files get the core version of the checkout as their runtime-contract
+requirement, which is what develop has as long as both are at the same core
+version; where a go.mod conflicts anyway, take develop's side, add back what
+the branch itself requires and run `GOWORK=off go mod tidy`. In another
+repository that requires the SDK: run a copy of it there and set the
+requirement to a released version yourself.
+
+Needs go and gofmt on PATH and, when protos are to be rewritten, buf and its
+two plugins in the versions of CONTRACTS §2. It checks that before it changes
+anything. Paths that reach the modules through a relative directory
 (../sdk/...) in code other than go.mod and go.work, and Docker build contexts,
 are not rewritten.
 """
 import os
 import re
+import shutil
 import subprocess
 import sys
 
 MODULES = ("sdk", "runtime-contract")
 REFERENCE = re.compile(rb"(?<![\w.-])next/(sdk|runtime-contract)(?![\w-])")
 REPLACE = re.compile(r"(=> )(\.\.?/[^\s]*?)(sdk|runtime-contract)(?=\s|$)")
+REQUIRE = re.compile(r"(sup2api/runtime-contract )v[0-9]\S*")
+CORE_VERSION = re.compile(r'^var Version = "([0-9.]+)"$', re.M)
+MAIN = "next/server/cmd/sub2api/main.go"
+# The versions sdk/gen is generated with: others write other code.
+GENERATORS = {"protoc-gen-go": "1.31.0", "protoc-gen-go-grpc": "1.2.0"}
 USE = re.compile(r"^(\s*(?:use )?)\./(sdk|runtime-contract)$", re.M)
 # History: release notes and deployment records name the paths of their time.
 HISTORY = re.compile(r"^(CHANGELOG\.md|next/deploy/gateway/(ovh|ec2pool|clicodeplus)/README\.md)$")
@@ -49,8 +62,31 @@ def replace_dirs(path, text):
     return REPLACE.sub(fix, text)
 
 
+def check_tools():
+    """Exits when a tool the run needs is missing or of another version."""
+    problems = [f"{t}: not on PATH" for t in ("go", "gofmt") if not shutil.which(t)]
+    protos = git("ls-files", "next/sdk/proto/*.proto", "sdk/proto/*.proto").split()
+    if any(REFERENCE.search(open(p, "rb").read()) for p in protos if os.path.isfile(p)):
+        if not shutil.which("buf"):
+            problems.append("buf: not on PATH")
+        for tool, want in GENERATORS.items():
+            if not shutil.which(tool):
+                problems.append(f"{tool}: not on PATH, needs v{want}")
+                continue
+            have = subprocess.run([tool, "--version"], capture_output=True, text=True).stdout.split()
+            if not have or have[-1].lstrip("v") != want:
+                problems.append(f"{tool}: is {' '.join(have) or 'unknown'}, needs v{want}")
+    if problems:
+        sys.exit("nothing changed, fix the tools first:\n  " + "\n  ".join(problems))
+
+
 def main():
     os.chdir(git("rev-parse", "--show-toplevel").strip())
+    check_tools()
+    core = None
+    if os.path.isfile(MAIN):
+        with open(MAIN, encoding="utf-8") as f:
+            core = CORE_VERSION.search(f.read())
     for name in MODULES:
         if os.path.exists(f"next/{name}/go.mod"):
             git("mv", f"next/{name}", name)
@@ -69,7 +105,10 @@ def main():
         new = REFERENCE.sub(rb"\1", old)
         name = os.path.basename(path)
         if name == "go.mod":
-            new = replace_dirs(path, new.decode()).encode()
+            text = replace_dirs(path, new.decode())
+            if core:
+                text = REQUIRE.sub(rf"\g<1>v{core[1]}", text)
+            new = text.encode()
         elif name == "go.work" and os.path.exists("sdk/go.mod"):
             new = USE.sub(r"\1../\2", new.decode()).encode()
         if new != old:

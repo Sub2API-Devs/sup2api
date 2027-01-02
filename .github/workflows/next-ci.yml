@@ -60,9 +60,11 @@ env:
   # -buildvcs=false matches deploy/ci/compose.yml and the Dockerfile.
   GOFLAGS: -buildvcs=false
   # GOWORK is deliberately left at its default: all next/ modules are built in
-  # workspace mode, exactly as next/Dockerfile does (`COPY . .` brings
-  # next/go.work into the build stage), so CI resolves the sdk through the
-  # workspace like the image and like a developer, not through the module cache.
+  # workspace mode, exactly as next/Dockerfile does (`COPY next/ .` brings
+  # next/go.work into the build stage, with sdk and runtime-contract beside it),
+  # so CI resolves the sdk through the workspace like the image and like a
+  # developer, not through the module cache. sdk and runtime-contract lie outside
+  # next/: checked on their own, they use their go.mod, as a consumer does.
 
 jobs:
   # Layout (all jobs run independently in parallel; next-ci-result gates all):

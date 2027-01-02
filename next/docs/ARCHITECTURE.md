@@ -1620,11 +1620,22 @@ anthropic 平台及其端点、用量规则、默认粘性规则由**核心内�
 ### 16.1 旧代码与新代码位置
 
 - 旧代码：仓库根目录的 `backend/`、`frontend/` 等（旧版 Sub2API）已从代码里删除，只留在 Git 历史里，最后的源码见 `03008d08d`
-- 新代码：`next/` 目录，以及仓库根目录的 `sdk/`、`runtime-contract/`。开发分支是 `develop`（早期的 `feat/next-platform` 已不再使用），新工作从 `develop` 开分支，完成后合回 `develop`
+- 新代码：`next/` 目录，以及仓库根目录的 `sdk`、`runtime-contract` 两个 Go 模块。开发分支是 `develop`（早期的 `feat/next-platform` 已不再使用），新工作从 `develop` 开分支，完成后合回 `develop`
 
 ### 16.2 目录结构
 
 ```
+（仓库根目录，与 next/ 并列：对外发布的两个 Go module）
+├── runtime-contract/              # 外壳与核心的协议；gormpg（共用的数据库层与 sqlcheck）、sqlpool、locklease
+└── sdk/                           # 插件 SDK（独立 Go module，插件只依赖它和 runtime-contract）
+    ├── proto/sub2api/plugin/v1/*.proto
+    ├── gen/  manifest/  protocol/  pkgsig/  platforms/  irconv/  hierarchy/
+    ├── awseventstream/  reqsign/  paramoverride/  observation/
+    ├── pluginsdk/                 # Serve()、Host 客户端、出口隧道 Transport/Dialer/Resolver、standard/goldentest、conformance
+    │   └── clibridge/             # 获授 exec+net.direct 插件的随包辅助 CLI 监管与 UpstreamTransport 桥接
+    ├── pgdb/                      # 插件的 GORM 句柄、组合器、TestNoRawSQL/TestNoPgxImports
+    └── testpg/                    # 测试用 PostgreSQL（TEST_DATABASE_URL 或本机 embedded-postgres）
+
 next/
 ├── go.work                        # Go 工作区：下列每个 Go module（CONTRACTS §2）
 ├── server/                        # 核心服务 sub2api（独立 Go module）
@@ -1659,15 +1670,6 @@ next/
 │   ├── cmd/sub2api-gateway/       # 公网入口、本机核心的 supervisor、托管升级、节点间转发
 │   ├── cmd/sub2api-release/       # 核心与网关清单的打包（pack、pack-gateway）、镜像源（mirror）、插件公钥（pubkey）
 │   └── internal/                  # control、supervisor、proxy、peer、release、updatesource、pluginblob、sqlguard ...
-├── runtime-contract/              # 外壳与核心的协议；gormpg（共用的数据库层与 sqlcheck）、sqlpool、locklease
-├── sdk/                           # 插件 SDK（独立 Go module，插件只依赖它和 runtime-contract）
-│   ├── proto/sub2api/plugin/v1/*.proto
-│   ├── gen/  manifest/  protocol/  pkgsig/  platforms/  irconv/  hierarchy/
-│   ├── awseventstream/  reqsign/  paramoverride/  observation/
-│   ├── pluginsdk/                 # Serve()、Host 客户端、出口隧道 Transport/Dialer/Resolver、standard/goldentest、conformance
-│   │   └── clibridge/             # 获授 exec+net.direct 插件的随包辅助 CLI 监管与 UpstreamTransport 桥接
-│   ├── pgdb/                      # 插件的 GORM 句柄、组合器、TestNoRawSQL/TestNoPgxImports
-│   └── testpg/                    # 测试用 PostgreSQL（TEST_DATABASE_URL 或本机 embedded-postgres）
 ├── plugins/                       # 官方插件，每个是独立 Go module；版本登记在 touwaeriol/sup2api-plugin（CONTRACTS §135）
 │   ├── anthropic/  openai/  gemini/  relay/  azure-openai/  bedrock/  vertex/
 │   ├── newapi/  sub2api/  typesafe/
