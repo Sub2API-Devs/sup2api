@@ -1,0 +1,150 @@
+// Builds the npm package @sub2api/sdk into dist/ from the sources of the
+// three packages next to it. `npm pack` and `npm publish` run it (prepack).
+//
+//   dist/ui.js, host.js, testing.js   compiled components and host API
+//   dist/types/                       their declarations
+//   dist/vite-preset.js, .d.ts        the preset, as it is in the repository
+//   dist/tsconfig.plugin.json         base tsconfig of a plugin project
+import { execFileSync } from 'node:child_process'
+import { copyFileSync, globSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join, relative } from 'node:path'
+import process from 'node:process'
+import { fileURLToPath } from 'node:url'
+
+// Only specs run this code (in the console the import map supplies its own),
+// so it keeps what a development build has: prop checks and warnings.
+process.env.NODE_ENV = 'development'
+const { build } = await import('vite')
+const { default: vue } = await import('@vitejs/plugin-vue')
+const { default: ts } = await import('typescript')
+
+const sdk = dirname(fileURLToPath(import.meta.url))
+const packages = dirname(sdk)
+const web = dirname(packages)
+const repository = join(web, '../..')
+const dist = join(sdk, 'dist')
+const types = join(dist, 'types')
+
+const ENTRIES = {
+  ui: 'ui/src/index.ts',
+  testing: 'ui/src/testing/index.ts',
+  host: 'host/src/index.ts'
+}
+// Names of the repository and the declarations they stand for.
+const TYPE_PATHS = {
+  '@sub2api/ui/testing': 'ui/src/testing/index.d.ts',
+  '@sub2api/ui': 'ui/src/index.d.ts',
+  '@sub2api/host': 'host/src/index.d.ts'
+}
+
+// The console ships the styles of the components; a plugin needs none.
+const dropStyles = {
+  name: 'sdk:drop-styles',
+  enforce: 'post',
+  generateBundle(_, bundle) {
+    for (const file of Object.keys(bundle)) if (file.endsWith('.css')) delete bundle[file]
+  }
+}
+
+const hostSources = join(packages, 'host/src')
+
+// A development build records where each component was compiled from.
+const relativeSources = {
+  name: 'sdk:relative-sources',
+  renderChunk: code => code.replaceAll(packages + '/', '')
+}
+
+async function buildModules() {
+  await build({
+    configFile: false,
+    root: sdk,
+    logLevel: 'warn',
+    plugins: [vue(), relativeSources, dropStyles],
+    resolve: { alias: { '@sub2api/host': join(packages, ENTRIES.host) } },
+    css: { postcss: {} },
+    build: {
+      outDir: dist,
+      emptyOutDir: true,
+      target: 'es2022',
+      minify: false,
+      lib: {
+        entry: Object.fromEntries(Object.entries(ENTRIES).map(([name, file]) => [name, join(packages, file)])),
+        formats: ['es']
+      },
+      rollupOptions: {
+        external: /^(vue|vue-router|vue-i18n|vitest|@vue\/test-utils|echarts)(\/|$)/,
+        output: {
+          entryFileNames: '[name].js',
+          chunkFileNames: 'chunks/[name].js',
+          // One chunk: its modules import each other, and it holds the one host context.
+          manualChunks: id => (id.startsWith(hostSources) ? 'host' : undefined)
+        }
+      }
+    }
+  })
+}
+
+function buildTypes() {
+  const config = join(dist, 'tsconfig.types.json')
+  writeFileSync(
+    config,
+    JSON.stringify({
+      extends: '../../../tsconfig.app.json',
+      compilerOptions: {
+        composite: false,
+        tsBuildInfoFile: null,
+        noEmit: false,
+        declaration: true,
+        emitDeclarationOnly: true,
+        rootDir: packages,
+        outDir: types
+      },
+      include: [],
+      files: Object.values(ENTRIES).map(file => join(packages, file))
+    })
+  )
+  execFileSync(process.execPath, [join(web, 'node_modules/vue-tsc/bin/vue-tsc.js'), '-p', config], { stdio: 'inherit' })
+  rmSync(config)
+  // The declarations import each other by path: @sub2api/host is no package a plugin has installed.
+  for (const file of globSync('**/*.d.ts', { cwd: types })) {
+    const path = join(types, file)
+    const host = relative(dirname(path), join(types, 'host/src/index')).replaceAll('\\', '/')
+    writeFileSync(path, readFileSync(path, 'utf8').replace(/(from |import\()(['"])@sub2api\/host\2/g, `$1$2${host}$2`))
+  }
+}
+
+/** The tsconfig of the repository's plugin projects, its paths pointing into this package. */
+function writeTsconfig() {
+  const source = join(packages, 'vite-preset/tsconfig.plugin.json')
+  const { config, error } = ts.readConfigFile(source, ts.sys.readFile)
+  if (error) throw new Error(ts.flattenDiagnosticMessageText(error.messageText, '\n'))
+  const compilerOptions = config.compilerOptions
+  delete compilerOptions.typeRoots
+  compilerOptions.paths = Object.fromEntries(Object.entries(TYPE_PATHS).map(([name, file]) => [name, [`./types/${file}`]]))
+  writeFileSync(join(dist, 'tsconfig.plugin.json'), JSON.stringify({ compilerOptions }, null, 2) + '\n')
+}
+
+/** Nothing but code, declarations and the tsconfig goes out, and no path of this machine. */
+function checkOutput() {
+  const expected =
+    /^(chunks\/[\w.-]+\.js|(ui|host|testing|vite-preset)\.js|vite-preset\.d\.ts|tsconfig\.plugin\.json|types\/(ui|host)\/src\/.+\.d\.ts)$/
+  const files = globSync('**/*', { cwd: dist, withFileTypes: true }).filter(entry => entry.isFile())
+  for (const entry of files) {
+    const path = join(entry.parentPath, entry.name)
+    const file = relative(dist, path).replaceAll('\\', '/')
+    if (!expected.test(file) || /\.spec\./.test(file)) throw new Error(`unexpected file in the package: ${file}`)
+    const text = readFileSync(path, 'utf8')
+    if (text.includes(repository)) throw new Error(`${file} contains a path of this machine`)
+    if (/^\s*(import|export)\b.*['"]@sub2api\/|\bimport\(['"]@sub2api\//m.test(text) && !file.startsWith('vite-preset'))
+      throw new Error(`${file} imports a package name of the repository`)
+  }
+}
+
+await buildModules()
+buildTypes()
+mkdirSync(dist, { recursive: true })
+copyFileSync(join(packages, 'vite-preset/index.js'), join(dist, 'vite-preset.js'))
+copyFileSync(join(packages, 'vite-preset/index.d.ts'), join(dist, 'vite-preset.d.ts'))
+writeTsconfig()
+copyFileSync(join(repository, 'LICENSE'), join(sdk, 'LICENSE'))
+checkOutput()

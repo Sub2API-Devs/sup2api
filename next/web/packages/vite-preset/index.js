@@ -2,7 +2,7 @@
 //
 //   // vite.config.ts
 //   import { defineConfig } from 'vite'
-//   import { sub2apiPlugin } from '@sub2api/vite-preset'
+//   import { sub2apiPlugin } from '@sub2api/sdk/vite-preset'
 //   export default defineConfig(sub2apiPlugin({ entry: 'src/entry.ts' }))
 //
 // Output: dist/entry.js (ES module exporting register/unregister), optional
@@ -17,8 +17,20 @@ export const SHARED_MODULES = ['vue', 'vue-router', 'pinia', 'vue-i18n', '@sub2a
 /** Host UI contract version the preset targets (manifest hostUICompat). */
 export const HOST_UI_VERSION = '4.6.0'
 
+// The npm package @sub2api/sdk carries the two console packages as
+// @sub2api/sdk/ui and @sub2api/sdk/host. The import map only knows the names
+// without "sdk/", so a built plugin imports those, on any console.
+const runtimeName = id => id.replace(/^@sub2api\/sdk\/(ui|host)(?=\/|$)/, '@sub2api/$1')
+
 function isShared(id) {
-  return SHARED_MODULES.some(m => id === m || id.startsWith(m + '/'))
+  const name = runtimeName(id)
+  return SHARED_MODULES.some(m => name === m || name.startsWith(m + '/'))
+}
+
+const VUE_FLAGS = {
+  __VUE_OPTIONS_API__: 'true',
+  __VUE_PROD_DEVTOOLS__: 'false',
+  __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: 'false'
 }
 
 // Makes entry.js add <link rel="stylesheet"> for the extracted CSS, relative
@@ -57,9 +69,7 @@ export function sub2apiPlugin(options = {}) {
     plugins: [vue(vueOptions), cssLink()],
     define: {
       'process.env.NODE_ENV': JSON.stringify('production'),
-      __VUE_OPTIONS_API__: 'true',
-      __VUE_PROD_DEVTOOLS__: 'false',
-      __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: 'false'
+      ...VUE_FLAGS
     },
     build: {
       outDir,
@@ -76,6 +86,7 @@ export function sub2apiPlugin(options = {}) {
       rollupOptions: {
         external: isShared,
         output: {
+          paths: runtimeName,
           chunkFileNames: 'chunks/[name]-[hash].js',
           assetFileNames: info => {
             const name = (info.names && info.names[0]) || info.name || ''
@@ -84,6 +95,27 @@ export function sub2apiPlugin(options = {}) {
         }
       }
     }
+  }
+}
+
+/**
+ * Vitest config of a plugin project that installs @sub2api/sdk. Code written
+ * with the names @sub2api/ui and @sub2api/host gets the same modules as code
+ * importing @sub2api/sdk/ui and @sub2api/sdk/host. Projects inside the
+ * sup2api repository use web/vitest.config.ts instead.
+ * @param {import('./index').Sub2apiVitestOptions} [options]
+ * @returns {import('vite').UserConfig}
+ */
+export function sub2apiVitest(options = {}) {
+  return {
+    plugins: [vue(options.vue)],
+    resolve: {
+      alias: [{ find: /^@sub2api\/(ui|host)(?=\/|$)/, replacement: '@sub2api/sdk/$1' }],
+      // One copy each, also for sources outside the project directory.
+      dedupe: ['vue', '@vue/test-utils', '@sub2api/sdk']
+    },
+    define: VUE_FLAGS,
+    test: { environment: 'happy-dom', include: ['src/**/*.spec.ts'], restoreMocks: true }
   }
 }
 
