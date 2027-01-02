@@ -1,0 +1,91 @@
+{
+  "name": "@sub2api/sdk",
+  "version": "0.0.0",
+  "private": true,
+  "description": "SDK for sub2api native plugin UIs: component library, host API and Vite preset.",
+  "license": "LGPL-3.0-or-later",
+  "author": "sub2api contributors",
+  "homepage": "https://github.com/Sub2API-Devs/sup2api/tree/main/next/web/packages/sdk#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Sub2API-Devs/sup2api.git",
+    "directory": "next/web/packages/sdk"
+  },
+  "bugs": "https://github.com/Sub2API-Devs/sup2api/issues",
+  "keywords": [
+    "sub2api",
+    "plugin",
+    "vue",
+    "vite"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    "./ui": {
+      "types": "./dist/types/ui/src/index.d.ts",
+      "default": "./dist/ui.js"
+    },
+    "./ui/testing": {
+      "types": "./dist/types/ui/src/testing/index.d.ts",
+      "default": "./dist/testing.js"
+    },
+    "./host": {
+      "types": "./dist/types/host/src/index.d.ts",
+      "default": "./dist/host.js"
+    },
+    "./vite-preset": {
+      "types": "./dist/vite-preset.d.ts",
+      "default": "./dist/vite-preset.js"
+    },
+    "./tsconfig.plugin.json": "./dist/tsconfig.plugin.json",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "peerDependencies": {
+    "@vitejs/plugin-vue": "^6.0.0",
+    "@vue/test-utils": "^2.4.0",
+    "echarts": "^5.6.0",
+    "happy-dom": "^20.0.0",
+    "pinia": "^3.0.0",
+    "vite": "^7.0.0",
+    "vitest": "^5.0.0",
+    "vue": "^3.5.0",
+    "vue-i18n": "^11.0.0",
+    "vue-router": "^4.6.0"
+  },
+  "peerDependenciesMeta": {
+    "@vitejs/plugin-vue": {
+      "optional": true
+    },
+    "@vue/test-utils": {
+      "optional": true
+    },
+    "echarts": {
+      "optional": true
+    },
+    "happy-dom": {
+      "optional": true
+    },
+    "pinia": {
+      "optional": true
+    },
+    "vite": {
+      "optional": true
+    },
+    "vitest": {
+      "optional": true
+    },
+    "vue-i18n": {
+      "optional": true
+    },
+    "vue-router": {
+      "optional": true
+    }
+  }
+}

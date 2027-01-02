@@ -1,0 +1,121 @@
+name: sdk release
+
+# Releases the two SDKs for plugins outside the repository under the version
+# of the core (next/server/cmd/sub2api/main.go), for every push to main of
+# Sub2API-Devs/sup2api:
+#
+#   npm package @sub2api/sdk      when npm does not have the version yet
+#                                 (next/web/packages/sdk, CONTRACTS §23.9)
+#   tags runtime-contract/v<version> and sdk/v<version>
+#                                 when missing: the release of the Go modules
+#
+# A version that is out is left alone, so a push that does not raise the core
+# version releases nothing. The tags start no other workflow: the tag filters
+# of the release workflows (v*, core-v*, gateway-v*, plugin-*-v*) do not match
+# them, and GitHub starts none for a push made with the built-in token.
+#
+# npm trusted publishing (https://docs.npmjs.com/trusted-publishers): npm takes
+# this workflow's OIDC identity, so there is no npm token anywhere. On npmjs.com
+# the package names Sub2API-Devs/sup2api and the file name sdk-release.yml:
+# NEVER RENAME THIS FILE. npm accepts GitHub-hosted runners only: keep
+# ubuntu-latest, not the KILN_SPOT runners of the other workflows.
+#
+# Jobs npm-check and npm-package run without any right to publish;
+# npm-publish only uploads the tarball npm-package has checked. Only go-tags
+# can write to the repository.
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sdk-release
+  cancel-in-progress: false
+
+jobs:
+  npm-check:
+    # Not on other copies of the repository, nor from another branch by hand.
+    if: &release github.repository == 'Sub2API-Devs/sup2api' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      publish: ${{ steps.npm.outputs.publish }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - id: npm
+        env:
+          REPOSITORY: ${{ github.repository }}
+        run: sh next/web/packages/sdk/check-release.sh npm "$REPOSITORY" >> "$GITHUB_OUTPUT"
+
+  npm-package:
+    needs: npm-check
+    if: needs.npm-check.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: next/web
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run pack:sdk
+      - name: check the packed files
+        run: sh packages/sdk/check-release.sh tarball
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-sdk
+          path: next/web/packages/sdk/sub2api-sdk-*.tgz
+          if-no-files-found: error
+          overwrite: true # a re-run of all jobs
+
+  npm-publish:
+    needs: npm-package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write # npm trusted publishing
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-sdk
+          path: npm-sdk
+      # Again, for a re-run after another run has published the version.
+      - id: npm
+        env:
+          REPOSITORY: ${{ github.repository }}
+        run: sh next/web/packages/sdk/check-release.sh npm "$REPOSITORY" >> "$GITHUB_OUTPUT"
+      - if: steps.npm.outputs.publish == 'true'
+        run: sh next/web/packages/sdk/publish.sh npm-sdk
+
+  go-tags:
+    if: *release
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write # push the two tags
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - run: sh .github/sdk-release/tag-go-modules.sh

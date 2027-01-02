@@ -197,6 +197,21 @@ func TestReservedPlatformOtherPublisher(t *testing.T) {
 	}
 }
 
+// The platform of a first-party plugin developed outside this repository is
+// still its own: nobody else takes it, and its package installs.
+func TestReservedPlatformOfExternalPlugin(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	other := renamePlatform(pkgtest.Platform("vidkit", "1.0.0", "sub2api"), "grok_media")
+	if _, err := e.svc.Upload(ctx, pkgtest.Build(other, e.root), e.admin, UploadOptions{}); errCode(err) != "plugin_key_reserved" {
+		t.Fatalf("vidkit declared the platform of grok_build: %v", err)
+	}
+	own := renamePlatform(pkgtest.Platform("grok_build", "1.0.0", "sub2api"), "grok_media")
+	if _, err := e.svc.Upload(ctx, pkgtest.Build(own, e.root), e.admin, UploadOptions{}); err != nil {
+		t.Fatalf("grok_build: %v", err)
+	}
+}
+
 // pluginIDs are the keys of the plugins rows, sorted.
 func pluginIDs(t *testing.T, e *env) []string {
 	t.Helper()
@@ -290,10 +305,15 @@ func renamePlatform(m *manifest.Manifest, id string) *manifest.Manifest {
 	return m
 }
 
-// The reservations cover the first-party plugins in next/plugins, and
-// only those: every one is the first-party publisher's, its platform and
-// notification channel ids are reserved for it, and a removed plugin is no
-// longer in the repository.
+// externalFirstParty are the owners of a reservation whose source is not in
+// next/plugins: installed ones keep working and take upgrades uploaded by
+// hand, so their ids stay theirs.
+var externalFirstParty = map[string]bool{"grok_build": true}
+
+// The reservations cover the first-party plugins in next/plugins and
+// externalFirstParty, and only those: every one is the first-party
+// publisher's, its platform and notification channel ids are reserved for
+// it, and a removed plugin is no longer in the repository.
 func TestReservedCoverRepo(t *testing.T) {
 	ids := firstPartyIDs(t)
 	for id, m := range ids {
@@ -318,7 +338,7 @@ func TestReservedCoverRepo(t *testing.T) {
 	}
 	for _, owners := range []map[string]string{reservedPlatforms, reservedChannels} {
 		for res, owner := range owners {
-			if ids[owner] == nil {
+			if ids[owner] == nil && !externalFirstParty[owner] {
 				t.Errorf("%q is reserved for %q, which is no first-party plugin", res, owner)
 			}
 		}

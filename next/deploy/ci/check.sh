@@ -1,5 +1,5 @@
 #!/bin/sh
-# Runs inside the isolated gotest container (/src = approved OVH test dir).
+# Runs inside the isolated gotest container (/src = approved test dir).
 # Usage: sh /src/next/deploy/ci/check.sh modules|plugins|realcore|mutation
 set -u
 phase=${1:?phase}
@@ -10,7 +10,7 @@ cd /src/next
 modules() {
   status=0
   : > "$out/modules.summary"
-  for dir in ../runtime-contract ../sdk protocol-codec tools/sub2api-plugin deploy/mock-upstream gateway server plugins/*/; do
+  for dir in ../runtime-contract ../sdk tools/sub2api-plugin deploy/mock-upstream gateway server plugins/*/; do
     dir=${dir%/}
     [ -f "$dir/go.mod" ] || continue
     name=$(echo "$dir" | tr '/' '_')
