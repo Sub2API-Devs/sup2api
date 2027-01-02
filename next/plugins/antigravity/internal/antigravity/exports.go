@@ -13,7 +13,7 @@ var _ pluginsdk.ProxyTester = (*Plugin)(nil)
 
 const (
 	// Version is the current Antigravity thin plugin semver (manifest.json).
-	Version = "0.1.2"
+	Version = "0.1.3"
 
 	// PlatformID is the built-in core platform this plugin registers for.
 	PlatformID = "gemini"

@@ -1,7 +1,7 @@
 # newapi 插件：New API 站点的 API Key
 
-> 状态：现行（版本 `0.3.2`，插件协议 4，`hostCompat: ">=0.3.28 <0.4.0"`，`hostUICompat: "^4.6"`）。已通过单元测试、合规套件和 openai / anthropic / gemini 三份冻结黄金样例验证，**尚未对真实 New API 站点联调**；站点的接口形状来自 New API 的官方文档与源码行为（只参考行为，不含它的代码）。
-> 契约见 [CONTRACTS.md](CONTRACTS.md) §52、§110、§119、§176；写法是 SDK 的 `standard.Merge`（[`sdk/pluginsdk/standard/README.md`](../sdk/pluginsdk/standard/README.md) 例子四）。
+> 状态：现行（版本 `0.3.3`，插件协议 4，`hostCompat: ">=0.3.28 <0.4.0"`，`hostUICompat: "^4.6"`）。已通过单元测试、合规套件和 openai / anthropic / gemini 三份冻结黄金样例验证，**尚未对真实 New API 站点联调**；站点的接口形状来自 New API 的官方文档与源码行为（只参考行为，不含它的代码）。
+> 契约见 [CONTRACTS.md](CONTRACTS.md) §52、§110、§119、§176；写法是 SDK 的 `standard.Merge`（[`sdk/pluginsdk/standard/README.md`](../../sdk/pluginsdk/standard/README.md) 例子四）。
 
 ## 1. 它做什么
 

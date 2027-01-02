@@ -28,7 +28,7 @@ const here = dirname(fileURLToPath(import.meta.url))
 const SOURCE_REL = 'next/web/packages/ui/src/icons.ts'
 const repoRoot = resolve(here, '../../..')
 const sourcePath = resolve(repoRoot, SOURCE_REL)
-const outPath = resolve(here, '../../sdk/manifest/check/icons.json')
+const outPath = resolve(here, '../../../sdk/manifest/check/icons.json')
 
 /**
  * Line endings are normalised and a leading BOM dropped before hashing, so a

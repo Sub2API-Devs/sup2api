@@ -1,11 +1,11 @@
 # syntax=docker/dockerfile:1.7
 # =============================================================================
 # Standalone codex-hub image (Codex 0.180.0 single-client proxy + Vue 3 console).
-# Build context: next/ (sdk, runtime-contract, the shared Hub core subhub and the
+# Build context: the repository root (sdk, runtime-contract, the shared Hub core subhub and the
 # codex-cli Rust transport helper are siblings of this module).
 #
 #   docker build --build-arg REVISION=$(git rev-parse HEAD) \
-#     -f next/hubs/codex/Dockerfile next/ -t codex-hub:latest
+#     -f next/hubs/codex/Dockerfile . -t codex-hub:latest
 #
 # REVISION is the commit the startup log, /healthz and the image label
 # org.opencontainers.image.revision report; without it the Hub says "unknown".
@@ -14,7 +14,7 @@
 # only), so the image and a host deployment both ship one binary. Export it with:
 #
 #   docker build --build-arg REVISION=$(git rev-parse HEAD) \
-#     -f next/hubs/codex/Dockerfile next/ \
+#     -f next/hubs/codex/Dockerfile . \
 #     --target codex-hub-bin --output type=local,dest=out
 # =============================================================================
 
@@ -30,12 +30,12 @@ ARG RUNTIME_IMAGE=debian:bookworm-slim
 # -----------------------------------------------------------------------------
 FROM ${NODE_IMAGE} AS web-builder
 WORKDIR /src/hubs/codex/web
-COPY hubs/codex/web/package.json hubs/codex/web/package-lock.json ./
+COPY next/hubs/codex/web/package.json next/hubs/codex/web/package-lock.json ./
 RUN --mount=type=cache,id=codex-hub-npm,target=/root/.npm \
     npm ci
 # Shared console sources, imported through the Vite alias @subhub/web-kit.
-COPY subhub/web-kit /src/subhub/web-kit
-COPY hubs/codex/web/ ./
+COPY next/subhub/web-kit /src/subhub/web-kit
+COPY next/hubs/codex/web/ ./
 RUN npm run build
 
 # -----------------------------------------------------------------------------
@@ -44,11 +44,11 @@ RUN npm run build
 FROM ${RUST_IMAGE} AS cli-builder
 ARG TARGETARCH
 # Path dependencies of codex-cli (../subhub/rust-bridge, ../subhub/rust-net-policy).
-COPY subhub/rust-bridge /src/subhub/rust-bridge
-COPY subhub/rust-net-policy /src/subhub/rust-net-policy
+COPY next/subhub/rust-bridge /src/subhub/rust-bridge
+COPY next/subhub/rust-net-policy /src/subhub/rust-net-policy
 WORKDIR /src/codex-cli
-COPY codex-cli/Cargo.toml codex-cli/Cargo.lock ./
-COPY codex-cli/src ./src
+COPY next/codex-cli/Cargo.toml next/codex-cli/Cargo.lock ./
+COPY next/codex-cli/src ./src
 RUN --mount=type=cache,id=codex-hub-cargo-reg,sharing=locked,target=/usr/local/cargo/registry \
     --mount=type=cache,id=codex-hub-cargo-git,sharing=locked,target=/usr/local/cargo/git \
     --mount=type=cache,id=codex-hub-cargo-target-${TARGETARCH},sharing=locked,target=/src/codex-cli/target \
@@ -64,10 +64,11 @@ ARG TARGETOS
 ARG TARGETARCH
 ENV CGO_ENABLED=0 GOWORK=off GOFLAGS=-buildvcs=false
 WORKDIR /src
-COPY sdk ./sdk
-COPY runtime-contract ./runtime-contract
-COPY subhub ./subhub
-COPY hubs/codex ./hubs/codex
+# next/ is /src: the modules beside it are at ../ of it, as in the repository.
+COPY sdk /sdk
+COPY runtime-contract /runtime-contract
+COPY next/subhub ./subhub
+COPY next/hubs/codex ./hubs/codex
 COPY --from=web-builder /src/hubs/codex/internal/webui/dist ./hubs/codex/internal/webui/dist
 COPY --from=cli-builder /out/sub2api-codex-cli ./hubs/codex/internal/clibin/bin/${TARGETOS}-${TARGETARCH}/sub2api-codex-cli
 WORKDIR /src/hubs/codex

@@ -177,7 +177,7 @@ func TestDBCheck(t *testing.T) {
 func gormPlugin(t *testing.T) string {
 	t.Helper()
 	dir := demoPlugin(t)
-	sdk, err := filepath.Abs(filepath.Join("..", "..", "sdk"))
+	sdk, err := filepath.Abs(filepath.Join("..", "..", "..", "sdk"))
 	if err != nil {
 		t.Fatal(err)
 	}

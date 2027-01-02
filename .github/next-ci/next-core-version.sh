@@ -1,7 +1,7 @@
 #!/bin/sh
 # Keeps the core version the same everywhere it is written: the core's main.go
 # (the source), the image and build script defaults, and the runtime-contract
-# requirement of every next/ module (the Go SDK is released under the core's
+# requirement of every module (the Go SDK is released under the core's
 # version, CONTRACTS §2). Run from the repository root.
 #   next-core-version.sh          check; fails and lists the files that differ
 #   next-core-version.sh X.Y.Z    write X.Y.Z to all of them
@@ -19,7 +19,7 @@ tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT
 bad=0
 for f in "$main" next/Dockerfile next/deploy/docker/build-go.sh \
-  $(git grep -lE 'runtime-contract v[0-9]' -- 'next/**/go.mod'); do
+  $(git grep -lE 'runtime-contract v[0-9]' -- '*go.mod'); do
   sed -E -e "s/^(var Version = \")$semver/\1$version/" \
     -e "s/^(ARG VERSION=)$semver/\1$version/" \
     -e "s/^(VERSION=.*:-)$semver/\1$version/" \

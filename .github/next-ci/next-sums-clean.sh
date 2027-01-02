@@ -11,7 +11,7 @@
 # Run from the repository root, after the build/test steps.
 set -eu
 
-if ! git diff --exit-code -- next/go.work.sum 'next/**/go.sum'; then
+if ! git diff --exit-code -- next/go.work.sum 'next/**/go.sum' sdk/go.sum runtime-contract/go.sum; then
   echo "::error::the build added checksums that are not committed; run 'cd next && go work sync' and, in the affected module, 'GOWORK=off go mod tidy' (CONTRACTS §2), then commit the diff above" >&2
   exit 1
 fi

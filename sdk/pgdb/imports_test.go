@@ -36,15 +36,15 @@ var noGoDirs = map[string]bool{
 // checked when the SDK sits in the repository; alone, the SDK is checked by
 // itself.
 func TestNoPgxImports(t *testing.T) {
-	next, err := filepath.Abs(filepath.Join("..", ".."))
+	repo, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
 		t.Fatal(err)
 	}
 	fset := token.NewFileSet()
 	seen, roots := 0, 0
 	pluginsSeen := map[string]bool{}
-	for _, dir := range []string{"sdk", "plugins", "gateway", "tools", "e2e", "protocol-codec", "runtime-contract", "subhub", "subhub-client", "hubs"} {
-		root := filepath.Join(next, dir)
+	for _, dir := range []string{"sdk", "runtime-contract", "next/plugins", "next/gateway", "next/tools", "next/e2e", "next/protocol-codec", "next/subhub", "next/subhub-client", "next/hubs"} {
+		root := filepath.Join(repo, dir)
 		if _, err := os.Stat(root); err != nil {
 			continue
 		}
@@ -55,7 +55,7 @@ func TestNoPgxImports(t *testing.T) {
 				return err
 			case d.IsDir() && noGoDirs[d.Name()]:
 				return filepath.SkipDir
-			case d.IsDir() && dir == "plugins" && isNestedPluginModule(root, path):
+			case d.IsDir() && dir == "next/plugins" && isNestedPluginModule(root, path):
 				return filepath.SkipDir
 			case d.IsDir() || !strings.HasSuffix(path, ".go"):
 				return nil
@@ -64,10 +64,10 @@ func TestNoPgxImports(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			rel, _ := filepath.Rel(next, path)
+			rel, _ := filepath.Rel(repo, path)
 			rel = filepath.ToSlash(rel)
 			seen++
-			if dir == "plugins" {
+			if dir == "next/plugins" {
 				if relPlugin, err := filepath.Rel(root, path); err == nil {
 					if plugin, _, _ := strings.Cut(filepath.ToSlash(relPlugin), "/"); plugin != "" && plugin != "." {
 						pluginsSeen[plugin] = true
@@ -90,7 +90,7 @@ func TestNoPgxImports(t *testing.T) {
 	case seen == 0:
 		t.Fatal("no Go file found")
 	case roots > 1 && seen < 100:
-		t.Fatalf("only %d Go files under next: the walk missed the tree", seen)
+		t.Fatalf("only %d Go files in the repository: the walk missed the tree", seen)
 	case roots > 1 && len(pluginsSeen) < 17:
 		t.Fatalf("only %d plugins scanned under next/plugins, want at least 17", len(pluginsSeen))
 	}

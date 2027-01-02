@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	Version = "0.4.2"
+	Version = "0.4.3"
 
 	TypeOAuth  = "grok_oauth"
 	TypeDevice = "grok_device"

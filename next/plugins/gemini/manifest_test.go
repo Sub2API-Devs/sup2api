@@ -19,7 +19,7 @@ import (
 // The package and its one account type.
 const (
 	key      = "gemini"
-	version  = "0.6.2"
+	version  = "0.6.3"
 	platform = "gemini"
 )
 

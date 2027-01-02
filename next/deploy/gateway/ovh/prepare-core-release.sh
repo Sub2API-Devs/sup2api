@@ -56,7 +56,7 @@ mkdir "$stage"
 printf 'source_commit=%s\nsource_version=%s\nsource_schema=%s\ntrust_sha256=%s\nslice=%s\n' "$sha" "$source_version" "$source_schema" "$trust_hash" "$slice" > "$stage/preparation.txt"
 docker buildx build --builder default --cgroup-parent "$slice" --target build --load \
   --build-arg VERSION="$version" --build-arg REQUIRE_EXISTING_DEV_KEY=1 --build-arg BUILD_MAX_PROCS=2 \
-  -f "$src/Dockerfile" -t "$tag" "$src"
+  -f "$src/Dockerfile" -t "$tag" "$repo"
 cid=$(docker create "$tag")
 docker cp "$cid:/out/bin" "$stage/bin"
 docker cp "$cid:/out/builtin" "$stage/builtin"
@@ -71,7 +71,7 @@ mkdir "$payload"
 mv "$stage/bin" "$stage/builtin" "$payload/"
 gateway_image=sup2api-gateway:$version
 docker buildx build --builder default --cgroup-parent "$slice" --load \
-  -f "$src/deploy/gateway/Dockerfile" -t "$gateway_image" "$src"
+  -f "$src/deploy/gateway/Dockerfile" -t "$gateway_image" "$repo"
 docker run --rm --network none --user "$(id -u):$(id -g)" \
   -v "$payload:/stage:ro" -v "$publish:/publish" \
   -v "$src/deploy/gateway/package-release.sh:/package-release.sh:ro" \

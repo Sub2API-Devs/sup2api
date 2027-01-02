@@ -23,7 +23,7 @@ import (
 
 const (
 	key      = "openai"
-	version  = "0.7.3"
+	version  = "0.7.4"
 	platform = "openai"
 )
 

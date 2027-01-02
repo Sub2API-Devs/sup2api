@@ -10,7 +10,7 @@ cd /src/next
 modules() {
   status=0
   : > "$out/modules.summary"
-  for dir in runtime-contract sdk protocol-codec tools/sub2api-plugin deploy/mock-upstream gateway server plugins/*/; do
+  for dir in ../runtime-contract ../sdk protocol-codec tools/sub2api-plugin deploy/mock-upstream gateway server plugins/*/; do
     dir=${dir%/}
     [ -f "$dir/go.mod" ] || continue
     name=$(echo "$dir" | tr '/' '_')
@@ -52,7 +52,7 @@ modules() {
 # removed; otherwise it would not prove anything about the race.
 mutation() {
   tmp=/tmp/s2-mutation
-  rm -rf "$tmp" && cp -a /src/next "$tmp" && cd "$tmp"
+  rm -rf "$tmp" && mkdir "$tmp" && cp -a /src/next /src/sdk /src/runtime-contract "$tmp/" && cd "$tmp/next"
   sed -i 's/^\t\tif err := e.planAuthorizesTx(ctx, tx, digest); err != nil {$/\t\tif err := error(nil); err != nil {/' gateway/internal/control/engine.go
   # A pattern that no longer matches would leave the recheck in place and
   # make the mutation prove nothing.
@@ -99,7 +99,7 @@ plugins() {
     pkg=$("$checks/sub2api-plugin" pack --dir "plugins/$p" --runtimes "$checks/$p-runtime" --all-platforms --out-dir "$dest")
     "$checks/sub2api-plugin" sign --key "$checks/keys/managed-test.key" --key-id managed-test --publisher sub2api "$pkg" >> "$out/plugin-build-$p.log"
   done
-  # R2 alone bundles a newer dynweight (the 0.9.4-test overlay, which adds a
+  # R2 alone bundles a newer dynweight (the 0.9.5-test overlay, which adds a
   # migration), so updating the core must update it.
   mkdir -p "$checks/builtin-next"
   "$checks/sub2api-plugin" build --dir plugins/dynweight --overlay testdata/upgrade --out "$checks/dynweight-next-runtime" --platforms "$platforms" >> "$out/plugin-build-dynweight.log"
@@ -123,7 +123,10 @@ realcore() {
   # never added to the application's migration inventory.
   target="$checks/target-next"
   case "$target" in /src/checks/target-next) rm -rf "$target" ;; *) exit 1 ;; esac
+  # The modules beside next/ are found at ../ of the copy.
+  rm -rf "$checks/sdk" "$checks/runtime-contract"
   cp -a /src/next "$target"
+  cp -a /src/sdk /src/runtime-contract "$checks/"
   cat > "$target/server/internal/migrations/9999_managed_upgrade_probe.sql" <<'SQL'
 CREATE TABLE managed_upgrade_probe (id integer PRIMARY KEY, migrated_at timestamptz NOT NULL DEFAULT now());
 -- Long enough for the fault test to interrupt the running migration.

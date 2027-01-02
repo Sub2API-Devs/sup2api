@@ -44,7 +44,7 @@ deploy/
 `/__node1`, `/__node2`, `/__mock` and `/market` routes expected by the suite,
 using the dedicated Compose project `sub2api-next-e2e` by default.
 
-## Image (`next/Dockerfile`, context `next/`)
+## Image (`next/Dockerfile`, context: the repository root)
 
 - `node:24` builds `web/` into `server/web/dist` and every `plugins/*/ui/native`
   (`docker/build-ui.sh`).

@@ -19,7 +19,7 @@ import (
 
 const (
 	key     = "sub2api"
-	version = "0.3.2"
+	version = "0.3.3"
 )
 
 // TestManifest runs manifest.json through the checks the core runs before

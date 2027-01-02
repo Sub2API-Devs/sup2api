@@ -10,14 +10,14 @@ import (
 
 // sqlPolicy is the SDK's and the plugins' ([raw-sql], [sql-const],
 // [gorm-instance]; runtime-contract/gormpg/sqlcheck): keys are "package.Decl" relative to
-// next/. Everywhere else a statement is built by GORM from the models
+// the repository root. Everywhere else a statement is built by GORM from the models
 // (CONTRACTS §2, "插件数据库"), and SQL text is built from constants: values
 // go in as ? parameters, and identifiers chosen by a request through a fixed
 // whitelist into clause.Column, clause.Table or clause.OrderByColumn. The
 // combinators (EXISTS, INSERT ... SELECT, nextval, the advisory lock) are
 // gormpg's, which pgdb names for the plugins.
 var sqlPolicy = sqlcheck.Policy{
-	Module: "github.com/Sub2API-Devs/sup2api/next",
+	Module: "github.com/Sub2API-Devs/sup2api",
 	Raw: map[string]string{
 		"sdk/pgdb.LockTable":                              "LOCK TABLE: no data statement",
 		"sdk/pgdb/pgdbtool.readCatalog":                   "schema drift check: reads pg_catalog (columns, constraints, indexes)",
@@ -56,17 +56,17 @@ func TestNoRawSQL(t *testing.T) {
 	if testing.Short() {
 		t.Skip("type-checks every plugin")
 	}
-	next, err := filepath.Abs(filepath.Join("..", ".."))
+	next, err := filepath.Abs(filepath.Join("..", "..", "next"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	p, dir, patterns := sqlPolicy, next, []string(nil)
 	if _, err := os.Stat(filepath.Join(next, "go.work")); err == nil {
-		if patterns, err = sqlcheck.WorkModules(next, "sdk", "plugins", "tools"); err != nil {
+		if patterns, err = sqlcheck.WorkModules(next, "../sdk", "plugins", "tools"); err != nil {
 			t.Fatal(err)
 		}
 	} else {
-		p.ConstTypes, dir, patterns = nil, filepath.Join(next, "sdk"), []string{"./..."}
+		p.ConstTypes, dir, patterns = nil, "..", []string{"./..."}
 	}
 	findings, err := sqlcheck.New(p).Scan(dir, patterns...)
 	if err != nil {

@@ -13,6 +13,8 @@ on:
       - 'next/**.go'
       - 'next/**/go.mod'
       - 'next/**/go.sum'
+      - 'sdk/**'
+      - 'runtime-contract/**'
       - 'next/go.work'
       - 'next/go.work.sum'
       - '.github/audit-exceptions.yml'
@@ -26,6 +28,8 @@ on:
       - 'next/**.go'
       - 'next/**/go.mod'
       - 'next/**/go.sum'
+      - 'sdk/**'
+      - 'runtime-contract/**'
       - 'next/go.work'
       - 'next/go.work.sum'
       - '.github/audit-exceptions.yml'
@@ -140,7 +144,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/go/pkg/mod
-          key: next-gomod-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('next/go.work.sum', 'next/**/go.sum') }}
+          key: next-gomod-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('next/go.work.sum', 'next/**/go.sum', 'sdk/go.sum', 'runtime-contract/go.sum') }}
           restore-keys: |
             next-gomod-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-
             security-go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-next-

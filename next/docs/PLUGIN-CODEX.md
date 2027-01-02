@@ -30,7 +30,7 @@ cd ../hubs/codex && GOWORK=off CGO_ENABLED=0 go build -tags embedcli \
 用镜像构建时在仓库根执行，`REVISION` 传当前提交号：
 
 ```sh
-docker build --build-arg REVISION=$(git rev-parse HEAD) -f next/hubs/codex/Dockerfile next/ -t codex-hub:latest
+docker build --build-arg REVISION=$(git rev-parse HEAD) -f next/hubs/codex/Dockerfile . -t codex-hub:latest
 ```
 
 - **构建标识 `revision`**：`REVISION` 写进二进制（`next/subhub/hubcore.Revision`）和镜像标签 `org.opencontainers.image.revision`，启动日志的 `codex-hub listening` 行和 `GET /healthz` 都有 `revision` 字段。没传时这两处为 `unknown`，镜像标签为空字符串。`codex-hub` 没有单独的版本号，更新后用它确认新代码已生效：`curl -s http://127.0.0.1:18900/healthz` 返回的 `revision` 应等于构建时的提交号。
