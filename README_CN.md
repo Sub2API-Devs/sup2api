@@ -177,7 +177,7 @@
 
 Sub2API 是一个 AI API 网关平台，用于分发和管理 AI 产品订阅的 API 配额。用户通过平台生成的 API Key 调用上游 AI 服务，平台负责鉴权、计费、负载均衡和请求转发。
 
-现在的版本在 `next/`、`sdk/` 和 `runtime-contract/`。旧版（仓库根目录的 `backend/`、`frontend/`）已从代码里删除，保留在 Git 历史中，旧版 README 用 `git show 03008d08d:README_CN.md` 查看。
+现在的版本在 `next/`、`sdk/` 和 `runtime-contract/`。旧版（仓库根目录的 `backend/`、`frontend/`）已从代码里删除，保留在 Git 历史中，旧版 README 用 `git show 2855866f2:README_CN.md` 查看。
 
 ## 核心功能
 

@@ -28,9 +28,9 @@
 | `next/e2e` | 验收测试，需要部署好的栈；CI 只编译不运行 |
 | `next/docs` | 契约、架构、协议转换与操作/插件手册 |
 
-CCGateway 插件（Claude Code 托管账号、它的 companions 与 `cli-reverse`、核心里的 `internal/ccgateway` 和只为它服务的 helper history、provider resources、fallback credits）已在 0.1.290 删除，只留在 Git 历史里：最后的源码是 `317b0c331`（`git show 317b0c331:next/plugins/ccgateway/manifest.json`）。迁移 0102 删掉了它的表和插件行（CONTRACTS §101.5）。
+CCGateway 插件（Claude Code 托管账号、它的 companions 与 `cli-reverse`、核心里的 `internal/ccgateway` 和只为它服务的 helper history、provider resources、fallback credits）已在 0.1.290 删除，只留在 Git 历史里：最后的源码是 `d3fcbd437`（`git show d3fcbd437:next/plugins/ccgateway/manifest.json`）。迁移 0102 删掉了它的表和插件行（CONTRACTS §101.5）。
 
-旧版 Sub2API（根目录的 `backend/`、`frontend/`，连同旧的 `Dockerfile`、`Makefile`、`deploy/`、`docs/`、`openspec/`、`DEV_GUIDE.md`、`backend-ci.yml`、`release.yml`）和只有它使用的 `next/protocol-codec` 已按用户决定从代码里删除，只留在 Git 历史里：最后的源码见 `03008d08d`（例如 `git show 03008d08d:backend/go.mod`）。不要再加回来。
+旧版 Sub2API（根目录的 `backend/`、`frontend/`，连同旧的 `Dockerfile`、`Makefile`、`deploy/`、`docs/`、`openspec/`、`DEV_GUIDE.md`、`backend-ci.yml`、`release.yml`）和只有它使用的 `next/protocol-codec` 已按用户决定从代码里删除，只留在 Git 历史里：最后的源码见 `2855866f2`（例如 `git show 2855866f2:backend/go.mod`）。不要再加回来。
 
 根目录的 `CHANGELOG.md` 记录的是 `next/` 的发布，属于现行文档。
 
