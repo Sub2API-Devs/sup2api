@@ -1685,11 +1685,18 @@ type ProxyResolver interface {
 - **依赖**：只有 `vue` 是必需的 peer，其余都是可选 peer，按用到的入口安装。
 - **版本**：包版本等于核心版本（2027-01-02 用户定），`web/packages/sdk/build.mjs` 打包时直接读 `server/cmd/sub2api/main.go` 的 `Version`，没有要手改的地方；`web/packages/sdk/package.json` 是 `private`、版本写 `0.0.0`，只有打包生成的 `packages/sdk/package/` 能发布。npm 的版本号发出后不能再用，所以一个核心版本只能发一次包，只修包的问题也要等核心升版本。
 - **契约版本单独看**：`HOST_UI_VERSION`（4.6.0）照旧独立编号，插件清单的 `hostUICompat` 只和它比较，不能写成包版本。已装的包用 `@sub2api/sdk/vite-preset` 导出的 `HOST_UI_VERSION` 查看。`web/packages/sdk/version.spec.ts` 检查 host、preset 和三个源码包的契约版本一致。
-- **发布由 CI 做**（2027-01-02 用户定）：`Sub2API-Devs/sup2api` 的 `main` 每次有新提交就运行 `.github/workflows/sdk-release.yml`，也可以在 `main` 上手动运行；别的仓库和分支不运行。步骤：
-  1. 核心照常升版本（包版本随之改变，不用另改）；
-  2. 本地检查：`npm test`、`npm run pack:sdk`、`sh packages/sdk/check-release.sh tarball`（都在 `web/` 下）；
-  3. 合并，并同步到 `Sub2API-Devs/sup2api` 的 `main`，其余由 CI 做。**合进 `main` 就等于发布**，核心版本没变时什么都不发；同一核心版本第一次发布之后对组件库或 Go SDK 的改动，要等下一个核心版本才会发出去。
-- **npm 部分**：查询 npm 上有没有 `@sub2api/sdk` 的核心版本：没有（404）就做类型检查、测试、打包、核对包版本与文件清单，再发布；已有就跳过并成功结束；其他回答或连不上都算失败。`repository.url` 必须就是发布仓库（npm 会比对，区分大小写）。版本带 `-`（预发布）时发到 `next`，其余发到 `latest`。执行 `npm publish` 的是单独的 job `npm-publish`（`packages/sdk/publish.sh`），只上传前一个 job 检查过的包；**它的 npm 登录方式还没定，定下来之前这一步会因为没有登录而失败**。仓库里不放 npm 令牌。
+- **日常发布：升核心版本 → 合到 `Sub2API-Devs/sup2api` 的 `main` → 自动发布**（2027-01-02 用户定）。那个 `main` 每次有新提交就运行 `.github/workflows/sdk-release.yml`，也可以在 `main` 上手动运行；别的仓库和分支不运行。包版本随核心改变，不用另改；核心版本没变时什么都不发。**合进 `main` 就等于发布**；同一核心版本第一次发布之后对组件库或 Go SDK 的改动，要等下一个核心版本才会发出去。合并前可在 `web/` 下本地检查：`npm test`、`npm run pack:sdk`、`sh packages/sdk/check-release.sh tarball`。
+- **npm 部分**：查询 npm 上有没有 `@sub2api/sdk` 的核心版本：没有（404）就做类型检查、测试、打包、核对包版本与文件清单，再由单独的 job `npm-publish` 发到 `latest`；已有就跳过并成功结束；其他回答或连不上都算失败。`repository.url` 必须就是发布仓库（npm 会比对，区分大小写）。
+- **npm 可信发布（OIDC）**：仓库里没有 npm 令牌。npmjs.com 上该包的 Trusted Publisher 填 GitHub Actions、组织 `Sub2API-Devs`、仓库 `sup2api`、工作流文件名 `sdk-release.yml`、环境留空，允许的操作里勾选 `npm publish`（默认只有 `npm stage publish`）。这些值区分大小写，保存时不校验。**工作流文件不能改名**，发布 job 必须用 GitHub 托管的 `ubuntu-latest`。没设好时 `npm-publish` 失败并列出要核对的各项，什么都没发出去；改好后重跑失败的 job 即可，已发布的版本和已打的 Go 标签会跳过。
+- **预发布版，以及第一次发布**：包在 npm 上存在之后才能设置可信发布，新设置要在 2 天内成功发布一次，否则失效。所以第一次先手动发一个预发布版，设置好之后再合到 `main`，由 CI 发正式版。版本用参数给出，必须是“核心版本-后缀”，除版本号外内容与正式版相同；CI 只发正式版：
+
+```bash
+cd next/web && npm ci
+npm run pack:sdk -- 0.3.38-rc.0
+sh packages/sdk/check-release.sh tarball 0.3.38-rc.0
+npm publish ./packages/sdk/sub2api-sdk-0.3.38-rc.0.tgz --tag next   # 先 npm login
+```
+
 - **Go SDK 部分**（job `go-tags`，`.github/sdk-release/tag-go-modules.sh`）：在同一个提交上先打 `runtime-contract/v<核心版本>`，再打 `sdk/v<核心版本>`。已有的标签不移动、不覆盖；只有其中一个时，另一个补在它所在的提交上。打之前检查 `sdk/go.mod` 依赖的 `runtime-contract` 就是这个版本。这两个标签不会触发别的工作流。
 
 ## 24. 插件改写候选账号的调度参数（priority / weight）（2026-09-29，用户要求）
