@@ -17,8 +17,14 @@
 - **包版本跟核心走**；插件清单的 `hostUICompat` 仍按界面契约版本（现为 4.6.0）填写，不填包版本。
 - **发布由 CI 完成**：核心的新版本合进 `Sub2API-Devs/sup2api` 的 `main` 时自动发布，同时给 Go SDK 打版本标签；仓库里不存 npm 令牌。
 
-### 核心 0.3.38（未发布；无核心与插件数据库迁移，多节点升级可走 rolling-v1；插件协议 4、Host API 11 不变，内置插件的版本见下面各节）：Gemini 客户只写 includeThoughts 也能看到思考摘要
+### 核心 0.3.38（未发布；无核心与插件数据库迁移，多节点升级可走 rolling-v1；插件协议 4、Host API 11 不变，内置插件的版本见下面各节）：去掉插件包签名验证，支持下架内置插件手动升级与卸载，Gemini 客户只写 includeThoughts 也能看到思考摘要
 
+- **插件包不再要求或验证签名，第一方插件包可直接手动上传**（CONTRACTS §182）：
+  - 手动上传、镜像内置包和节点加载都不再校验 `signature.json`：无签名包（含第一方 `sub2api` 插件包）可直接上传、审查授权、启用、升级、重启与跨节点加载；带旧 `signature.json` 的包和历史上已安装的版本照常安装与加载，旧签名直接忽略；早期无发布者（`publisher_id` 为 `NULL`）的无签名插件卸载后重装自动认领标识，不再报 `plugin_key_retired`。手动上传审查页显示来源「手动上传」、包大小和完整的 `sha256`，不显示「✓ 官方」徽章并注明发布者由安装包自行声明、未验证。
+  - 保留 `plugin:install` 权限与二次验证、安装前权限审查同意与高危权限门禁（批准时按风险要求 `plugin:grant:high` / `plugin:grant:critical`，非官方发布者的 `db.schema` 需 `plugin:grant:db_schema_unconfined`）、包大小与文件校验、同版本不同内容拒绝、跨节点与加载时的 `package_sha256` 校验，以及插件商店的索引 `sha256` 校验和已吊销发布者拦截。**包不再验签，`plugin:install` 等于可以在服务器上运行所上传的代码，只应授予信任的人。**
+  - 控制台去掉「发布者」页面与 `/publishers`、`/publisher-keys` 接口（及 `publisher:read`、`publisher:manage` 权限）；`sub2api-plugin` 去掉 `keygen`、`sign`、`verify` 子命令。旧环境里残留的 `SUB2API_PLUGIN_OFFICIAL_KEYS`、`SUB2API_BUILTIN_TRUST_KEY`、`SUB2API_PLUGIN_ALLOW_UNSIGNED`、`SUB2API_PLUGIN_VERIFY_SIGNATURES` 会被忽略并记一条启动日志，不影响启动。
+  - ⚠️ **滚动升级与回退（升级前必设环境变量）**：0.3.38 的内置插件均已升版且无签名；网关托管升级（`rolling-v1` / `primary-first-v1`）在全部节点完成核心升级后会自动将内置插件升级到这些无签名版本，因此**只要升到过 0.3.38，回退到 `<0.3.38` 旧核心就会受影响**（旧核心加载时默认拒绝无签名版本，报 `not signed`）。**升级前**必须先在各节点网关外壳环境（或 `core_env`；非托管部署设在核心环境）配置 `SUB2API_PLUGIN_ALLOW_UNSIGNED=true`（0.3.38 核心自动忽略，网关外壳 0.1.141 会经 `legacyCoreEnv` 透传给旧核心；**该变量要在网关外壳重启或容器重建后才生效，开始核心升级前必须逐个节点做完**），并一直保留到确认不再回退 `<0.3.38` 为止。在全部节点完成升级前不要手动上传无签名包；非托管多节点部署无升级计划门禁，首个 0.3.38 节点启动后即会自动升级无签名内置插件，未预先设置 `SUB2API_PLUGIN_ALLOW_UNSIGNED=true` 的 `<0.3.38` 节点会拒绝加载。数据库表列未删，向前兼容。
+- **从核心镜像移出的原内置插件支持手动升级与卸载**（CONTRACTS §37）：核心镜像的内置目录不再带某个插件包后，启动对账自动将已安装同名插件的内置标记置回 `false`，插件继续照常运行，控制台来源不再显示「内置」，可以手动上传新包升级或直接卸载；内置目录为空、缺失或读取失败时不会误清，混跑期间只要存在核心版本与本节点不同的在线节点就暂缓清除以避免来回抖动（不支持同一核心版本的节点携带不同的内置插件集合），回退到仍带该内置包的旧核心时自动恢复内置标记且不降级已装更高版本。
 - **Gemini 请求只写 `includeThoughts: true` 就会请求思考摘要**（`CONVERT-MATRIX.md` §9.4）：这是 Google 官方文档的写法，以前还要同时给出 `thinkingLevel` 或非 0 的 `thinkingBudget`，否则转换到 Responses 上游（含 Codex）时拿不到摘要。现在转换后的请求带 `reasoning: {"summary": "auto"}`，思考强度用上游模型的默认值。没写 `includeThoughts`、写了 `false`，或用 `thinkingBudget: 0` 关闭思考的请求不变；转换到 Chat、Anthropic 上游的请求也不变。
 - ⚠️ 把这类请求转给不支持推理的 OpenAI 模型（如 `gpt-4o`）时，上游可能因为 `reasoning.summary` 返回 400，与给了 `thinkingLevel` 时一样；去掉 `includeThoughts` 即可。
 

@@ -822,7 +822,10 @@ func (s *Service) review(ctx context.Context, key, version string, actorID int64
 	}
 	ver := &pkg.Verification{Publisher: p.Manifest.Publisher, Trust: pkg.TrustUnsigned, SignatureStatus: sigStatus}
 	if pubName != nil {
-		ver.Publisher, ver.Trust = *pubName, *trust
+		ver.Publisher = *pubName
+	}
+	if trust != nil {
+		ver.Trust = *trust
 	}
 	if keyID != nil {
 		ver.KeyID = *keyID

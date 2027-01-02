@@ -14,7 +14,6 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/dbschema/dbschematest"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/grpcruntime"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/install"
-	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/pkg"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/pkg/pkgtest"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/registry"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/registry/registrytest"
@@ -83,20 +82,17 @@ type stagedEnv struct {
 func newStagedEnv(t *testing.T) *stagedEnv {
 	h := newHarness(t)
 	ctx := context.Background()
-	e := &stagedEnv{h: h, bin: registrytest.TestPlugin(t), reg: registry.New(), root: pkgtest.NewKey("root-1")}
-	ts, err := pkg.NewTrustStore([]string{e.root.ID + "=" + e.root.PubB64()}, false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	e := &stagedEnv{h: h, bin: registrytest.TestPlugin(t), reg: registry.New()}
 	defaults := install.NewDefaultsApplier(h.rec)
 	schemas := dbschematest.New(t, h.db, testutil.DSN(h.db))
 	t.Cleanup(func() { _ = schemas.Drop(context.Background(), h.key, true) })
-	e.svc = install.New(install.Deps{DB: h.db, Trust: ts, Authz: allowAll{}, Permissions: h.rec, Defaults: defaults,
+	e.svc = install.New(install.Deps{DB: h.db, Authz: allowAll{}, Permissions: h.rec, Defaults: defaults,
 		Schemas: schemas, Packages: registrytest.Source()},
 		install.Options{HostVersion: "0.1.290", Plugins: config.PluginConfig{MaxPackageBytes: 100 << 20, MaxMemoryMB: 1024}})
 	cipher, _ := secret.New(make([]byte, 32))
 	nd := &registrytest.Node{RDB: h.rdb, ID: "solo", Boot: "boot-solo"}
 	nd.Heartbeat(ctx)
+	var err error
 	if e.grt, err = grpcruntime.New(grpcruntime.Options{DB: h.db, Redis: h.rdb, Cipher: cipher, Node: nd,
 		Launcher: &registrytest.Launcher{}, DataDir: t.TempDir()}); err != nil {
 		t.Fatal(err)

@@ -72,7 +72,6 @@ describe('where pages belong (CONTRACTS §90)', () => {
       '/proxies',
       '/plugins',
       '/market',
-      '/publishers',
       '/nodes',
       '/system/tasks',
       '/system/upgrades',

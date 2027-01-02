@@ -230,17 +230,24 @@ func FilesFor(m *manifest.Manifest, platforms ...string) map[string][]byte {
 	return files
 }
 
-// Sign adds signature.json to files.
+// Sign adds a legacy signature.json stub to files when k.ID is non-empty, so
+// tests can cover both unsigned packages (Key{}) and legacy signed archives
+// (whose signature.json the host ignores).
 func Sign(files map[string][]byte, publisher string, k Key) map[string][]byte {
-	sig, err := pkgsig.Sign(files, publisher, k.ID, k.Priv)
-	if err != nil {
-		panic(err)
-	}
-	b, _ := json.Marshal(sig)
 	out := make(map[string][]byte, len(files)+1)
 	for p, c := range files {
 		out[p] = c
 	}
+	if k.ID == "" {
+		return out
+	}
+	b, _ := json.Marshal(map[string]string{
+		"publisher": publisher,
+		"keyId":     k.ID,
+		"algorithm": "ed25519",
+		"digest":    "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+		"signature": "bGVnYWN5",
+	})
 	out[pkgsig.SignatureFile] = b
 	return out
 }
@@ -267,10 +274,11 @@ func Zip(files map[string][]byte) []byte {
 	return buf.Bytes()
 }
 
-// Build returns a signed .s2plugin for m (unsigned when k.Priv is nil).
+// Build returns a .s2plugin for m (unsigned when k.ID is empty; carrying a
+// legacy signature.json stub otherwise).
 func Build(m *manifest.Manifest, k Key) []byte {
 	files := Files(m)
-	if k.Priv != nil {
+	if k.ID != "" {
 		files = Sign(files, m.Publisher, k)
 	}
 	return Zip(files)

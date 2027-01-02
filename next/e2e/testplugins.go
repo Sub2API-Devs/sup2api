@@ -28,10 +28,9 @@ const (
 )
 
 // TestPluginPackage builds the test plugin name for platforms ("linux-amd64",
-// the platforms of the nodes: NodePlatforms) and packs it as a plugin of
-// key's publisher, signed with key. The publisher must be verified or
-// official for answerlines, whose account form is a native component.
-func (e *Env) TestPluginPackage(name string, key *SigningKey, platforms ...string) Package {
+// the platforms of the nodes: NodePlatforms) and packs it unsigned as a plugin
+// of publisher.
+func (e *Env) TestPluginPackage(name, publisher string, platforms ...string) Package {
 	e.T.Helper()
 	_, self, _, _ := runtime.Caller(0)
 	dir := filepath.Join(filepath.Dir(self), "testplugins", name)
@@ -41,7 +40,7 @@ func (e *Env) TestPluginPackage(name string, key *SigningKey, platforms ...strin
 	}
 	pkg := Package{"manifest.json": raw}
 	m := pkg.Manifest(e.T)
-	m["publisher"] = key.Publisher
+	m["publisher"] = publisher
 	version := fmt.Sprint(m["version"])
 	for _, platform := range platforms {
 		goos, goarch, _ := strings.Cut(platform, "-")
@@ -61,7 +60,6 @@ func (e *Env) TestPluginPackage(name string, key *SigningKey, platforms ...strin
 		e.T.Fatalf("test plugin %s: %v", name, err)
 	}
 	pkg.SetManifest(e.T, m)
-	pkg.Sign(e.T, key)
 	return pkg
 }
 

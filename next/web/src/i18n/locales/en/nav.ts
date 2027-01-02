@@ -30,7 +30,6 @@ export default {
     plugins: 'Installed plugins',
     protocols: 'Protocols & conversion',
     market: 'Plugin market',
-    publishers: 'Publishers',
     nodes: 'Cluster nodes',
     tasks: 'Scheduled tasks',
     settings: 'System settings',
