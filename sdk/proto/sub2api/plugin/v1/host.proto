@@ -985,6 +985,11 @@ message InspectableAccount {
   // account serves on none of native_protocols (e.g. "gpt-image-2" bound
   // only to "openai.images"): ProbeAccountModel refuses them.
   repeated string non_inspectable_models = 10;
+  // Who wrote the active automatic disable when status is auto_disabled
+  // (accounts.auto_disabled_source: "usage_limit", the calling plugin's key
+  // from SetInspectedAccountAutoState such as "modelcheck", or "" for failure
+  // policies and other writers); "" otherwise.
+  string auto_disabled_source = 11;
 }
 
 message ProbeAccountModelRequest {
@@ -1045,8 +1050,9 @@ message SetInspectedAccountAutoStateRequest {
   // ACTION_DISABLE or ACTION_CLEAR.
   AccountAutomaticState.Action action = 2;
   // ACTION_DISABLE: the reason, prefixed with "<plugin_key>: " by the core
-  // when it does not start with it. Ignored for ACTION_CLEAR, which lifts
-  // only a disable whose reason starts with "<plugin_key>: ".
+  // when it does not start with it, with auto_disabled_source set to
+  // "<plugin_key>". Ignored for ACTION_CLEAR, which lifts only an
+  // auto_disabled state whose auto_disabled_source equals "<plugin_key>".
   string reason = 3;
   // ACTION_DISABLE only: 0 disables until cleared or reset, otherwise for
   // this many seconds (at most 366 days).

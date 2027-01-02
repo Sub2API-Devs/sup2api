@@ -101,8 +101,8 @@ func validProbeModel(s string) bool {
 // model) pair and returns its probe row immediately so the console modal can
 // poll across cluster nodes without hitting the 30 s plugin HTTP timeout or
 // reverse-proxy limits. Unlike POST /run, it works regardless of whether the
-// global verification switch, account status switches or group rules cover the
-// account, and never triggers auto_disable_on_mismatch.
+// global verification switch, the automatic-recovery switch or group rules
+// cover the account, and never triggers auto_disable_on_mismatch.
 func (p *Plugin) postProbe(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
 	var body probeBody
 	if err := pluginsdk.DecodeJSON(req, &body); err != nil {

@@ -126,7 +126,7 @@ describe('StatusTab', () => {
     await settle()
     expect(host.confirm).not.toHaveBeenCalled()
     expect(host.toast).toHaveBeenLastCalledWith(
-      'Nothing to queue; check that verification, the account status switches and the rules cover eligible accounts',
+      'Nothing to queue; check that verification is enabled and the rules cover eligible accounts',
       'warning'
     )
   })

@@ -383,7 +383,7 @@ func (p *Plugin) verifyPair(ctx context.Context, b *batch, k pairKey) (string, e
 
 func (p *Plugin) verifyPairAt(ctx context.Context, stopAt time.Time, b *batch, k pairKey) (string, error) {
 	acct := b.cat.byID[k.AccountID]
-	if acct != nil && !b.cfg.Verifies(acct.GetStatus()) {
+	if acct != nil && !b.cfg.Verifies(acct.GetStatus(), acct.GetAutoDisabledSource()) {
 		return stateSkipped, b.s.setError(ctx, k, "skipped: the account is "+acct.GetStatus())
 	}
 	var target rules.Target
@@ -629,7 +629,8 @@ func mismatchReason(r model.Result) string {
 
 // reconcile disables the account when one of its targets does not match
 // (auto_disable_on_mismatch), and lifts the plugin's own disable once every
-// target matches. An insufficient or low_confidence verdict does neither.
+// target matches (auto_recover_disabled). An insufficient, low_confidence or
+// error verdict does neither.
 func (p *Plugin) reconcile(ctx context.Context, s store, cfg rules.Config, acct *pluginv1.InspectableAccount, target rules.Target) {
 	results, err := s.results(ctx, []int64{acct.GetId()})
 	if err != nil {
@@ -655,7 +656,7 @@ func (p *Plugin) reconcile(ctx context.Context, s store, cfg rules.Config, acct 
 		r := mismatched[0]
 		req.Action = pluginv1.AccountAutomaticState_ACTION_DISABLE
 		req.Reason = mismatchReason(r)
-	case len(mismatched) == 0 && matched == len(target.Models):
+	case len(mismatched) == 0 && matched == len(target.Models) && cfg.AutoRecoverDisabled:
 		req.Action = pluginv1.AccountAutomaticState_ACTION_CLEAR
 	default:
 		return
