@@ -22,8 +22,3 @@ for ui in "$CTX"/plugins/*/ui; do
   mkdir -p "$DST/$(dirname "$rel")"
   cp -a "$ui" "$DST/$rel"
 done
-# Sources the plugin UIs of the Hub plugins share and import by path.
-if [ -d "$CTX/subhub/plugin-ui" ]; then
-  mkdir -p "$DST/subhub"
-  cp -a "$CTX/subhub/plugin-ui" "$DST/subhub/plugin-ui"
-fi

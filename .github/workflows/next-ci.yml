@@ -68,14 +68,8 @@ jobs:
   # Layout (all jobs run independently in parallel; next-ci-result gates all):
   #
   #   sdk-tools (includes windows/darwin server cross-build),
-  #   plugins (includes subhub and every next/hubs/* Hub, PostgreSQL 16),
-  #   web (includes the subhub web-kit and every Hub console),
-  #   plugin-ui (includes the shared subhub plugin-ui),
-  #   rust-check (fmt/clippy/test of subhub-bridge-core, codex-cli, grok-cli),
-  #   rust-release (codex-cli and grok-cli release + static TLS check, embedded
-  #   in codex-hub and grok-hub, then the two-node core E2E on those binaries,
-  #   PostgreSQL 16),
-  #   hub-docker (every next/hubs/*/Dockerfile: build, start, smoke test),
+  #   plugins (every next/plugins/* module, PostgreSQL 16),
+  #   web, plugin-ui,
   #   server, server-race (includes gateway)
   #   next-ci-result: needs all of them; the one check to require.
   #
@@ -153,14 +147,6 @@ jobs:
         run: sh .github/next-ci/next-check-module.sh sdk
       - name: gateway/core runtime contract
         run: sh .github/next-ci/next-check-module.sh runtime-contract
-      # What the thin plugins of the standalone Hubs share.
-      - name: subhub-client
-        run: sh .github/next-ci/next-check-module.sh next/subhub-client
-      # Verdicts, model cooldowns and account sync are shared by concurrent
-      # requests; subhub and the Hubs run under -race in the plugins job.
-      - name: subhub-client (race)
-        working-directory: next/subhub-client
-        run: go test -race -count=1 -timeout 15m ./...
       - name: plugin CLI
         run: sh .github/next-ci/next-check-module.sh next/tools/sub2api-plugin
       # A plugin whose sources changed under a version the store index already
@@ -175,10 +161,6 @@ jobs:
             --index https://raw.githubusercontent.com/touwaeriol/sup2api-plugin/index-develop/index.json
       - name: mock-upstream
         run: sh .github/next-ci/next-check-module.sh next/deploy/mock-upstream
-      # The fingerprint capture tool (thread #27): compares a client's TLS,
-      # HTTP and WebSocket fingerprint with the official Codex CLI's.
-      - name: fpcapture
-        run: sh .github/next-ci/next-check-module.sh next/tools/fpcapture
       # e2e: gofmt, vet and build only. `go vet ./...` type-checks the test
       # files, so a contract change that breaks the acceptance tests is caught
       # here even though the tests cannot run without a deployment.
@@ -189,7 +171,6 @@ jobs:
       # the same way (publishers.go buildGuardBinary): both go.mod/go.sum must
       # be complete without the workspace, or the test plugin packages fail
       # setup and every derived-guard case fails, on the Docker host only.
-      # subhub-client is checked the same way: its go.mod must stand alone too.
       - name: e2e and guard as the runner builds them (GOWORK=off)
         env:
           GOWORK: "off"
@@ -197,7 +178,6 @@ jobs:
         run: |
           (cd next/e2e && go vet ./...)
           (cd next/plugins/guard && go build ./...)
-          (cd next/subhub-client && go vet ./...)
       # The server has //go:build linux code (seccomp, /proc, cgroups) with
       # stubs for other platforms (CONTRACTS §2). Linux is built natively by
       # the server job; checking windows and darwin here catches broken stubs
@@ -210,7 +190,7 @@ jobs:
             echo "==> GOOS=$os go build ./..."
             GOOS=$os go build ./...
           done
-      - name: go.sum / go.work.sum unchanged, Hub modules tidy
+      - name: go.sum / go.work.sum unchanged
         run: sh .github/next-ci/next-sums-clean.sh
       - name: Save the Go module cache (integration pushes)
         if: ${{ !cancelled() && steps.gomod-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') }}
@@ -287,35 +267,7 @@ jobs:
         run: sh .github/next-ci/next-trim-gocache.sh mark "$RUNNER_TEMP/gocache.mark"
       - name: Check every plugin module
         run: sh .github/next-ci/next-check-plugins.sh
-      # The shared Hub core. Hub images build with GOWORK=off, so its go.mod
-      # must be complete without the workspace.
-      - name: subhub (gofmt, vet, build; workspace and GOWORK=off)
-        run: |
-          sh .github/next-ci/next-check-module.sh --no-test next/subhub
-          GOWORK=off sh .github/next-ci/next-check-module.sh --no-test next/subhub
-      - name: subhub (race and database tests)
-        working-directory: next/subhub
-        run: |
-          set -eu
-          db_out=$(go test -race -count=1 -timeout 15m -v ./store 2>&1) || {
-            printf '%s\n' "$db_out"
-            exit 1
-          }
-          printf '%s\n' "$db_out"
-          if grep -q -- '--- SKIP' <<<"$db_out"; then
-            echo "::error::subhub database tests in store skipped; check TEST_DATABASE_URL"
-            exit 1
-          fi
-          for name in TestMigrateConcurrentlyAppliesEachFileOnce TestBootstrapAdminAndLogin; do
-            if ! grep -q -- "--- PASS: $name " <<<"$db_out"; then
-              echo "::error::subhub database test $name did not report PASS"
-              exit 1
-            fi
-          done
-          go test -race -count=1 -timeout 20m ./...
-      - name: Check every Hub module (race and database tests)
-        run: sh .github/next-ci/next-check-hubs.sh
-      - name: go.sum / go.work.sum unchanged, Hub modules tidy
+      - name: go.sum / go.work.sum unchanged
         run: sh .github/next-ci/next-sums-clean.sh
       - name: Trim stale Go build cache entries
         if: success() && steps.gobuild-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main')
@@ -326,269 +278,6 @@ jobs:
         with:
           path: ~/.cache/go-build
           key: ${{ steps.gobuild-cache.outputs.cache-primary-key }}
-
-  # ------------------------------------------------------------ Rust bridges
-  # rust-check runs fmt/clippy/test for the crates both bridges share
-  # (subhub/rust-net-policy, subhub/rust-bridge), codex-cli and grok-cli;
-  # rust-release, in parallel,
-  # builds sub2api-codex-cli and sub2api-grok-cli in release mode, verifies
-  # their static TLS linkage, then embeds them in codex-hub and grok-hub
-  # (-tags embedcli) and runs the tests that drive the real helpers.
-  rust-check:
-    name: Rust bridges (fmt, clippy, test)
-    runs-on: *linux
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          ref: ${{ inputs.ref }}
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: |
-            next/codex-cli -> target
-            next/grok-cli -> target
-            next/subhub/rust-net-policy -> target
-            next/subhub/rust-bridge -> target
-          shared-key: next-rust-check
-          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') }}
-      - name: subhub-net-policy (fmt, clippy, test)
-        working-directory: next/subhub/rust-net-policy
-        run: |
-          cargo fmt --check
-          cargo clippy --all-targets --locked -- -D warnings
-          cargo test --locked
-      - name: subhub-bridge-core (fmt, clippy, test)
-        working-directory: next/subhub/rust-bridge
-        run: |
-          cargo fmt --check
-          cargo clippy --all-targets --locked -- -D warnings
-          cargo test --locked
-      - name: codex-cli (fmt, clippy, test)
-        working-directory: next/codex-cli
-        run: |
-          cargo fmt --check
-          cargo clippy --all-targets --locked -- -D warnings
-          cargo test --locked
-      - name: grok-cli (fmt, clippy, test)
-        working-directory: next/grok-cli
-        run: |
-          cargo fmt --check
-          cargo clippy --all-targets --locked -- -D warnings
-          cargo test --locked
-
-  rust-release:
-    name: Rust bridges (release build)
-    runs-on: *linux
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_PASSWORD: sub2api
-          POSTGRES_USER: postgres
-          POSTGRES_DB: postgres
-          PGDATA: /var/lib/postgresql/data/pgdata
-        ports:
-          - 5432:5432
-        options: >-
-          --tmpfs /var/lib/postgresql/data:rw,size=4g
-          --shm-size=512m
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 1s
-          --health-timeout 3s
-          --health-retries 30
-    env:
-      TEST_DATABASE_URL: postgres://postgres:sub2api@127.0.0.1:5432/postgres?sslmode=disable
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          ref: ${{ inputs.ref }}
-          persist-credentials: false
-      - name: Tune PostgreSQL for test throughput
-        run: sh .github/next-ci/next-tune-pg.sh
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: |
-            next/codex-cli -> target
-            next/grok-cli -> target
-          shared-key: next-rust-release
-          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') }}
-      - name: codex-cli release build
-        working-directory: next/codex-cli
-        run: |
-          cargo build --release --locked
-          sh ../../.github/next-ci/next-check-static-tls.sh target/release/sub2api-codex-cli
-      - name: grok-cli release build
-        working-directory: next/grok-cli
-        run: |
-          cargo build --release --locked
-          sh ../../.github/next-ci/next-check-static-tls.sh target/release/sub2api-grok-cli
-      - id: setup-go
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
-        with:
-          go-version-file: next/go.work
-          check-latest: false
-          cache: false
-      - name: Verify the Go version matches next/go.work
-        run: sh .github/next-ci/next-go-version.sh
-      - name: Restore the Go module cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/go/pkg/mod
-          key: next-gomod-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('next/go.work.sum', 'next/**/go.sum', 'sdk/go.sum', 'runtime-contract/go.sum') }}
-          restore-keys: |
-            next-gomod-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-
-      - name: Restore the Go build cache (rust-release)
-        id: gobuild-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/go-build
-          key: next-gobuild-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-rust-release-${{ hashFiles('next/go.work.sum', 'next/**/go.sum', 'sdk/go.sum', 'runtime-contract/go.sum') }}-${{ github.sha }}
-          restore-keys: |
-            next-gobuild-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-rust-release-${{ hashFiles('next/go.work.sum', 'next/**/go.sum', 'sdk/go.sum', 'runtime-contract/go.sum') }}-
-            next-gobuild-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-rust-release-
-      - name: Mark Go build cache before compilation
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main')
-        run: sh .github/next-ci/next-trim-gocache.sh mark "$RUNNER_TEMP/gocache.mark"
-      - name: codex-hub with the embedded release helper (build, real helper tests)
-        working-directory: next/hubs/codex
-        env:
-          GOWORK: "off"
-        run: |
-          set -eu
-          helper=internal/clibin/bin/linux-amd64/sub2api-codex-cli
-          trap 'rm -f "$helper"' EXIT
-          install -Dm0755 ../../codex-cli/target/release/sub2api-codex-cli "$helper"
-          revision=$(git rev-parse HEAD)
-          CGO_ENABLED=0 go build -tags embedcli -trimpath \
-            -ldflags="-s -w -X github.com/Sub2API-Devs/sup2api/next/subhub/hubcore.Revision=$revision" \
-            -o "$RUNNER_TEMP/codex-hub" ./cmd/codex-hub
-          out=$(go test -tags embedcli -race -count=1 -v ./internal/clibin ./internal/bridge -run '^TestEmbedded' 2>&1) || {
-            printf '%s\n' "$out"
-            exit 1
-          }
-          printf '%s\n' "$out"
-          # go test also succeeds when nothing matches -run or everything skips.
-          if grep -qE -- '--- SKIP|no tests to run|no test files' <<<"$out"; then
-            echo "::error::embedded helper tests were skipped or missing in internal/clibin or internal/bridge"
-            exit 1
-          fi
-      - name: grok-hub with the embedded release helper (build, real helper tests)
-        working-directory: next/hubs/grok
-        env:
-          GOWORK: "off"
-        run: |
-          set -eu
-          helper=internal/clibin/bin/linux-amd64/sub2api-grok-cli
-          trap 'rm -f "$helper"' EXIT
-          install -Dm0755 ../../grok-cli/target/release/sub2api-grok-cli "$helper"
-          revision=$(git rev-parse HEAD)
-          CGO_ENABLED=0 go build -tags embedcli -trimpath \
-            -ldflags="-s -w -X github.com/Sub2API-Devs/sup2api/next/subhub/hubcore.Revision=$revision" \
-            -o "$RUNNER_TEMP/grok-hub" ./cmd/grok-hub
-          out=$(go test -tags embedcli -race -count=1 -v ./internal/clibin ./internal/bridge -run '^TestEmbedded' 2>&1) || {
-            printf '%s\n' "$out"
-            exit 1
-          }
-          printf '%s\n' "$out"
-          # go test also succeeds when nothing matches -run or everything skips.
-          if grep -qE -- '--- SKIP|no tests to run|no test files' <<<"$out"; then
-            echo "::error::embedded helper tests were skipped or missing in internal/clibin or internal/bridge"
-            exit 1
-          fi
-      # Two core nodes, the plugin and the Hub binary built above, with the real
-      # transport helper in it. The server jobs run the same tests with a Go
-      # stand-in for the helper.
-      - name: Two-node Hub E2E with the embedded release helpers
-        working-directory: next/server
-        run: |
-          set -eu
-          export GROK_E2E_EMBEDDED_HUB_BIN="$RUNNER_TEMP/grok-hub"
-          export CODEX_E2E_EMBEDDED_HUB_BIN="$RUNNER_TEMP/codex-hub"
-          for name in TestRealGrokHubEndToEnd TestCodexRealHubTwoNodeConvergenceAndLifecycleSyncE2E TestCodexRealHubFaultsTwoNodeE2E; do
-            out=$(go test -count=1 -timeout 15m -v ./internal/app -run "^$name\$" 2>&1) || {
-              printf '%s\n' "$out"
-              exit 1
-            }
-            printf '%s\n' "$out"
-            if grep -q -- '--- SKIP' <<<"$out"; then
-              echo "::error::$name or a part of it was skipped"
-              exit 1
-            fi
-            if ! grep -q -- "^--- PASS: $name " <<<"$out"; then
-              echo "::error::$name did not report PASS; check the test selector"
-              exit 1
-            fi
-          done
-      - name: Trim stale Go build cache entries
-        if: success() && steps.gobuild-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main')
-        run: sh .github/next-ci/next-trim-gocache.sh trim "$RUNNER_TEMP/gocache.mark"
-      - name: Save the Go build cache (rust-release)
-        if: success() && steps.gobuild-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main')
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/go-build
-          key: ${{ steps.gobuild-cache.outputs.cache-primary-key }}
-
-  # -------------------------------------------------------------- Hub images
-  # Builds every next/hubs/*/Dockerfile (the exported binary and the runtime
-  # image), starts each image on the services below and checks /healthz, the
-  # reported commit, the embedded console, the non-root user, the Rust
-  # helpers' static TLS and the agy CLI. Pull requests only read BuildKit's
-  # GitHub Actions cache; pushes to develop and main write it. A cached layer
-  # also keeps the agy release it was built with, so a new official release
-  # does not break unrelated changes.
-  hub-docker:
-    name: Hub images (build and smoke test)
-    runs-on: *linux
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_PASSWORD: sub2api
-          POSTGRES_USER: postgres
-          POSTGRES_DB: postgres
-          PGDATA: /var/lib/postgresql/data/pgdata
-        ports:
-          - 5432:5432
-        options: >-
-          --tmpfs /var/lib/postgresql/data:rw,size=4g
-          --shm-size=512m
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 1s
-          --health-timeout 3s
-          --health-retries 30
-      redis:
-        image: redis:7
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 1s
-          --health-timeout 3s
-          --health-retries 30
-    env:
-      TEST_DATABASE_URL: postgres://postgres:sub2api@127.0.0.1:5432/postgres?sslmode=disable
-      TEST_REDIS_URL: redis://127.0.0.1:6379/0
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          ref: ${{ inputs.ref }}
-          persist-credentials: false
-      - name: Tune PostgreSQL for test throughput
-        run: sh .github/next-ci/next-tune-pg.sh
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      # Exports ACTIONS_RESULTS_URL and ACTIONS_RUNTIME_TOKEN, which type=gha
-      # needs and `run:` steps do not get by themselves.
-      - uses: crazy-max/ghaction-github-runtime@878d8b7a6623bf7103d29f99dc61bf060c1253a5 # v4.1.0
-      - name: Build and smoke test every Hub image
-        env:
-          BUILDX_GHA_CACHE: '1'
-          BUILDX_GHA_CACHE_SAVE: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && '1' || '' }}
-        run: sh .github/next-ci/next-check-hub-docker.sh
 
   # ----------------------------------------------------------------- server
   # gofmt, vet, build and the full test suite of next/server against PostgreSQL
@@ -679,7 +368,7 @@ jobs:
           fi
       - name: server
         run: sh .github/next-ci/next-check-module.sh next/server
-      - name: go.sum / go.work.sum unchanged, Hub modules tidy
+      - name: go.sum / go.work.sum unchanged
         run: sh .github/next-ci/next-sums-clean.sh
       - name: Trim stale Go build cache entries
         if: success() && steps.gobuild-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main')
@@ -781,7 +470,7 @@ jobs:
       - name: update coordination race checks
         working-directory: next
         run: go test -race -count=1 -timeout=10m ./gateway/... ../runtime-contract/... ./server/internal/app/... ./server/internal/background/...
-      - name: go.sum / go.work.sum unchanged, Hub modules tidy
+      - name: go.sum / go.work.sum unchanged
         run: sh .github/next-ci/next-sums-clean.sh
       - name: Trim stale Go build cache entries
         if: success() && steps.gobuild-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main')
@@ -794,8 +483,7 @@ jobs:
           key: ${{ steps.gobuild-cache.outputs.cache-primary-key }}
 
   # -------------------------------------------------------------------- web
-  # The console (types and unit tests), the web-kit the Hub consoles share, and
-  # every Hub console with its production build.
+  # The console: types and unit tests.
   web:
     name: web console
     runs-on: *linux
@@ -811,8 +499,6 @@ jobs:
           cache: npm
           cache-dependency-path: |
             next/web/package-lock.json
-            next/subhub/web-kit/package-lock.json
-            next/hubs/*/web/package-lock.json
       - name: Install
         working-directory: next/web
         run: npm ci --no-audit --no-fund
@@ -822,34 +508,6 @@ jobs:
       - name: Unit tests
         working-directory: next/web
         run: npm test
-      - name: subhub web-kit (install, typecheck, test)
-        working-directory: next/subhub/web-kit
-        run: |
-          npm ci --no-audit --no-fund
-          npm run typecheck
-          npm test
-      - name: Hub consoles (install, typecheck, test, build)
-        run: |
-          set -eu
-          found=0
-          for pkg in next/hubs/*/web/package.json; do
-            [ -f "$pkg" ] || continue
-            found=$((found + 1))
-            dir=${pkg%/package.json}
-            echo "::group::$dir"
-            (
-              cd "$dir"
-              npm ci --no-audit --no-fund
-              npm run typecheck
-              npm test
-              npm run build
-            )
-            echo "::endgroup::"
-          done
-          if [ "$found" -eq 0 ]; then
-            echo "::error::no Hub consoles found under next/hubs/*/web"
-            exit 1
-          fi
 
   # -------------------------------------------------------------- plugin UIs
   # Each plugin's native UI (its account forms and settings pages): types,
@@ -874,10 +532,6 @@ jobs:
       - name: Install the console
         working-directory: next/web
         run: npm ci --no-audit --no-fund
-      # Helpers the Hub plugins' UIs import; it uses the console's tools.
-      - name: Check shared subhub plugin-ui
-        working-directory: next/subhub/plugin-ui
-        run: npm run typecheck && npm test
       - name: Check every plugin UI
         run: sh .github/next-ci/next-check-plugin-ui.sh
 
@@ -892,9 +546,6 @@ jobs:
     needs:
       - sdk-tools
       - plugins
-      - rust-check
-      - rust-release
-      - hub-docker
       - server
       - server-race
       - web
