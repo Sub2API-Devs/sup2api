@@ -27,7 +27,7 @@
 - ⚠️ **SDK 换了位置和模块路径**：`next/sdk`、`next/runtime-contract` 搬到仓库根目录，模块路径去掉了 `next/`。已有的插件源码和开发分支用 `python3 tools/move_sdk_to_root.py` 一次改好，可以重复运行。打包工具与 SDK 要用同一版：新版 `sub2api-plugin build` 不会把插件名和版本写进仍引用旧路径的插件。
 - **SDK 的发布版本跟核心版本一致**。合到 `Sub2API-Devs/sup2api` 的 `main` 后自动打标签。改核心版本改用 `sh .github/next-ci/next-core-version.sh X.Y.Z`，它会一起改好各模块的 `go.mod`；漏改时 CI 失败。插件上报的 `sdk_version` 仍是接口号 0.2.0。
 - ⚠️ **镜像的构建上下文改为仓库根目录**：`docker build -f next/Dockerfile .`，网关的镜像相同；仍以 `next/` 作上下文会因找不到文件而失败。各 compose 文件与部署脚本已改。
-- **16 个插件各升一个补丁版本**，只因为源码里的引用路径变了，功能不变：anthropic 0.6.5、antigravity 0.1.3、azure_openai 0.3.3、bedrock 0.3.3、dynweight 0.9.4、gemini 0.6.3、grok_build 0.4.3、mailer 0.3.2、modelcheck 0.3.9、moderation 0.16.5、newapi 0.3.3、openai 0.7.4、relay 0.6.4、sub2api 0.3.3、typesafe 0.3.2、vertex 0.3.3。codex 0.9.12 还没登记，guard 不在商店，版本不变。
+- **13 个插件各升一个补丁版本**，只因为源码里的引用路径变了，功能不变：anthropic 0.6.5、azure_openai 0.3.3、bedrock 0.3.3、dynweight 0.9.4、gemini 0.6.3、mailer 0.3.2、modelcheck 0.3.9、moderation 0.16.5、newapi 0.3.3、openai 0.7.4、relay 0.6.4、sub2api 0.3.3、typesafe 0.3.2、vertex 0.3.3。guard 不在商店，版本不变。
 
 ### 删除旧版 Sub2API 代码（未发布；无迁移，核心、网关、插件和 Hub 的版本与功能都不变）
 

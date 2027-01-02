@@ -10231,7 +10231,7 @@ Anthropic Messages 客户端经 Gemini 账号时，历史里的 gts1 签名回�
 - 核心：`account/quota_event_test.go`（事件窗口进入写入器、无可用窗口不写）；`gateway/quota_event_test.go`（只有匹配的类型交给观察者；WebSocket 轮内的用量事件被采样、原样转给客户端、不冷却不禁用，没有事件的轮不采样）；`gateway/websocket_reconnect_test.go`（上游发 `websocket_connection_limit_reached` 后关闭：错误事件原样到达客户端，客户端连接不断，下一轮新握手，没有重发；轮内上游断开：502 错误事件，下一轮重新建连）。
 - codex：`manifest_test.go`（两个类型声明相同的 `events`；声明读官方事件得到 `7d` / `5h`）。
 
-## 143. 插件自定义上游传输桥（`exec` + `net.direct` + `UpstreamTransport`）与 `codex` 0.3.1 全链路对齐及反关联加固（2026-11-30；核心 0.1.321 + codex 0.3.1 + sub2api-codex-cli，0.3.0 为中间包不上线；无迁移，可滚动；清单 `hostCompat: ">=0.1.321 <0.2.0"`；改契约：`plugin.proto` 加 `InitHostResponse.upstream_transport`，宿主权限加 `exec` 与 `net.direct`，`internal/core` 加 `core.PluginEgress`、`core.UpstreamTransportRegistry`、`Egress.AccountID`、`ProxyRef.AllowPrivate`，代理协议加一等 `socks5h`；**注：`codex` 0.9.0 起已解耦为外部独立服务 `codex-hub` + 瘦身适配插件，不再在 `codex` 插件包内携带 `sub2api-codex-cli` 或申请 `exec` / `net.direct`，见 §177.3；`grok_build` 自 0.4.0 起同样解耦为薄适配插件，`sub2api-grok-cli` 由独立单二进制服务 `grok-hub`（`next/hubs/grok`）托管，见 §179、§180；本节的通用传输桥机制仍保留，第三方插件可用，第一方插件都不再使用**）
+## 143. 插件自定义上游传输桥（`exec` + `net.direct` + `UpstreamTransport`）（2026-11-30；核心 0.1.321 + codex 0.3.1 + sub2api-codex-cli，0.3.0 为中间包不上线；无迁移，可滚动；清单 `hostCompat: ">=0.1.321 <0.2.0"`；改契约：`plugin.proto` 加 `InitHostResponse.upstream_transport`，宿主权限加 `exec` 与 `net.direct`，`internal/core` 加 `core.PluginEgress`、`core.UpstreamTransportRegistry`、`Egress.AccountID`、`ProxyRef.AllowPrivate`，代理协议加一等 `socks5h`；**注：`codex` 0.9.0 起已解耦为外部独立服务 `codex-hub` + 瘦身适配插件，不再在 `codex` 插件包内携带 `sub2api-codex-cli` 或申请 `exec` / `net.direct`，见 §177.3；`grok_build` 自 0.4.0 起同样解耦为薄适配插件，`sub2api-grok-cli` 由独立单二进制服务 `grok-hub`（`next/hubs/grok`）托管，见 §179、§180；本节的通用传输桥机制仍保留，第三方插件可用，第一方插件都不再使用**）
 
 ### 143.1 通用插件自定义上游传输机制与一等 `socks5h` 代理协议（核心与厂商完全解耦）
 
@@ -11054,7 +11054,7 @@ Unix 套接字连不上（辅助进程正在重启）时，核心按 `/http` 的
 
 ### 157.3 101 之后的本机连接
 
-- 本机连接上的每条文本/二进制消息与上游连接上的消息一一对应，方向各自保持顺序。辅助进程可以按 §6.5 的规则改写核心发出的消息（会话池映射、turn_state、重新盖章等，codex 专用，见 PLUGIN-CODEX），上游发来的消息原样交给核心。
+- 本机连接上的每条文本/二进制消息与上游连接上的消息一一对应，方向各自保持顺序。辅助进程可以按 §6.5 的规则改写核心发出的消息（由插件自己定义），上游发来的消息原样交给核心。
 - 控制帧各跳各管：核心对本机连接每 30 秒 ping，辅助进程自己回 pong，不转发到上游；上游的 ping 由辅助进程回答，不转给核心。
 - 上游关闭连接（收到 Close 帧）时，辅助进程用**相同的 close code 和 reason** 关闭本机连接；上游连接没有 Close 就断开时，辅助进程直接断开本机连接。核心关闭或断开本机连接时，辅助进程结束对应的上游连接。
 - 本机一跳没有消息大小上限（核心 `SetReadLimit(-1)`），超过上游上限的消息由辅助进程按它对齐的客户端处理（codex：本地回 `websocket_message_too_large` 错误事件）。
