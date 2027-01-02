@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/simstate"
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
 )
 
 func TestParseAccountsCheckRoutingOverrideVariants(t *testing.T) {

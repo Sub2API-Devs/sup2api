@@ -5,8 +5,8 @@ import (
 
 	"github.com/tidwall/gjson"
 
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
 )
 
 // KeyVerifyPath is the admin route verifying a per-account Codex Hub API key (cxh_ak_...).

@@ -9,7 +9,7 @@ import (
 	"log"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/grok-build/internal/grokbuild"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk"
 )
 
 //go:embed manifest.json

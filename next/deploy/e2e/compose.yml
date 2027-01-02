@@ -97,8 +97,8 @@ services:
   node-1:
     <<: *node
     build:
-      context: ../..
-      dockerfile: Dockerfile
+      context: ../../..
+      dockerfile: next/Dockerfile
       args:
         # Must satisfy the hostCompat of every bundled plugin (>=0.3.0 <0.4.0
         # today), or the nodes refuse to install them.

@@ -16,8 +16,8 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/codexprim"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/persona"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/simstate"
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk"
 )
 
 func (s *AsyncSender) isControlIdle() bool {

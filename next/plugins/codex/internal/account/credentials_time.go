@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
 )
 
 const unixSecondsCutoff = 100_000_000_000 // 1e11 (~year 5138 in seconds, ~1973 in ms)

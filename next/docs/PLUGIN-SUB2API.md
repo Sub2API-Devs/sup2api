@@ -1,7 +1,7 @@
 # sub2api 插件：另一个 Sub2API 站点的 API Key
 
-> 状态：现行（版本 `0.3.2`，插件协议 4，`hostCompat: ">=0.3.28 <0.4.0"`，`hostUICompat: "^4.6"`）。已通过单元测试、合规套件和 openai / anthropic / gemini 三份冻结黄金样例验证，**尚未对真实 Sub2API 站点联调**；`/v1/usage` 的形状按本仓库旧版 `backend/`（`gateway_handler.go`）和 next 核心（`internal/apikey/report.go`、CONTRACTS §62）的代码写成。
-> 契约见 [CONTRACTS.md](CONTRACTS.md) §52、§62、§110、§119、§176；写法是 SDK 的 `standard.Merge`（[`sdk/pluginsdk/standard/README.md`](../sdk/pluginsdk/standard/README.md) 例子四）。
+> 状态：现行（版本 `0.3.3`，插件协议 4，`hostCompat: ">=0.3.28 <0.4.0"`，`hostUICompat: "^4.6"`）。已通过单元测试、合规套件和 openai / anthropic / gemini 三份冻结黄金样例验证，**尚未对真实 Sub2API 站点联调**；`/v1/usage` 的形状按本仓库旧版 `backend/`（`gateway_handler.go`）和 next 核心（`internal/apikey/report.go`、CONTRACTS §62）的代码写成。
+> 契约见 [CONTRACTS.md](CONTRACTS.md) §52、§62、§110、§119、§176；写法是 SDK 的 `standard.Merge`（[`sdk/pluginsdk/standard/README.md`](../../sdk/pluginsdk/standard/README.md) 例子四）。
 
 ## 1. 它做什么
 

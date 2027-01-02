@@ -8,7 +8,7 @@ import (
 
 	"github.com/tidwall/gjson"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/jsonedit"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/jsonedit"
 )
 
 // allowedContentItemKinds enumerates official codex-rs 0.180.0 ContentItemKind strings.

@@ -8,7 +8,7 @@ import (
 	"encoding/json"
 	"time"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pgdb"
+	"github.com/Sub2API-Devs/sup2api/sdk/pgdb"
 )
 
 // All lists every model, for sub2api-plugin db.

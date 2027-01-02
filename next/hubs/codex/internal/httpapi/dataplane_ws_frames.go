@@ -14,8 +14,8 @@ import (
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/store"
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/authz"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
 )
 
 const wsRateLimitShieldField = "codex_hub_rate_limit_shield"

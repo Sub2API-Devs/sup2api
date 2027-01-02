@@ -10,8 +10,8 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
-	"github.com/Sub2API-Devs/sup2api/next/runtime-contract/gormpg"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/crypto"
+	"github.com/Sub2API-Devs/sup2api/runtime-contract/gormpg"
 )
 
 // BootstrapAdminKeyName names the admin key taken from the environment. Changing the variable replaces the old key.

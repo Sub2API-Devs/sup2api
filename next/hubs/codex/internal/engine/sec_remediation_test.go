@@ -17,8 +17,8 @@ import (
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/bridge/bridgetest"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/identity"
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/crypto"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
 )
 
 func newTestSealer(t *testing.T) SessionSealer {

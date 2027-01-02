@@ -17,12 +17,12 @@ import (
 
 	"github.com/alicebob/miniredis/v2"
 
-	runtimecontract "github.com/Sub2API-Devs/sup2api/next/runtime-contract"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/protocol"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/config"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/migrations"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/testutil"
+	runtimecontract "github.com/Sub2API-Devs/sup2api/runtime-contract"
+	"github.com/Sub2API-Devs/sup2api/sdk/protocol"
 )
 
 // This exercises the actual app.Run and its private control listener with a

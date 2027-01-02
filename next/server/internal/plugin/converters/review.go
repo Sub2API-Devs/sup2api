@@ -7,9 +7,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
 // What installing a plugin version does to the converters (design #25

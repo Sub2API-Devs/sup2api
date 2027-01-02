@@ -10,9 +10,9 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
-	"github.com/Sub2API-Devs/sup2api/next/runtime-contract/gormpg"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/crypto"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/hubcore"
+	"github.com/Sub2API-Devs/sup2api/runtime-contract/gormpg"
 )
 
 // LockAccountTx loads account id into the Hub's own model A and locks its row until tx ends.

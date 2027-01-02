@@ -6,8 +6,8 @@ import (
 	"time"
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/codexprim"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/textutil"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/textutil"
 )
 
 // TriggerAutoResetAsync evaluates and claims an automatic reset asynchronously off hot reader paths.

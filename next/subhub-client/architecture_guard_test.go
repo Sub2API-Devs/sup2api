@@ -24,7 +24,7 @@ var (
 	// Everything else is the standard library or a dependency of the SDK
 	// that the thin plugins must not get through this module.
 	guardAllowedImports = []string{
-		"github.com/Sub2API-Devs/sup2api/next/sdk/",
+		"github.com/Sub2API-Devs/sup2api/sdk/",
 		"google.golang.org/grpc/",
 		"google.golang.org/protobuf/",
 	}
@@ -99,7 +99,7 @@ func TestGoModRequiresOnlyTheSDK(t *testing.T) {
 			continue // not a requirement, or an indirect one
 		}
 		switch fields[0] {
-		case "github.com/Sub2API-Devs/sup2api/next/sdk", "google.golang.org/grpc", "google.golang.org/protobuf":
+		case "github.com/Sub2API-Devs/sup2api/sdk", "google.golang.org/grpc", "google.golang.org/protobuf":
 		default:
 			t.Errorf("go.mod requires %s directly", fields[0])
 		}

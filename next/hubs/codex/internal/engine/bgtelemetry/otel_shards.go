@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/kvstore"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk"
 )
 
 // ShardBuffer buffers per-account OTLP minute shards locally and flushes/harvests them via KV CAS.

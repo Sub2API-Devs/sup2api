@@ -5,7 +5,7 @@ import (
 
 	"github.com/tidwall/gjson"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/jsonedit"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/jsonedit"
 )
 
 type contentRectifyResult struct {

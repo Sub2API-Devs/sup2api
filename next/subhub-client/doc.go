@@ -18,5 +18,5 @@
 // which is also what a hub writes into its SSE and WebSocket error frames.
 // See Classifier for what each code means for the account.
 //
-// The module depends on the standard library, next/sdk and grpc only.
+// The module depends on the standard library, sdk and grpc only.
 package subhubclient

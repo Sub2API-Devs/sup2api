@@ -9,12 +9,12 @@ import (
 	"strings"
 	"time"
 
-	irv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/irv1"
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/canon"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/irwire"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
+	irv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/irv1"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/sdk/irconv/canon"
+	"github.com/Sub2API-Devs/sup2api/sdk/irconv/irwire"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
 // A plugin's converter as the two sides of its protocol (design #25 §C.3):

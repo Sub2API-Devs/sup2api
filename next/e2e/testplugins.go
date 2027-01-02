@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
 // The test plugins of the suite (testplugins/, design #25 §PA.5): plugins
@@ -70,7 +70,7 @@ func (e *Env) TestPluginPackage(name string, key *SigningKey, platforms ...strin
 func buildTestPlugin(t testing.TB, dir, goos, goarch, key, version string) []byte {
 	t.Helper()
 	out := filepath.Join(t.TempDir(), "plugin")
-	sdk := "github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	sdk := "github.com/Sub2API-Devs/sup2api/sdk/pluginsdk"
 	cmd := exec.Command("go", "build", "-trimpath", "-o", out,
 		"-ldflags", fmt.Sprintf("-s -w -X %s.buildKey=%s -X %s.buildVersion=%s", sdk, key, sdk, version), ".")
 	cmd.Dir = dir

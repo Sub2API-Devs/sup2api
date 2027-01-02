@@ -3,8 +3,8 @@ package app
 import (
 	"fmt"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/protocol"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
+	"github.com/Sub2API-Devs/sup2api/sdk/protocol"
 )
 
 // settingsReaders merges the readers of the plugin-visible settings sections

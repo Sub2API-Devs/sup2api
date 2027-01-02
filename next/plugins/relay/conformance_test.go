@@ -4,9 +4,9 @@ import (
 	"testing"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/relay/internal/relay"
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/pluginsdktest/conformance"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/providers/anthropic"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/pluginsdktest/conformance"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/providers/anthropic"
 )
 
 func TestConformance(t *testing.T) {

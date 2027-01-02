@@ -23,7 +23,7 @@ var bareKeyAllowed = map[string]int{
 // manifest check the core and the plugin tool share.
 var bareKeyRoots = map[string]string{
 	filepath.Join("..", ".."): "",
-	filepath.Join("..", "..", "..", "..", "sdk", "manifest", "check"): "sdk/manifest/check/",
+	filepath.Join("..", "..", "..", "..", "..", "sdk", "manifest", "check"): "sdk/manifest/check/",
 }
 
 // The core keys a plugin by its id (CONTRACTS §137): production code reads

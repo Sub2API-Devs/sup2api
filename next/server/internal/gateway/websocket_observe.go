@@ -8,7 +8,7 @@ import (
 
 	"github.com/tidwall/gjson"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/observation"
+	"github.com/Sub2API-Devs/sup2api/sdk/observation"
 )
 
 // observe meters one upstream message of a turn and reports whether it ended

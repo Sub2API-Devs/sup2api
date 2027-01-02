@@ -9,8 +9,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/paramoverride"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/apikey"
+	"github.com/Sub2API-Devs/sup2api/sdk/paramoverride"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/apikey"
 )
 
 // The official client this Hub presents itself as: xai-org/grok-build 1.0.45 on Linux, wherever the Hub itself runs.

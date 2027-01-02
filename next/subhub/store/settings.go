@@ -10,7 +10,7 @@ import (
 
 	"gorm.io/gorm/clause"
 
-	"github.com/Sub2API-Devs/sup2api/next/runtime-contract/gormpg"
+	"github.com/Sub2API-Devs/sup2api/runtime-contract/gormpg"
 )
 
 // GetHubSettings returns the singleton JSON settings document, or "{}" if unset.

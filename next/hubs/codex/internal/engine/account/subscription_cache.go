@@ -5,7 +5,7 @@ import (
 	"context"
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/codexprim"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk"
 )
 
 // KVSubscriptionNamespace stores per-account cached ChatGPT plan snapshots.

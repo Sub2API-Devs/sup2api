@@ -18,7 +18,7 @@ import (
 
 	lmfpd "github.com/Ikaleio/dubias/sdk/go"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/modelcheck/internal/verifier"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/modelcheck/internal/verifier/ikale/refdata"

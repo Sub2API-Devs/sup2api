@@ -5,8 +5,8 @@ import (
 	"context"
 	"time"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/protocol"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk"
+	"github.com/Sub2API-Devs/sup2api/sdk/protocol"
 )
 
 func (k *localKV) GetMany(_ context.Context, ns string, keys []string) ([]pluginsdk.KVValue, error) {

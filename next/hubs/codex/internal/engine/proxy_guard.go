@@ -8,8 +8,8 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/clientsim"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/codexprim"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/simstate"
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/hubcore"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
 )
 
 // CodeProxyRequired is the error code of a call refused because the hub settings forbid direct connections.

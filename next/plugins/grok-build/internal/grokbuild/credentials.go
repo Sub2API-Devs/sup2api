@@ -13,12 +13,12 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/paramoverride"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/accountform"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/apikey"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/oauthutil"
 	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/sdk/paramoverride"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/accountform"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/apikey"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/oauthutil"
 )
 
 const (

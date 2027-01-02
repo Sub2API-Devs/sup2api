@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk"
 )
 
 // LockHandle represents an acquired distributed cluster lock (or an in-process

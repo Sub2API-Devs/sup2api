@@ -12,8 +12,8 @@ import (
 	"testing"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/relay/internal/relay"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest/check"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest/check"
 )
 
 // TestManifest runs manifest.json through the checks the core runs before
@@ -24,7 +24,7 @@ import (
 // own process that reads only its own accounts.
 func TestManifest(t *testing.T) {
 	m := load(t)
-	if m.Key != "relay" || m.Version != "0.6.3" || m.Publisher != "sub2api" || m.Runtime != manifest.RuntimeGRPC {
+	if m.Key != "relay" || m.Version != "0.6.4" || m.Publisher != "sub2api" || m.Runtime != manifest.RuntimeGRPC {
 		t.Fatalf("identity = %s %s %s %s", m.Key, m.Version, m.Publisher, m.Runtime)
 	}
 	if m.Entry.GRPC == nil || m.Entry.GRPC.Binaries == "" || m.HostCompat != ">=0.3.28 <0.4.0" {

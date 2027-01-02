@@ -1,4 +1,9 @@
-# Build context: next/ (see Dockerfile). Keep Go module dirs listed in go.work.
+# Build context: the repository root (see Dockerfile). Keep Go module dirs
+# listed in go.work.
+*
+!next
+!sdk
+!runtime-contract
 **/node_modules
 **/.vite
 **/*.test
@@ -6,11 +11,11 @@
 **/.env
 **/.env.*
 !**/.env.example
-deploy/keys
-e2e/.cache
+next/deploy/keys
+next/e2e/.cache
 # Build output the ui stage makes afresh (deploy/docker/build-ui.sh): a local
 # build's files would stay next to the new ones in the image and packages.
-server/web/dist/assets
-plugins/*/ui/native/dist
+next/server/web/dist/assets
+next/plugins/*/ui/native/dist
 **/target
 .git

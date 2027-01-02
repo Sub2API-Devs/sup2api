@@ -12,9 +12,9 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/testpg"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/crypto"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/store"
+	"github.com/Sub2API-Devs/sup2api/sdk/testpg"
 )
 
 func TestOpenRejectsBadOptionsWithoutLeakingTheDSN(t *testing.T) {

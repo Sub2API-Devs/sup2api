@@ -17,7 +17,7 @@ func TestSimstateArchitectureGuards(t *testing.T) {
 	allowedExternal := map[string]bool{
 		"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/codexprim": true,
 		"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/kvstore":          true,
-		"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk":                        true,
+		"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk":                             true,
 		"github.com/tidwall/gjson":                                                  true,
 	}
 

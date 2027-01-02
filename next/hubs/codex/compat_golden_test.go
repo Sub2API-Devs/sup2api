@@ -37,13 +37,13 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/identity"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/migrations"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/store"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pgdb/pgdbtool"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/testpg"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/authz"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/crypto"
 	hubhttp "github.com/Sub2API-Devs/sup2api/next/subhub/httpapi"
 	subhubstore "github.com/Sub2API-Devs/sup2api/next/subhub/store"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/valkey"
+	"github.com/Sub2API-Devs/sup2api/sdk/pgdb/pgdbtool"
+	"github.com/Sub2API-Devs/sup2api/sdk/testpg"
 )
 
 //go:embed testdata/codex_hub_0.9.7.json

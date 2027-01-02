@@ -4,14 +4,14 @@ import (
 	"testing"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/newapi/internal/newapi"
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/platforms"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/pluginsdktest/conformance"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/providers/anthropic"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/providers/gemini"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/providers/openai"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/providers/typesafe"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/sdk/platforms"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/pluginsdktest/conformance"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/providers/anthropic"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/providers/gemini"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/providers/openai"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/providers/typesafe"
 )
 
 // TestConformance runs the platform plugin conformance suite over every

@@ -11,13 +11,13 @@ import (
 	"testing"
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/codexprim"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk"
 )
 
 func TestPersonaPackageStrictDependencyDAG(t *testing.T) {
 	allowedNonStd := map[string]bool{
 		"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/codexprim": true,
-		"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/fieldcheck":             true,
+		"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/fieldcheck":                  true,
 	}
 	entries, err := os.ReadDir(".")
 	if err != nil {

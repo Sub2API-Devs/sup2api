@@ -42,7 +42,7 @@ describe('endpointText', () => {
 
 describe('HOST_PERMISSION_RISK', () => {
   // Vitest runs from next/web; the SDK's table is the source of truth.
-  const goTable = readFileSync('../sdk/manifest/manifest.go', 'utf8').match(/var HostPermissionRisk = map\[string\]string\{([^}]*)\}/)
+  const goTable = readFileSync('../../sdk/manifest/manifest.go', 'utf8').match(/var HostPermissionRisk = map\[string\]string\{([^}]*)\}/)
   const sdkRisk = Object.fromEntries(
     [...(goTable?.[1] ?? '').matchAll(/"([^"]+)":\s*Risk(\w+)/g)].map((m) => [m[1], m[2].toLowerCase()])
   )
@@ -90,15 +90,15 @@ describe('console addresses', () => {
 
 describe('isPluginKey', () => {
   it('is the key rule of sdk/manifest/check', () => {
-    const rule = readFileSync('../sdk/manifest/check/validate.go', 'utf8').match(/\bpluginKeyRe\s*=\s*regexp\.MustCompile\(`([^`]+)`\)/)?.[1]
+    const rule = readFileSync('../../sdk/manifest/check/validate.go', 'utf8').match(/\bpluginKeyRe\s*=\s*regexp\.MustCompile\(`([^`]+)`\)/)?.[1]
     expect(rule).toBe('^[a-z](_?[a-z0-9]){1,29}$')
     for (const key of ['mailer', 'azure_openai', 'a1', 'x'.repeat(30)]) expect([key, isPluginKey(key)]).toEqual([key, true])
     for (const key of ['', 'a', '..', 'a/b', 'Mailer', 'guard-on', '1st', 'a__b', 'guard_', 'x'.repeat(31), 'a_'.repeat(15) + 'b']) expect([key, isPluginKey(key)]).toEqual([key, false])
   })
   it('takes a third-party plugin id: a valid publisher and key, at most 30 bytes in all', () => {
-    const rule = readFileSync('../sdk/manifest/check/publisher.go', 'utf8').match(/\bpublisherIDRe\s*=\s*regexp\.MustCompile\(`([^`]+)`\)/)?.[1]
+    const rule = readFileSync('../../sdk/manifest/check/publisher.go', 'utf8').match(/\bpublisherIDRe\s*=\s*regexp\.MustCompile\(`([^`]+)`\)/)?.[1]
     expect(rule).toBe('^[a-z0-9](_?[a-z0-9])*$')
-    const derived = readFileSync('../sdk/manifest/check/publisher.go', 'utf8').match(/\bPublisherIDMaxLen = manifest\.PluginIDMaxLen - len\("_"\) - len\("__"\) - minPluginKeyLen\b/)
+    const derived = readFileSync('../../sdk/manifest/check/publisher.go', 'utf8').match(/\bPublisherIDMaxLen = manifest\.PluginIDMaxLen - len\("_"\) - len\("__"\) - minPluginKeyLen\b/)
     expect(derived && 30 - 3 - 2).toBe(PUBLISHER_ID_MAX)
     expect(isPluginKey(`_${'p'.repeat(PUBLISHER_ID_MAX)}__ab`)).toBe(true)
     for (const id of ['_erio__codex', '_a1__x1', '_my_team__billing_bridge']) expect([id, isPluginKey(id)]).toEqual([id, true])

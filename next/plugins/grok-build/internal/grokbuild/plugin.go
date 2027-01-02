@@ -11,13 +11,13 @@ import (
 	"sync/atomic"
 	"time"
 
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk"
 )
 
 const (
-	Version = "0.4.2"
+	Version = "0.4.3"
 
 	TypeOAuth  = "grok_oauth"
 	TypeDevice = "grok_device"

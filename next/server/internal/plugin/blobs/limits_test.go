@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	rc "github.com/Sub2API-Devs/sup2api/next/runtime-contract"
+	rc "github.com/Sub2API-Devs/sup2api/runtime-contract"
 )
 
 // Without a configured limit transfers take the shared plugin package limit.

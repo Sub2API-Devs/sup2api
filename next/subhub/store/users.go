@@ -10,8 +10,8 @@ import (
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm/clause"
 
-	"github.com/Sub2API-Devs/sup2api/next/runtime-contract/gormpg"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/config"
+	"github.com/Sub2API-Devs/sup2api/runtime-contract/gormpg"
 )
 
 var dummyBcryptHash []byte

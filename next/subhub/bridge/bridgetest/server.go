@@ -6,8 +6,8 @@ import (
 	"strings"
 	"sync/atomic"
 
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/bridge"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
 )
 
 const testToken = "bridgetest-loopback-token-0123456789"

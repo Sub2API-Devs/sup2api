@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"github.com/Sub2API-Devs/sup2api/next/gateway/internal/release"
-	rc "github.com/Sub2API-Devs/sup2api/next/runtime-contract"
-	"github.com/Sub2API-Devs/sup2api/next/runtime-contract/gormpg"
+	rc "github.com/Sub2API-Devs/sup2api/runtime-contract"
+	"github.com/Sub2API-Devs/sup2api/runtime-contract/gormpg"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )

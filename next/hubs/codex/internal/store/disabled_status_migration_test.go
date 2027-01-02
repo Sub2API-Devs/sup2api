@@ -9,8 +9,8 @@ import (
 	"gorm.io/gorm/logger"
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/store"
-	"github.com/Sub2API-Devs/sup2api/next/runtime-contract/gormpg"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/testpg"
+	"github.com/Sub2API-Devs/sup2api/runtime-contract/gormpg"
+	"github.com/Sub2API-Devs/sup2api/sdk/testpg"
 )
 
 // Migration 0003 brings accounts an older hub disabled back to active and leaves the others alone.

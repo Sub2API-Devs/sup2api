@@ -464,8 +464,8 @@ if !sticky.Enabled { ... }
 | vertex（市场） | 自己的 `BuildUpstream`；把核心交来的 `user-agent`、`x-goog-api-client` 作为默认头转发；`externalServices` 是 `googleapis.com`（全局与各区域的 Vertex AI 主机都在它下面；不取回） | `ClassifyError`；凭证续期 `BuildRefreshRequest` / `ParseRefreshResponse`（CONTRACTS §48），第一枚令牌靠保存后续期（§48.3 第 5 条）；服务账号断言用 `golang-jwt/jwt/v5` 签名，密钥文件由插件自己解析（§109.6） |
 | bedrock（市场；只声明 anthropic 平台的 messages；其他协议的客户端要管理员在账号的"额外开放协议"里勾选，由核心转换成 Messages 后走同一条路，11.5 节） | 自己的 `BuildUpstream` 按上游模型 ID 分两支（CONTRACTS §152）：Claude（ID 含 `anthropic.`）和所有 ARN 装进 InvokeModel 信封，清洗 Bedrock 不接受的字段（顶层的 `model`、`stream`、`metadata`、`service_tier`、`inference_geo`、`speed`、`provider`、`fallbacks` 总是删除，`fallback_credit_token` 仅在带 `fallback-credit-2026-07-01` beta 时保留，以及 `tools[].custom`、`cache_control.scope`；`cache_control.ttl` 只在认出模型版本且它不支持缓存 TTL 时删除，认不出的保留），客户端点名的 beta 和工具需要的 beta（computer use、tool search、tool examples）写进请求体的 `anthropic_beta`；其余非 Claude 模型（Amazon Nova、Mistral 等）走 Converse / ConverseStream，经 `irconv` 内置 `anthropic.messages` 入站侧在 Messages 与 Converse 之间双向改写。AK/SK 与临时凭证类型自己做 SigV4 签名，鉴权头里没有会话令牌（Access Key 与 API Key 类型）时 `RemoveHeader("x-amz-security-token")`；是否流式只看 `meta.stream`；清单声明 `answer: "plugin"`，自己的 `Answer` 把 InvokeModel 的 AWS event stream 或 Converse 回答写成 Anthropic SSE / JSON（2.5、12.4 节）；`externalServices` 是 `amazonaws.com` | `ClassifyError`；账号测试请求同样自己签；一致性套件的两处例外见第 4 节 |
 | codex（`0.9.12`） | 薄适配插件（无 `exec` / `net.direct`）：自己的 `BuildUpstream`（HTTP 与原生 WebSocket `/v1/responses`、原生 `/v1/images/{generations,edits}`），通过 `ui.settings.upstreamFields: ["hub_base_url"]` 与网关签名头转发至独立单实例反代服务 `codex-hub`（上游 OAuth 令牌、住宅代理、单飞续期与 `sub2api-codex-cli` 双栈传输桥均隔离在 `codex-hub` 内） | 实现 `UpstreamWebSocketReporter`（按 `native_websocket_enabled` 动态切换原生 WebSocket 与核心 HTTP 桥）、`ProxyTester`、`ClassifyError`（经 `next/subhub-client` 按标准 HTTP 错误裁决，含 `426` / `local_ws_capacity` 零冷却换号、`server_is_overloaded` → 529）、`QuotaReader` 与额度头/流事件、`ModelAvailabilityChecker`、`streamOnly`；`suggestedProtocols` 建议开放 `anthropic.messages`、`gemini.generate`、`openai.chat`；管理路由与 `OnEvents` 同步经 `next/subhub-client`（`pluginsdk.SendPluginRequest`）访问 `codex-hub`（[PLUGIN-CODEX.md](PLUGIN-CODEX.md) §1、§3，CONTRACTS §177、§179） |
-| grok_build（目录 `plugins/grok-build`，`0.4.2`） | 薄适配插件（无 `exec` / `net.direct`）：自己的 `BuildUpstream`（内置 `openai` 平台的 responses / chat / 生图与自有 `grok_media` 平台的 `/grok/v1/videos/*`、`/grok/v1/tts`、`/grok/v1/stt`，其中 `stt` 声明 `request.multipart: true`），通过 `ui.settings.upstreamFields: ["hub_base_url"]` 转发至独立服务 `grok-hub`（令牌保管与续期、对话槽位与内嵌 `sub2api-grok-cli` 均在 `grok-hub` 内） | 复用 `next/subhub-client`：实现 `ProxyTester`、`ClassifyError`（按 `grok-hub` 归一化的标准 HTTP 错误裁决账号与单模型冷却）、`QuotaReader`、`ModelAvailabilityChecker`、`ModelResolver`；`openai` 平台 `passHeaders: ["session-id", "x-claude-code-session-id", "x-client-request-id"]`；管理路由（OAuth PKCE / 设备码 / Web SSO 转换 / 存量导入 / 额度探针）与 `OnEvents` 同步经 `pluginsdk.SendPluginRequest` 访问 `grok-hub`（[PLUGIN-GROK-BUILD.md](PLUGIN-GROK-BUILD.md)、CONTRACTS §179、§180） |
-| antigravity（`0.1.2`） | 薄适配插件（无 `exec` / `net.direct`）：自己的 `BuildUpstream`（内置 `gemini` 平台 `v1beta` 与 `v1` 的 `generateContent`、`streamGenerateContent`、`countTokens` 共 6 个端点），通过 `ui.settings.upstreamFields: ["hub_base_url"]` 转发至独立服务 `antigravity-hub`（Google OAuth 令牌、出口策略、家庭组保护与官方 `agy` 子进程均隔离在 `antigravity-hub` 内） | 复用 `next/subhub-client`：实现 `ProxyTester`、`ClassifyError`（封禁、二次验证、额度用尽与短冷却裁决）、`QuotaReader`（5h / 7d 窗口）、`ModelAvailabilityChecker`；`suggestedProtocols` 建议开放 `openai.chat`、`openai.responses`、`anthropic.messages`；管理路由（Google OAuth / Refresh Token 导入 / 二次验证探活恢复）与 `OnEvents` 同步经 `pluginsdk.SendPluginRequest` 访问 `antigravity-hub`（[PLUGIN-ANTIGRAVITY.md](PLUGIN-ANTIGRAVITY.md)、CONTRACTS §179、§181） |
+| grok_build（目录 `plugins/grok-build`，`0.4.3`） | 薄适配插件（无 `exec` / `net.direct`）：自己的 `BuildUpstream`（内置 `openai` 平台的 responses / chat / 生图与自有 `grok_media` 平台的 `/grok/v1/videos/*`、`/grok/v1/tts`、`/grok/v1/stt`，其中 `stt` 声明 `request.multipart: true`），通过 `ui.settings.upstreamFields: ["hub_base_url"]` 转发至独立服务 `grok-hub`（令牌保管与续期、对话槽位与内嵌 `sub2api-grok-cli` 均在 `grok-hub` 内） | 复用 `next/subhub-client`：实现 `ProxyTester`、`ClassifyError`（按 `grok-hub` 归一化的标准 HTTP 错误裁决账号与单模型冷却）、`QuotaReader`、`ModelAvailabilityChecker`、`ModelResolver`；`openai` 平台 `passHeaders: ["session-id", "x-claude-code-session-id", "x-client-request-id"]`；管理路由（OAuth PKCE / 设备码 / Web SSO 转换 / 存量导入 / 额度探针）与 `OnEvents` 同步经 `pluginsdk.SendPluginRequest` 访问 `grok-hub`（[PLUGIN-GROK-BUILD.md](PLUGIN-GROK-BUILD.md)、CONTRACTS §179、§180） |
+| antigravity（`0.1.3`） | 薄适配插件（无 `exec` / `net.direct`）：自己的 `BuildUpstream`（内置 `gemini` 平台 `v1beta` 与 `v1` 的 `generateContent`、`streamGenerateContent`、`countTokens` 共 6 个端点），通过 `ui.settings.upstreamFields: ["hub_base_url"]` 转发至独立服务 `antigravity-hub`（Google OAuth 令牌、出口策略、家庭组保护与官方 `agy` 子进程均隔离在 `antigravity-hub` 内） | 复用 `next/subhub-client`：实现 `ProxyTester`、`ClassifyError`（封禁、二次验证、额度用尽与短冷却裁决）、`QuotaReader`（5h / 7d 窗口）、`ModelAvailabilityChecker`；`suggestedProtocols` 建议开放 `openai.chat`、`openai.responses`、`anthropic.messages`；管理路由（Google OAuth / Refresh Token 导入 / 二次验证探活恢复）与 `OnEvents` 同步经 `pluginsdk.SendPluginRequest` 访问 `antigravity-hub`（[PLUGIN-ANTIGRAVITY.md](PLUGIN-ANTIGRAVITY.md)、CONTRACTS §179、§181） |
 
 ## 8. 新插件自查
 
@@ -1022,3 +1022,23 @@ SUB2API_ACCESS_KEY=sak_… sub2api-plugin install --server <核心地址> --appr
 3. 按协议选路径的代码改为按 `meta.upstream_endpoint` 选（2.10 节）：同一协议的生图与改图、非流式与流式、v1 与 v1beta 都靠它区分。用 `standard` 库的在路径函数里读 `Request.Endpoint`；自己写 `BuildTestRequest` 的用 `pluginsdk.TestEndpoint` 取测试端点。审核类插件区分生图与改图时看客户端端点（`meta.endpoint`）。
 4. 一致性套件的用例没写 `upstream_endpoint` 时由套件按核心的规则补上；按端点分支的插件给每个端点各写一条用例。
 
+## 14. 在别的仓库里引用 SDK，以及发布 SDK 新版本
+
+`sdk` 和它依赖的 `runtime-contract` 是两个独立的 Go 模块，用子目录标签发布在 `Sub2API-Devs/sup2api`：`sdk/vX.Y.Z` 和 `runtime-contract/vX.Y.Z`。版本号就是核心版本号，从 0.3.38 开始；可用的版本以那个仓库里的标签为准。
+
+**引用。** 在插件模块里执行下面的命令，不用写 `replace`，`runtime-contract` 会自动带上：
+
+```sh
+go get github.com/Sub2API-Devs/sup2api/sdk@v0.3.38
+go mod tidy
+```
+
+打包工具 `next/tools/sub2api-plugin` 不能用 `go install` 安装（它的 `go.mod` 里有 `replace`），要克隆仓库后在该目录 `go build`。
+
+SDK 版本跟着核心走，补丁版本也可能带不兼容的改动，升级前先看 `CHANGELOG.md`。`pluginsdk.SDKVersion`（现为 0.2.0，与 `irconv.LibraryVersion` 相同）是 SDK 接口号，不是发布版本号：插件用它上报、控制台用它展示，不参与兼容判断，只在 SDK 接口不兼容时才改。它编进每个插件的二进制，跟着每个核心版本改会让没有变化的插件也重新生成出不同的包。
+
+**发布新版本。**
+
+1. 改核心版本号，在仓库根执行 `sh .github/next-ci/next-core-version.sh X.Y.Z`。它把 `main.go`、`Dockerfile`、`build-go.sh` 和各模块 `go.mod` 里的 `runtime-contract` 一起改好；不带参数时只检查是否一致，CI 也跑这项检查。
+2. 把它合到 `Sub2API-Devs/sup2api` 的 `main`。工作流 `sdk-release.yml` 会自动在这个提交上打 `runtime-contract/v<版本>` 和 `sdk/v<版本>` 两个标签，不用手动打。
+3. 在仓库外建一个临时模块，按上面的写法引用新版本，确认 `go mod tidy` 和 `go build` 通过。发过的标签不改、不删，有问题就发下一个版本。
