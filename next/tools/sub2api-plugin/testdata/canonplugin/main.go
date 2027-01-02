@@ -4,9 +4,9 @@
 package main
 
 import (
-	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/irwire"
 	"github.com/Sub2API-Devs/sup2api/next/tools/sub2api-plugin/testdata/canonplugin/inner"
 	"github.com/Sub2API-Devs/sup2api/next/tools/sub2api-plugin/testdata/canonplugin/onwindows"
+	"github.com/Sub2API-Devs/sup2api/sdk/irconv/irwire"
 )
 
 var _ = irwire.EncodeLosses

@@ -13,14 +13,14 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/httpapi"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/lookup"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/perm"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/routes"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/x"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
 // The bounds of a row an options route answers: lookup's text bound for

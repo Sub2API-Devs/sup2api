@@ -7,9 +7,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/testutil"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
 // testMenuRoutes stands in for the route table (httpapi.RouteKeys) the app

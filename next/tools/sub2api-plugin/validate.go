@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest/check"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest/check"
 )
 
 // Manifest validation is the host's, not the CLI's: sdk/manifest/check holds

@@ -15,7 +15,7 @@ import (
 
 	"golang.org/x/mod/modfile"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pkgsig"
+	"github.com/Sub2API-Devs/sup2api/sdk/pkgsig"
 )
 
 // A package's source digest (CONTRACTS §135): pack writes the digest of
@@ -288,8 +288,8 @@ func resolveSharedUI(dir, prefix string) (string, error) {
 // they are the contract with the host: like those of any dependency, their
 // changes alone do not make a plugin another one.
 var hostContractModules = map[string]bool{
-	"github.com/Sub2API-Devs/sup2api/next/sdk":              true,
-	"github.com/Sub2API-Devs/sup2api/next/runtime-contract": true,
+	"github.com/Sub2API-Devs/sup2api/sdk":              true,
+	"github.com/Sub2API-Devs/sup2api/runtime-contract": true,
 }
 
 // localReplace is a module a go.mod replaces with a directory.

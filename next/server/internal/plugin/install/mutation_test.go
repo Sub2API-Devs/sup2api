@@ -10,9 +10,9 @@ import (
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
 
-	rc "github.com/Sub2API-Devs/sup2api/next/runtime-contract"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/cluster"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/testutil"
+	rc "github.com/Sub2API-Devs/sup2api/runtime-contract"
 )
 
 func TestInstallMutationsBlockedButEmergencyRevocationAllowed(t *testing.T) {

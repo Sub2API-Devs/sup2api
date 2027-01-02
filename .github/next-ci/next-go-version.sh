@@ -35,7 +35,7 @@ fi
 # No module may require a newer Go than the workspace: a stray `go 1.28` in
 # one plugin would only surface as a confusing build error later. Older
 # directives are fine (the workspace toolchain builds them).
-for mod in next/*/go.mod next/*/*/go.mod next/*/*/*/go.mod next/*/*/*/*/go.mod; do
+for mod in sdk/go.mod runtime-contract/go.mod next/*/go.mod next/*/*/go.mod next/*/*/*/go.mod next/*/*/*/*/go.mod; do
   [ -f "$mod" ] || continue
   v=$(awk '$1 == "go" { print $2; exit }' "$mod")
   if newer "$v" "$want"; then

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/textutil"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/textutil"
 )
 
 // llmJudge is the compiled §20 agent of an llm_verdict auditor.

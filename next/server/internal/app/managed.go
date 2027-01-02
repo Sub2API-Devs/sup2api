@@ -14,9 +14,9 @@ import (
 	"sync"
 	"time"
 
-	runtimecontract "github.com/Sub2API-Devs/sup2api/next/runtime-contract"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/protocol"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/config"
+	runtimecontract "github.com/Sub2API-Devs/sup2api/runtime-contract"
+	"github.com/Sub2API-Devs/sup2api/sdk/protocol"
 )
 
 // managedCore owns a single, non-resumable process lifetime. Drain shuts down

@@ -1,6 +1,6 @@
 # typesafe 插件：TypeSafe（Jev）API Key
 
-> 状态：现行（版本 `0.3.1`，插件协议 4，`hostCompat: ">=0.3.0 <0.4.0"`，`hostUICompat: "^4.0"`）。已对官方文档（https://docs.typesafe.ai 、OpenAPI 0.2.0）和单元测试、合规套件验证过，**尚未用真实 TypeSafe 账号联调**。
+> 状态：现行（版本 `0.3.2`，插件协议 4，`hostCompat: ">=0.3.0 <0.4.0"`，`hostUICompat: "^4.0"`）。已对官方文档（https://docs.typesafe.ai 、OpenAPI 0.2.0）和单元测试、合规套件验证过，**尚未用真实 TypeSafe 账号联调**。
 > 契约见 [CONTRACTS.md](CONTRACTS.md) §119；实现是 SDK 预设 `sdk/pluginsdk/providers/typesafe`。
 
 ## 1. 它做什么

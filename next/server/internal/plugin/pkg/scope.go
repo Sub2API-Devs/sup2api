@@ -1,7 +1,7 @@
 package pkg
 
 import (
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest/check"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest/check"
 )
 
 // Scope semantics shared by validation, consent and upgrade diffs. The rules

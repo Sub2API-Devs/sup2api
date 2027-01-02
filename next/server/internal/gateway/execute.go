@@ -26,8 +26,8 @@ import (
 	"log/slog"
 	"net/url"
 
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
 )
 
 // execution is one Execute call: one attempt on one account, or one turn of

@@ -25,7 +25,7 @@ import (
 	"strings"
 	"time"
 
-	rc "github.com/Sub2API-Devs/sup2api/next/runtime-contract"
+	rc "github.com/Sub2API-Devs/sup2api/runtime-contract"
 )
 
 const usage = "usage: sub2api-release pubkey|pack|pack-gateway|mirror [flags]"

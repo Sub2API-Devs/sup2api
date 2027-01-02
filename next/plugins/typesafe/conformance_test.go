@@ -4,9 +4,9 @@ import (
 	"testing"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/typesafe/internal/typesafe"
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/pluginsdktest/conformance"
-	preset "github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/providers/typesafe"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/pluginsdktest/conformance"
+	preset "github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/providers/typesafe"
 )
 
 // TestConformance runs the platform plugin conformance suite: systemone is

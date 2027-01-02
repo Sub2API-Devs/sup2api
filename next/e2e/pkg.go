@@ -14,7 +14,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pkgsig"
+	"github.com/Sub2API-Devs/sup2api/sdk/pkgsig"
 )
 
 // Package is an in-memory .s2plugin (path -> content).
