@@ -1422,7 +1422,7 @@ type ProxyResolver interface {
 - `entry.js` 的形状是 `NativePluginModule`：`register(host: PluginHost): void | Promise<void>`、`unregister?(): void | Promise<void>`。`register` 里用 `host.registerComponent(name, comp)` 注册 manifest `ui.pages[].component`、`ui.slots[].component` 引用的组件名，用 `host.addMessages({en, zh})` 注册文案；`unregister` 释放模块级状态（moderation 的 `entry.ts` 是最小样例）。组件和接口助手要读 `host` 时，插件的 `host.ts` 用 `@sub2api/host` 的 `definePluginHost(name)`（UI 4.0）建模块级的 host：`export const { setHost, useHost: useShopHost } = definePluginHost('shop')`，`register` 里 `setHost(host)`，`unregister` 里 `setHost(null)`；`register` 之前或 `unregister` 之后调 `useShopHost()` 抛 `shop UI used before register(host)`。
 - **import map**：控制台 `index.html` 注入 `<script type="importmap">`，把 `vue`、`vue-router`、`pinia`、`vue-i18n`、`@sub2api/ui`、`@sub2api/host` 映射到控制台自己构建出的 chunk（`web/vite.config.ts` 的 `SHARED`，`preserveEntrySignatures: 'strict'`，所有导出都保留；dev 下映射到源码，复用同样的预打包依赖）。插件用 `@sub2api/vite-preset` 构建时这些模块（`SHARED_MODULES`，前缀匹配 `vue/*` 之类的子路径）全部 external，**不得打进插件包**，否则页面里会出现第二份 Vue 运行时和第二套组件/状态：`toast`、`confirm`、i18n、路由、`theme` 都不再与控制台共享，组件的 `provide/inject` 也会失效。
 - 构建：`vite.config.ts` 写 `export default defineConfig(sub2apiPlugin({ entry: 'src/entry.ts' }))`；选项 `entry`（默认 `src/entry.ts`）、`outDir`（默认 `dist`）、`vue`（透传 `@vitejs/plugin-vue`）、`minify`（默认 true）。输出 `dist/entry.js`（ES module，target es2022）、`dist/entry.css`（有样式时；`entry.js` 头部自动按自身 URL 插一条 `<link rel="stylesheet">`，同源，CSP 不用改）、`dist/chunks/*`、`dist/assets/*`。打包成插件时放到 manifest `ui.native.entry` 指向的位置（moderation：`ui/native/entry.js`）。preset 也导出 `HOST_UI_VERSION`，manifest `hostUICompat` 按它声明（`sdk/manifest`：声明了 `ui.native` 时必填）。4.0.0 删掉了 schema 表单的导出（§23.3），所以 0.1.304 起全部带界面的官方插件（16 个，payment 没有界面）都声明 `^4.0`；此前按用到的最高小版本声明（guard 用 3.4 的 `lazyPage` 写 `^3.4`，dynweight 0.5.7、moderation 0.9.1 用 `host.components.EntityPicker` 写 `^3.11`（§96.6），moderation 0.9.2 写 `^3.12`（§96.7），用代理票据的写 `^3.20`（§117））。
-- 插件的 `package.json` 只需 devDependencies：`@sub2api/vite-preset`、`@vitejs/plugin-vue`、`vite`、`vue`（类型用）；`@sub2api/ui`、`@sub2api/host` 通过 import map 在运行时解析，本地开发用 tsconfig `paths` 指到 `web/packages/*/src` 取类型。
+- 仓库以外的插件工程用 npm 包 `@sub2api/sdk`（§23.9）：它带类型、测试用的编译产物和 preset；`@sub2api/ui`、`@sub2api/host` 仍由 import map 在运行时解析。
 - 本仓库 `plugins/*/ui/native` 的工程没有自己的依赖和 lockfile，也不安装依赖：`build`、`typecheck`、`test` 都用控制台（`web/`，先 `npm ci`）的 vite、vue-tsc、vitest；`tsconfig.json` 继承 `web/packages/vite-preset/tsconfig.plugin.json`（只写 `include`），构建用 `web/packages/vite-preset/vite.plugin.config.js`，spec 用 `web/vitest.config.ts`（脚本照 `plugins/codex/ui/native/package.json`）。这两个预设文件指向本仓库的目录结构，不在 preset 的 `files` 里。自带依赖的工程照上一条写 `package.json` 并提交 `package-lock.json`（preset 按 `file:` 依赖时 `.npmrc` 写 `install-links=true`：npm 把它复制进 `node_modules`，它的 import 才会按插件自己的依赖解析），镜像构建（`deploy/docker/build-ui.sh`）和 CI（`.github/next-ci/next-check-plugin-ui.sh`）有 lockfile 时先 `npm ci`。
 
 ### 23.2 `@sub2api/host`
@@ -1674,6 +1674,23 @@ type ProxyResolver interface {
 - **历史记录口径**：只有页码（`page` / `<prefix>page`）变化时走 `router.push`，浏览器后退回到上一页；筛选条件变化、`page_size` 变化（连带回到第 1 页）、外部变化回灌后的补写以及越界空页自动退到末页都走 `router.replace`，连续输入不堆叠历史记录。同一微任务内多个实例的写入合并成一次导航（有任一非页码键变化即 `replace`）。控制台路由的 `scrollBehavior` 在同一路径只改 query 时不滚回顶部（有 `savedPosition` 时仍用它），筛选写回不会把长页面拉回页首。
 - **`parse` 增量语义**：`parse(raw)` 收到本实例拥有且 URL 中出现的键（已去掉前缀，空串 `''` 也会传入，如 `?result=`）；它返回对象的**自有属性**覆盖内置转型：值非 `undefined` 时直接采用，值为 `undefined` 表示拒绝该键（保留默认值）；**没有出现在返回对象里的键**继续走内置转型（按默认值类型转 number / boolean / string，`page` 正整数、`page_size` 为 `1..MAX_PAGE_SIZE`，不合法时回默认值）。所以要拒绝非法值必须显式返回 `undefined`（如 `sort: urlEnum(raw.sort, SORTS)`），靠“省略该键”会让原始字符串透传。
 - **同步内核**：`useUrlState` 与 `useList(..., { url })` 共用 `createQuerySync`：只在本实例拥有的 query 键真的变化时回灌（同路由其他代码 `replace` 掉 `?account=`、切 `?tab=`、关抽屉删 `?record=` 不会回滚状态，也不取消防抖中的写入）；写入按 router 排队，上一次导航仍在途时叠加在它的目标 query 上；路由正在离开当前路径时清掉防抖、不再写旧路由。
+
+### 23.9 npm 包 `@sub2api/sdk`（2027-01-02，用户要求）
+
+给 sup2api 仓库以外的插件用。源码仍是 `web/packages/{ui,host,vite-preset}`，`web/packages/sdk` 只负责打包；仓库内的插件继续用 §23.1 说明的本地配置，不依赖这个包。使用说明在 `web/packages/sdk/README.md`（随包发布）。
+
+- **入口**：`@sub2api/sdk/ui`、`/ui/testing`（只在 spec 里用）、`/host`、`/vite-preset`、`/tsconfig.plugin.json`。
+- **运行时名字不变**：import map 只有 `@sub2api/ui`、`@sub2api/host`，已装的插件和旧核心都依赖它们。`sub2apiPlugin()` 把 `@sub2api/sdk/ui`、`@sub2api/sdk/host` 设为 external，并用 rollup `output.paths` 改写成这两个名字；组件库不会打进插件，也不要求升级核心。源码用旧名字时，类型走 `tsconfig.plugin.json` 的 `paths`，测试走 `sub2apiVitest()` 的别名。
+- **发编译产物和 `.d.ts`，不发源码**：Node 不处理 `node_modules` 里的 `.ts`、`.vue`，外部的 vitest 要另外配置内联才能用源码；`skipLibCheck` 也只跳过 `.d.ts`，插件工程的 tsconfig 更严时会在我们的源码上报错。编译产物只在测试里执行（浏览器里用的是控制台自己的那份），所以按开发模式编译，保留 props 检查；组件样式由控制台提供，不随包发。
+- **依赖**：只有 `vue` 是必需的 peer，其余都是可选 peer，按用到的入口安装。
+- **版本**：主、次版本等于 `HOST_UI_VERSION`；修订号可以超前，用于只修包本身的问题（npm 的版本号发出后不能再用）。`web/packages/sdk/version.spec.ts` 检查它与 `HOST_UI_VERSION`、preset 和三个源码包一致，随 `npm test` 运行。升 `HOST_UI_VERSION` 时把这几处和 `web/packages/sdk/package.json` 一起改。
+- **打包与发布**（手动，没有自动发布的工作流）：
+
+```bash
+cd next/web && npm ci && npm test
+npm run pack:sdk                                   # 生成 packages/sdk/sub2api-sdk-<版本>.tgz，并检查包里的文件和路径
+npm publish ./packages/sdk/sub2api-sdk-<版本>.tgz   # 发布刚才验证过的那个文件；需要 npm 上 @sub2api 组织的权限
+```
 
 ## 24. 插件改写候选账号的调度参数（priority / weight）（2026-09-29，用户要求）
 
