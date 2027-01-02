@@ -110,6 +110,22 @@ func TestInteractiveProbeDiagnosisAndRuleSync(t *testing.T) {
 	if autoStates != 0 {
 		t.Fatalf("interactive probe must never auto-disable: got %d state calls", autoStates)
 	}
+
+	// 3. Manual interactive single-account probe works unchanged even on a
+	// manually disabled account with AutoRecoverDisabled=false, and changes no
+	// automatic state.
+	cat := serveStatuses(e)
+	cat.set(10, rules.StatusDisabled)
+	e.putConfig(func(c *rules.Config) { c.AutoRecoverDisabled = false })
+	e.ver.set("gpt-5", "gpt-5")
+	var p3 probeItem
+	e.do("POST", "/probe", nil, probeBody{AccountID: 10, Model: "gpt-5"}, http.StatusOK, &p3)
+	if d3 := waitProbe(t, e, 10, p3.ID); d3.State != model.StateMatched {
+		t.Fatalf("disabled account interactive probe = %+v", d3)
+	}
+	if states := e.takeStates(); len(states) != 0 {
+		t.Fatalf("interactive probe on disabled account must not touch auto-state: %v", states)
+	}
 }
 
 func TestInteractiveProbeValidationAndCancel(t *testing.T) {

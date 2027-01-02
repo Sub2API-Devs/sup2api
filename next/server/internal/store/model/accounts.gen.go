@@ -58,12 +58,13 @@ type Account struct {
 	SpmWindowSeconds          *int            `gorm:"column:spm_window_seconds;default:(-)"`           // integer default 60
 	AdminLocked               bool            `gorm:"column:admin_locked;default:(-)"`                 // boolean default false
 	// 所属: whose account it is for own and team scopes (CONTRACTS §103); starts as created_by, an administrator may move it
-	OwnerID          *int64          `gorm:"column:owner_id"`                    // bigint
-	HeaderOverride   json.RawMessage `gorm:"column:header_override"`             // jsonb
-	Protocols        *store.Strings  `gorm:"column:protocols"`                   // text[]
-	ModelProtocols   json.RawMessage `gorm:"column:model_protocols;default:(-)"` // jsonb default '[]'::jsonb
-	LastTestProtocol *string         `gorm:"column:last_test_protocol"`          // text
-	ExtraProtocols   store.Strings   `gorm:"column:extra_protocols;default:(-)"` // text[] default '{}'::text[]
+	OwnerID                   *int64          `gorm:"column:owner_id"`                                 // bigint
+	HeaderOverride            json.RawMessage `gorm:"column:header_override"`                          // jsonb
+	Protocols                 *store.Strings  `gorm:"column:protocols"`                                // text[]
+	ModelProtocols            json.RawMessage `gorm:"column:model_protocols;default:(-)"`              // jsonb default '[]'::jsonb
+	LastTestProtocol          *string         `gorm:"column:last_test_protocol"`                       // text
+	ExtraProtocols            store.Strings   `gorm:"column:extra_protocols;default:(-)"`              // text[] default '{}'::text[]
+	DeferredAutoDisableSource string          `gorm:"column:deferred_auto_disable_source;default:(-)"` // character varying(32) default ''::character varying
 }
 
 // TableName implements gorm's schema.Tabler.

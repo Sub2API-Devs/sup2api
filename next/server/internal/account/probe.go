@@ -96,7 +96,8 @@ func (tp testProtocolSet) probeProtocols(model string) []string {
 }
 
 // ListInspectableAccounts implements core.AccountProber: every group and
-// every live account, by id, without credentials, settings or proxy.
+// every live account, by id, without credentials, settings, proxy or
+// status_reason.
 func (s *Service) ListInspectableAccounts(ctx context.Context) (*pluginv1.ListInspectableAccountsResponse, error) {
 	db := store.G(ctx, s.d.DB.Gorm)
 	var groups []model.Group
@@ -135,8 +136,13 @@ func (s *Service) ListInspectableAccounts(ctx context.Context) (*pluginv1.ListIn
 func (s *Service) inspectable(a *row, groups []int64) *pluginv1.InspectableAccount {
 	bt, _ := s.accountType(a.PluginKey, a.Type)
 	tp := s.testProtocols(a, true)
+	source := ""
+	if a.Status == "auto_disabled" {
+		source = a.AutoDisabledSource
+	}
 	out := &pluginv1.InspectableAccount{Id: a.ID, Name: a.Name, PluginKey: a.PluginKey, Type: a.Type, Status: a.Status,
-		GroupIds: groups, Models: a.Models, DefaultModels: bt.Type.DefaultModels, NativeProtocols: tp.probeProtocols("")}
+		GroupIds: groups, Models: a.Models, DefaultModels: bt.Type.DefaultModels, NativeProtocols: tp.probeProtocols(""),
+		AutoDisabledSource: source}
 	candidates := a.Models
 	if len(candidates) == 0 {
 		candidates = bt.Type.DefaultModels
@@ -536,15 +542,16 @@ func (p *probe) irContext(ctx context.Context) *irconv.Context {
 }
 
 // SetInspectedAccountAutoState implements core.AccountProber: the
-// automatic disable of plugin pluginKey, its reason prefixed
-// "<pluginKey>: ", applied like any automatic disable
-// (ApplyAccountAutomaticState: the account's and the global switches
-// decide, a manual disable stays), or the clear of that disable alone.
+// automatic disable of plugin pluginKey, stamped with auto_disabled_source =
+// pluginKey and its reason prefixed "<pluginKey>: " (kept for older cores on
+// rollback), applied like any automatic disable (the account's and the global
+// switches decide, a manual disable stays), or the clear of an automatic
+// disable whose auto_disabled_source is pluginKey alone.
 func (s *Service) SetInspectedAccountAutoState(ctx context.Context, pluginKey string, in *pluginv1.SetInspectedAccountAutoStateRequest) (*pluginv1.SetAccountAutomaticStateResponse, error) {
-	if pluginKey == "" {
+	if pluginKey == "" || pluginKey == usageLimitSource {
 		return nil, core.ErrInvalidArgument.WithMessage("plugin key is required")
 	}
-	prefix := pluginKey + ": "
+	prefix := inspectedDisablePrefix(pluginKey)
 	state := &pluginv1.AccountAutomaticState{Action: in.GetAction()}
 	switch in.GetAction() {
 	case pluginv1.AccountAutomaticState_ACTION_DISABLE:
@@ -557,9 +564,8 @@ func (s *Service) SetInspectedAccountAutoState(ctx context.Context, pluginKey st
 			state.Release = &pluginv1.AccountAutomaticState_DurationSeconds{DurationSeconds: d}
 		}
 	case pluginv1.AccountAutomaticState_ACTION_CLEAR:
-		state.ClearReasonPrefix = prefix
 	default:
 		return nil, core.ErrInvalidArgument.WithMessage("action must be ACTION_DISABLE or ACTION_CLEAR")
 	}
-	return s.ApplyAccountAutomaticState(audit.WithSource(ctx, "plugin:"+pluginKey), in.GetAccountId(), state)
+	return s.applyAutomaticStateWithSource(audit.WithSource(ctx, "plugin:"+pluginKey), "", pluginKey, in.GetAccountId(), state, false, nil)
 }
