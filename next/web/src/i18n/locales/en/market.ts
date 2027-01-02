@@ -108,6 +108,7 @@ export default {
     release: 'Release',
     size: 'Size',
     sha256: 'sha256 (matches the index)',
+    sha256Manual: 'sha256',
     hostCompat: 'Needs core',
     satisfied: 'Satisfied',
     unsatisfied: 'Not satisfied'

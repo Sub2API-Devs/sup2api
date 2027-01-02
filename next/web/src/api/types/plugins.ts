@@ -196,16 +196,6 @@ export interface PluginSandboxStatus {
   missing: string[]
 }
 
-export interface Publisher {
-  id: number
-  name: string
-  trust_level: string
-  status: string
-  created_at: string
-  revoked_at?: string | null
-  keys?: Array<{ key_id: string; public_key: string; status: string; not_before?: string | null; not_after?: string | null; created_at?: string }>
-}
-
 // ------------------------------------------------------------------ plugin egress (CONTRACTS §14.2)
 
 /** Egress logs aggregated per destination (GET /plugins/:key/egress `summary`). */

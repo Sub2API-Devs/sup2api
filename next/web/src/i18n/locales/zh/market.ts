@@ -108,6 +108,7 @@ export default {
     release: 'Release',
     size: '大小',
     sha256: 'sha256（与索引一致）',
+    sha256Manual: 'sha256',
     hostCompat: '需核心',
     satisfied: '满足',
     unsatisfied: '不满足'

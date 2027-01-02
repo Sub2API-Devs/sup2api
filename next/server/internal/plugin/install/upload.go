@@ -266,6 +266,10 @@ func writeUpload(ctx context.Context, tx *gorm.DB, p *pkg.Package, actorID int64
 		if err := g.Create(newPlugin(m, ver.PublisherID, actorID)).Error; err != nil {
 			return err
 		}
+	} else if rec.claimPublisher && ver.PublisherID != nil {
+		if err := pluginRow(g, m.ID()).Update("publisher_id", ver.PublisherID).Error; err != nil {
+			return err
+		}
 	}
 	inserted, prior, err := insertVersionRow(ctx, tx, p, ver, opt, actorID)
 	if err != nil {
@@ -369,7 +373,7 @@ func newVersion(p *pkg.Package, ver *pkg.Verification, opt UploadOptions, actorI
 		PluginKey: m.ID(), Version: m.Version, Manifest: p.ManifestRaw, ManifestHash: p.ManifestHash,
 		PackageSha256: p.SHA256, PackageURL: opt.PackageURL, PackageSize: int64(len(p.Raw)),
 		PublisherID: ver.PublisherID, KeyID: nullStr(ver.KeyID), SignatureStatus: ver.SignatureStatus,
-		TrustLevel: versionTrust(ver), ConsentStatus: &consent, UploadedBy: nullID(actorID),
+		TrustLevel: versionTrust(ver, opt), ConsentStatus: &consent, UploadedBy: nullID(actorID),
 		Artifacts: artifactsJSON(opt.Artifacts),
 	}
 }
@@ -383,13 +387,14 @@ func artifactsJSON(a pkg.Artifacts) json.RawMessage {
 	return b
 }
 
-// versionTrust is the trust level a version records of its own: the index's
-// for a market install (SigIndexed), nil (its publisher's) otherwise.
-func versionTrust(ver *pkg.Verification) *string {
-	if ver.SignatureStatus != pkg.SigIndexed {
+// versionTrust is the trust level a market install records on its version
+// row (CONTRACTS §136); nil for manual and built-in uploads, whose trust comes
+// from their publisher row.
+func versionTrust(ver *pkg.Verification, opt UploadOptions) *string {
+	if opt.Indexed == nil {
 		return nil
 	}
-	return &ver.Trust
+	return nullStr(ver.Trust)
 }
 
 // carryOverConsent approves an upgrade that neither adds nor widens host

@@ -71,17 +71,6 @@ export default {
     critical: '极高'
   },
 
-  signature: {
-    valid: '签名有效',
-    invalid: '签名无效',
-    unsigned: '未签名',
-    revoked: '签名已吊销',
-    expired: '密钥已过期',
-    untrusted: '密钥不受信任',
-    indexed: '由商店索引担保',
-    unknown: '未知'
-  },
-
   hp: {
     kv: 'KV 存储',
     secrets: '密钥存储',
@@ -174,13 +163,10 @@ export default {
     titleUpgrade: '升级插件',
     notFound: '没有找到该版本的审查信息。请重新上传插件包或从插件市场安装。',
     packageGone: '没有能连上的节点持有版本 {version} 的安装包（持有它的节点可能离线，或它在升级失败后被清理），无法审查或批准。请让持有它的节点恢复在线，或重新上传插件包、从插件市场安装。',
-    signature: '签名',
     hostCompat: '兼容核心',
     incompatibleTitle: '该插件与当前核心版本不兼容',
     incompatibleBody: '插件要求核心版本 {range}，无法安装。',
     requestAccessTitle: '此插件会收到的内容',
-    signatureWarnTitle: '签名：{status}',
-    signatureWarnBody: '无法用受信任的发布者密钥验证该插件包。只有在确认来源可信时才继续。',
     diffTitle: '本版本的权限变化',
     diffAdded: '新增',
     diffWidened: '扩大',

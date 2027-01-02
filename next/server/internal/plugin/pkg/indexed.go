@@ -13,7 +13,7 @@ import (
 
 // SigIndexed is the signature status of a version installed from a market
 // source (CONTRACTS §136): the index vouched for its sha256 and its
-// publisher's trust level, and its signature was not read.
+// publisher's trust level.
 const SigIndexed = "indexed"
 
 // Publisher statuses, of the publishers table and of a market index.
@@ -45,13 +45,12 @@ func (ip IndexedPublisher) Check() error {
 }
 
 // VerifyIndexed resolves the trust of p, installed from a market source,
-// from what its index says of the publisher (ip) instead of its signature,
-// which is not read: the trust level is the version's (recorded on its row,
-// plugin_versions.trust_level), never written to the publisher. The
-// publisher must be listed active, be the manifest's and not be revoked on
-// this core. register (an upload) registers it if needed (registerIndexed);
-// otherwise (the install preview) it is only read, and one not registered
-// yet gets id 0 as in lookupOfficial.
+// from what its index says of the publisher (ip): the trust level is the
+// version's (recorded on its row, plugin_versions.trust_level), never written
+// to the publisher. The publisher must be listed active, be the manifest's and
+// not be revoked on this core. register (an upload) registers it if needed
+// (registerIndexed); otherwise (the install preview) it is only read, and one
+// not registered yet gets id 0 as in lookupPublisher.
 func (t *TrustStore) VerifyIndexed(ctx context.Context, q *gorm.DB, p *Package, ip IndexedPublisher, register bool) (*Verification, error) {
 	if err := ip.Check(); err != nil {
 		return nil, err
@@ -86,18 +85,15 @@ func indexedPublisherID(g *gorm.DB, ip IndexedPublisher, register bool) (*int64,
 }
 
 // registerIndexed registers the publisher of a market install unless it is
-// registered: as community, the level of a publisher without a key here
-// (its hand uploads are not trusted any higher). A registered one is never
-// changed by an index.
+// registered: as community. A registered one is never changed by an index.
 func registerIndexed(g *gorm.DB, ip IndexedPublisher) *gorm.DB {
 	return g.Clauses(onConflictNothing("name")).Create(&model.Publisher{Name: ip.Name, TrustLevel: TrustCommunity})
 }
 
-// VerifyRecorded re-checks the package p of a recorded version when a node
-// loads it. A version installed from a market source (SigIndexed) is not
-// signature-checked (the node matched the package against the sha256 the
-// version row pins), but its publisher must still be active; a revoked
-// version fails; any other is VerifyInstalled.
+// VerifyRecorded checks a recorded version when a node loads it: package
+// signatures are not verified (so historical valid, indexed and unsigned
+// versions all load), while an explicitly revoked version or a revoked
+// publisher in the database is still refused.
 func (t *TrustStore) VerifyRecorded(ctx context.Context, q *gorm.DB, p *Package) error {
 	g := store.G(ctx, q)
 	var v model.PluginVersion
@@ -110,7 +106,10 @@ func (t *TrustStore) VerifyRecorded(ctx context.Context, q *gorm.DB, p *Package)
 	case v.SignatureStatus == SigIndexed:
 		return checkIndexedPublisher(g, p.Manifest.Publisher)
 	}
-	_, err = t.VerifyInstalled(ctx, q, p)
+	_, err = activePublisher(g, p.Manifest.Publisher)
+	if store.IsNoRows(err) {
+		return nil
+	}
 	return err
 }
 

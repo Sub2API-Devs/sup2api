@@ -80,21 +80,16 @@ func lockConsentableVersion(ctx context.Context, tx *gorm.DB, key, version strin
 }
 
 // consentTrust is the trust level of the version (pkg.VersionTrust): its
-// publisher, if it has one, must be active; one without may only be
-// approved where unsigned plugins are allowed.
+// publisher, if it has one, must be active.
 func (s *Service) consentTrust(g *gorm.DB, key, version string, publisherID *int64) (string, error) {
-	if publisherID == nil {
-		if !s.d.Trust.AllowUnsigned() {
-			return "", core.ErrPermissionDenied.WithMessage("unsigned plugins are not allowed")
+	if publisherID != nil {
+		var pub model.Publisher
+		if err := g.Model(&model.Publisher{}).Select("status").Where("id = ?", *publisherID).Take(&pub).Error; err != nil {
+			return "", err
 		}
-		return pkg.TrustUnsigned, nil
-	}
-	var pub model.Publisher
-	if err := g.Model(&model.Publisher{}).Select("status").Where("id = ?", *publisherID).Take(&pub).Error; err != nil {
-		return "", err
-	}
-	if core.ValueOr(pub.Status, "") != "active" {
-		return "", core.ErrPermissionDenied.WithMessage("the publisher has been revoked")
+		if core.ValueOr(pub.Status, "") != "active" {
+			return "", core.ErrPermissionDenied.WithMessage("the publisher has been revoked")
+		}
 	}
 	return pkg.ReadVersionTrust(g, key, version)
 }

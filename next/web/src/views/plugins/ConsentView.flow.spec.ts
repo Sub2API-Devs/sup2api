@@ -193,13 +193,18 @@ describe('consent page sources', () => {
       expect(mocks.push).toHaveBeenCalledWith('/plugins')
     })
 
-    it('reviews the file, then uploads it with the consent and upgrades the running plugin', async () => {
+    it('reviews the file, shows manual upload source and sha256 without signature warnings, then uploads it with the consent and upgrades the running plugin', async () => {
       const file = new File(['pkg'], 'guard.s2plugin')
       setPendingUpload(file)
-      mocks.upload.mockImplementation(async (path: string) => (path === '/plugins/review-upload' ? upgrade : { review: upgrade, consent: {} }))
+      const unsignedUpgrade = { ...upgrade, signature_status: 'unsigned' as const, package_size: 4096 }
+      mocks.upload.mockImplementation(async (path: string) => (path === '/plugins/review-upload' ? unsignedUpgrade : { review: unsignedUpgrade, consent: {} }))
       plugin('enabled', '0.1.0')
       const w = await shown()
       expect(formOf(mocks.upload.mock.calls[0])).toEqual({ file })
+      const check = w.get('[data-testid="consent-source-check"]').text()
+      expect(check).toContain(tt('market.source.upload'))
+      expect(check).toContain(SHA)
+      expect(check).toContain('4.0KB')
       expect(w.get('[data-testid="install-steps"]').text()).toContain(tt('pluginInstall.steps.upgrade.note', { from: '0.1.0', version: '0.2.0' }))
       expect(w.get('[data-testid="consent-cancel"]').text()).toBe(tt('pluginInstall.cancelUpgrade'))
       await click(w, 'consent-approve')

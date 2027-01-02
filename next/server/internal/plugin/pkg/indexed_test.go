@@ -30,12 +30,11 @@ func wantCode(t *testing.T, what string, err error, code, reason string) {
 	}
 }
 
-// A market install's trust is the index's: the signature is not read (the
-// trust store allows no unsigned package), the publisher must be listed
+// A market install's trust is the index's: the publisher must be listed
 // active, be the manifest's and not be revoked here.
 func TestVerifyIndexed(t *testing.T) {
 	db, ctx := testutil.DB(t), context.Background()
-	ts, _ := NewTrustStore(nil, false)
+	ts := NewTrustStore()
 	p := unsignedPackage(t, "tool", "acme")
 	acme := IndexedPublisher{Name: "acme", Trust: TrustVerified, Status: PublisherActive}
 	v, err := ts.VerifyIndexed(ctx, db.Gorm, p, acme, false)
@@ -87,25 +86,29 @@ func execSQL(t *testing.T, db *store.DB, q string) {
 	}
 }
 
-// A node loads a market version without reading its signature while its
-// publisher is active; a revoked version, or one of a revoked or missing
-// publisher, does not load; a version not recorded as indexed is
-// signature-checked.
+// A node loads recorded versions (valid, indexed, unsigned, or historical
+// unsigned without a publishers row) without verifying signatures; a revoked
+// version or revoked publisher does not load.
 func TestVerifyRecorded(t *testing.T) {
 	db, ctx := testutil.DB(t), context.Background()
-	ts, _ := NewTrustStore(nil, false)
+	ts := NewTrustStore()
 	p := unsignedPackage(t, "tool", "acme")
-	if err := ts.VerifyRecorded(ctx, db.Gorm, p); err == nil {
-		t.Fatal("unrecorded unsigned package loaded")
+	// Unrecorded / historical unsigned without publisher row loads cleanly.
+	if err := ts.VerifyRecorded(ctx, db.Gorm, p); err != nil {
+		t.Fatalf("historical unsigned without publisher row: %v", err)
 	}
 	insertIndexedVersion(t, db)
-	if err := ts.VerifyRecorded(ctx, db.Gorm, p); err != nil {
-		t.Fatalf("indexed version: %v", err)
+	for _, st := range []string{SigIndexed, SigValid, SigUnsigned} {
+		execSQL(t, db, `UPDATE plugin_versions SET signature_status = '`+st+`'`)
+		if err := ts.VerifyRecorded(ctx, db.Gorm, p); err != nil {
+			t.Fatalf("%s version: %v", st, err)
+		}
 	}
+	execSQL(t, db, `UPDATE plugin_versions SET signature_status = 'indexed'`)
 	execSQL(t, db, `UPDATE publishers SET status = 'revoked'`)
 	wantCode(t, "revoked publisher", ts.VerifyRecorded(ctx, db.Gorm, p), "permission_denied", "revoked")
 	execSQL(t, db, `UPDATE publishers SET status = 'active', name = 'other'`)
-	wantCode(t, "missing publisher", ts.VerifyRecorded(ctx, db.Gorm, p), "permission_denied", "revoked")
+	wantCode(t, "missing indexed publisher", ts.VerifyRecorded(ctx, db.Gorm, p), "permission_denied", "revoked")
 	execSQL(t, db, `UPDATE publishers SET name = 'acme'`)
 	execSQL(t, db, `UPDATE plugin_versions SET signature_status = 'revoked'`)
 	wantCode(t, "revoked version", ts.VerifyRecorded(ctx, db.Gorm, p), "permission_denied", "revoked")
