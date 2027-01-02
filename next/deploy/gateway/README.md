@@ -20,17 +20,9 @@ docker build -f next/deploy/gateway/Dockerfile --build-arg VERSION=X.Y.Z -t sup2
 
 网关镜像不包含业务核心。现有 `next/Dockerfile` 的 `build` 阶段继续用于构建带控制台的核心和插件；取出 `/out/bin/` 和需要随首装提供的 `/out/builtin/`，组成独立的暂存目录。不要把市场缓存、私钥或构建目录放入暂存目录。
 
-暂存目录的 `bin/` 只放核心二进制 `sub2api`。核心构建不编译 Rust，不需要 cargo、QEMU 或 buildx：`next/Dockerfile` 没有 `grok-cli-bins` 阶段，`deploy/docker/build-go.sh` 也不再读取 `GROK_CLI_BINS_DIR`、`GROK_CLI_BIN`。内置插件包里都没有辅助 CLI；以后若有插件在清单里声明 `exec` `scope.binaries`，缺少目标架构二进制或文件为空时，`sub2api-plugin pack --require-exec-helpers` 与 `sub2api-release pack` 仍会拒绝打包（CONTRACTS §143）。
+暂存目录的 `bin/` 只放核心二进制 `sub2api`。核心构建不编译 Rust，不需要 cargo、QEMU 或 buildx。内置插件包里都没有辅助 CLI；以后若有插件在清单里声明 `exec` `scope.binaries`，缺少目标架构二进制或文件为空时，`sub2api-plugin pack --require-exec-helpers` 与 `sub2api-release pack` 仍会拒绝打包（CONTRACTS §143）。
 
-`codex`（0.9.0 起）、`grok_build`（0.4.0 起）与 `antigravity`（0.1.0 起）都是零 `exec`/`net.direct` 的薄适配插件，请求分别交给独立单实例服务 `codex-hub`（默认 `:18900`）、`grok-hub`（默认 `:18910`）与 `antigravity-hub`（默认 `:18920`）。三个服务都不在核心发布包里，要单独构建和部署，构建上下文都是仓库根目录（构建 `codex-hub`、`grok-hub` 需能访问 crates.io，`antigravity-hub` 镜像构建需下载官方 `agy` CLI）：
-
-| 服务 | 上游传输 / 子进程 | 镜像 | 只导出二进制时加 |
-|---|---|---|---|
-| `codex-hub` | 内嵌 `sub2api-codex-cli`（仅 `linux/amd64`） | `docker build --build-arg REVISION=$(git rev-parse HEAD) -f next/hubs/codex/Dockerfile . -t codex-hub:latest` | `--target codex-hub-bin --output type=local,dest=<目录>` |
-| `grok-hub` | 内嵌 `sub2api-grok-cli`（仅 `linux/amd64`） | `docker build --build-arg REVISION=$(git rev-parse HEAD) -f next/hubs/grok/Dockerfile . -t grok-hub:latest` | `--target grok-hub-bin --output type=local,dest=<目录>` |
-| `antigravity-hub` | 镜像内置官方 `/usr/local/bin/agy` 子进程 | `docker build --build-arg REVISION=$(git rev-parse HEAD) -f next/hubs/antigravity/Dockerfile . -t antigravity-hub:latest` | `--target antigravity-hub-bin --output type=local,dest=<目录>`（仅导出 Go 服务二进制，宿主机需另装官方 `agy`） |
-
-`sub2api-codex-cli` 在 Linux 下从源码静态编译 OpenSSL，没有缓存时构建较久（`PLUGIN-CODEX.md` 第 2.1 节）。`sub2api-grok-cli` 用纯 `rustls`，只动态链接 glibc；两者的构建镜像都是 Debian bookworm，导出的二进制要求宿主机 glibc 不低于 2.36。`grok-hub` 与 `antigravity-hub` 的环境变量、部署与升级顺序分别见 `PLUGIN-GROK-BUILD.md` 第 2、4 节与 `PLUGIN-ANTIGRAVITY.md`（CONTRACTS §179–§181）：**先部署并配置好对应的独立 Hub，再在插件设置中填入地址与管理密钥**。
+三套独立 Hub 与 `codex`、`grok_build`、`antigravity` 插件已移到私有仓库，核心发布包里不带它们，构建与部署方法见那里的文档。
 
 在可信 Linux 构建机安装 `sub2api-release`（`go build ./gateway/cmd/sub2api-release`），然后打包：
 

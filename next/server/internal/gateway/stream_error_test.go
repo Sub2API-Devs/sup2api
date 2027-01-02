@@ -4,10 +4,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"regexp"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -309,37 +306,35 @@ func TestErrorBodiesOfHeldAnswers(t *testing.T) {
 	}
 }
 
-// The core and the thin plugins each have a table of the hubs' error codes,
-// as the core does not import next/subhub-client: they must stay the same.
-func TestHubErrorStatusMatchesTheThinPlugins(t *testing.T) {
-	read := func(path string) string {
-		b, err := os.ReadFile(path)
-		require.NoError(t, err)
-		return string(b)
-	}
-	value := map[string]string{} // of the Code constants
-	for _, m := range regexp.MustCompile(`(?m)^\t(Code\w+)\s*= "(\w+)"$`).FindAllStringSubmatch(read("../../../subhub-client/errorbody.go"), -1) {
-		value[m[1]] = m[2]
-	}
-	table := regexp.MustCompile(`(?s)\nvar codeStatus = map\[string\]int\{\n(.*?)\n\}`).FindStringSubmatch(read("../../../subhub-client/classify.go"))
-	require.NotNil(t, table)
-	entries := regexp.MustCompile(`(?m)^\t(\w+):\s+(?:http\.)?(\w+),$`).FindAllStringSubmatch(table[1], -1)
-	require.Len(t, entries, len(strings.Split(table[1], "\n")), "an entry was not read")
-
-	status := map[string]int{"statusOverloaded": statusOverloaded}
-	for code := 100; code < 600; code++ {
-		if text := http.StatusText(code); text != "" {
-			status["Status"+strings.NewReplacer(" ", "", "-", "").Replace(text)] = code
-		}
-	}
-	want := map[string]int{}
-	for _, e := range entries {
-		require.Contains(t, value, e[1])
-		require.Contains(t, status, e[2])
-		want[value[e[1]]] = status[e[2]]
-	}
-	require.Equal(t, want, hubErrorStatus)
-	for code, st := range map[string]int{"invalid_api_key": 401, "account_load_failed": 503, "service_unavailable": 503, "proxy_sync_rejected": 503} {
-		require.Equal(t, st, hubErrorStatus[code], code)
-	}
+// hubErrorStatus is a contract with plugins released on their own
+// (CONTRACTS §179.3): a code that changes its status here, or goes away,
+// misjudges the errors of plugins that are already installed.
+func TestHubErrorStatusIsTheContract(t *testing.T) {
+	require.Equal(t, map[string]int{
+		"invalid_request":            http.StatusBadRequest,
+		"content_policy_violation":   http.StatusBadRequest,
+		"upstream_auth_rejected":     http.StatusUnauthorized,
+		"token_revoked":              http.StatusUnauthorized,
+		"invalid_api_key":            http.StatusUnauthorized,
+		"account_banned":             http.StatusForbidden,
+		"verification_required":      http.StatusForbidden,
+		"account_key_required":       http.StatusForbidden,
+		"cross_account_denied":       http.StatusForbidden,
+		"account_not_found":          http.StatusNotFound,
+		"local_capacity":             http.StatusServiceUnavailable,
+		"local_ws_capacity":          http.StatusUpgradeRequired,
+		"websocket_disabled":         http.StatusUpgradeRequired,
+		"account_quota_exhausted":    http.StatusTooManyRequests,
+		"model_quota_exhausted":      http.StatusTooManyRequests,
+		"rate_limited":               http.StatusTooManyRequests,
+		"proxy_error":                http.StatusBadGateway,
+		"upstream_bad_gateway":       http.StatusBadGateway,
+		"upstream_unavailable":       http.StatusServiceUnavailable,
+		"local_bridge_unavailable":   http.StatusServiceUnavailable,
+		"upstream_refresh_transient": http.StatusServiceUnavailable,
+		"account_load_failed":        http.StatusServiceUnavailable,
+		"service_unavailable":        http.StatusServiceUnavailable,
+		"proxy_sync_rejected":        http.StatusServiceUnavailable,
+		"server_is_overloaded":       statusOverloaded,
+	}, hubErrorStatus)
 }

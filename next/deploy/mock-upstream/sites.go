@@ -123,7 +123,7 @@ func orDefault(v, def json.RawMessage) json.RawMessage {
 }
 
 // imageToolEchoModel is the image model the tools echo of a Responses
-// answer names, as the Codex backend's does. The core never prices it
+// answer names, which no request named. The core never prices it
 // (CONTRACTS §118.10).
 const imageToolEchoModel = "gpt-image-2-codex"
 
@@ -141,7 +141,7 @@ const imageToolNoImage = "MOCK-NO-IMAGE"
 
 // imageToolOf returns, for a Responses request body offering the
 // image_generation tool, the tools echo of its final response and the
-// image call item id (the Codex backend's shape, CONTRACTS §113: the
+// image call item id (CONTRACTS §113: the
 // request's output_format and action, its own size and quality); image is
 // nil when the body carries imageToolNoImage. tools is nil when the tool is
 // not offered.

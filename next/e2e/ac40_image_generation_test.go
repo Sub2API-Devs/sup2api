@@ -132,8 +132,7 @@ func TestAC40_ImageGeneration(t *testing.T) {
 
 	// A type with an endpoint subset on openai without the image endpoints,
 	// which no conversion reaches from its protocols either, does not serve
-	// them: an Azure deployment (chat, embeddings). Codex accounts serve
-	// them natively through codex-hub (AC42).
+	// them: an Azure deployment (chat, embeddings).
 	t.Run("azure_deployment not served", func(t *testing.T) {
 		e := e.With(t)
 		tn, k := e.imageTenant(admin, "azure_deployment", AccountSpec{PluginKey: AzurePlugin, Type: AzureDeploymentType, Settings: map[string]any{"api_version": azureAPIVersion}})
@@ -163,13 +162,12 @@ func TestAC40_ImageGeneration(t *testing.T) {
 // it returns the tenant and the key.
 func (e *Env) imageTenant(admin *Session, name string, spec AccountSpec) (*Tenant, string) {
 	e.T.Helper()
-	e.EnsurePlugin(admin, spec.PluginKey, "")
 	k := fmt.Sprintf("sk-img-%s-%d", e.RunID, nextSeq())
-	switch spec.PluginKey {
-	case "codex":
-		e.ensureCodexHubSettings(admin)
-		spec.Credentials = codexCreds(k)
-	default:
+	if spec.PluginKey == RemoteHubPlugin {
+		spec = e.onHub(spec)
+		spec.Credentials = hubCreds(k)
+	} else {
+		e.EnsurePlugin(admin, spec.PluginKey, "")
 		spec.APIKey = k
 	}
 	tn := e.newTenantShell(admin, e.Name("grp-img-"+name), imageRate, "20")

@@ -1,4 +1,0 @@
-{
-  "extends": "../../../../subhub/plugin-ui/tsconfig.plugin.json",
-  "include": ["src/**/*.ts", "src/**/*.vue"]
-}
