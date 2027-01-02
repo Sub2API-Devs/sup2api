@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/awseventstream"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/pluginsdktest"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/pluginsdktest/conformance"
+	"github.com/Sub2API-Devs/sup2api/sdk/awseventstream"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/pluginsdktest"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/pluginsdktest/conformance"
 )
 
 // failoverCreds are other valid credentials of each type: the suite's own

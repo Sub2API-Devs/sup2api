@@ -4,7 +4,7 @@ import { activePlatforms, platformById, platformLabel } from './platforms'
 import { agentUser, caller, filterOwned, hasAction, hasPerm, inScope, ownerScope, stepUp, userEmail, type Identity } from './core'
 import { resolveProxyURL, validateProxyURL } from './proxies'
 import { nextPath } from './paths'
-import { codexAccountTypes, codexCredentialErrors } from './codex'
+import { hubDemoAccountTypes, hubDemoCredentialErrors } from './hubDemo'
 import { declaredProtocols, groupServedProtocols, protocolFieldErrors, selectableProtocols, servedProtocols, suggestedProtocols, typeEndpoints } from './protocols'
 import { checkControls, controlsAccountTypes } from './controls'
 import { placeholderProblem, rowMeaning } from '../src/views/accounts/headerOverride/model'
@@ -159,8 +159,8 @@ const accountTypeDecls: MockAccountType[] = [
     sensitive_fields: ['token'],
     supports: ['foo', 'openai']
   },
-  // Native account form (plugins/codex/ui/native, mock/codex.ts): one creation card, two auth methods.
-  ...codexAccountTypes,
+  // Native account form (mock/hubDemo.ts): one creation card, two auth methods.
+  ...hubDemoAccountTypes,
   // Declared common controls and an editor section (mock/controls.ts).
   ...controlsAccountTypes
 ]
@@ -271,9 +271,9 @@ export const accounts: any[] = [
   { id: 22, name: 'claude-key-2', plugin_key: 'anthropic', type: 'apikey', created_by: 1, group_ids: [1], proxy_id: null, priority: 1, weight: 1, max_concurrency: 5, schedulable: true, models: [], model_mapping: {}, rpm_limit: 0, tpm_limit: 0, status: 'active', status_reason: '', in_use: 0, cooldown_until: now(5400), cooldown_reason: '429 rate_limit_error', orphaned: false, last_used_at: now(-600), created_at: now(-86400 * 30), credentials: { api_key: '******' } },
   { id: 23, name: 'claude-key-3', plugin_key: 'anthropic', type: 'apikey', created_by: 6, group_ids: [2], proxy_id: null, priority: 2, weight: 1, max_concurrency: 3, schedulable: true, models: [], model_mapping: {}, rpm_limit: 0, tpm_limit: 0, status: 'active', status_reason: '', in_use: 0, cooldown_until: null, orphaned: false, last_used_at: now(-95), created_at: now(-86400 * 6), credentials: { api_key: '******' } },
   { id: 24, name: 'claude-key-new', plugin_key: 'anthropic', type: 'apikey', extra_protocols: ['openai.chat', 'foo.chat'], created_by: 1, group_ids: [1], proxy_id: null, priority: 3, weight: 1, max_concurrency: 5, schedulable: true, models: [], model_mapping: {}, rpm_limit: 0, tpm_limit: 0, status: 'active', status_reason: '', in_use: 0, cooldown_until: null, orphaned: false, last_used_at: null, created_at: now(-600), credentials: { api_key: '******' } },
-  // ChatGPT subscriptions (codex plugin 0.9.0, native form): bound via Codex Hub (account_api_key masked).
-  { id: 29, name: 'chatgpt-plus', plugin_key: 'codex', type: 'codex_device', created_by: 1, group_ids: [1], proxy_id: 1, priority: 2, weight: 1, max_concurrency: 3, schedulable: true, models: [], model_mapping: {}, rpm_limit: 0, tpm_limit: 0, status: 'auto_disabled', status_reason: 'Codex usage limit reached', auto_disabled_until: now(2 * 3600 + 1200), in_use: 0, cooldown_until: now(2 * 3600 + 1200), orphaned: false, last_used_at: now(-1200), created_at: now(-86400 * 5), credentials: { account_api_key: '******', remote_account_id: 29, email: 'owner@example.com', chatgpt_account_id: '5d1c2b9e-7f3a-4e1b-9a0c-2f6d8e4b1a73', plan_type: 'plus', subscription_active_until: now(22 * 86400) } },
-  { id: 30, name: 'chatgpt-codex', plugin_key: 'codex', type: 'codex_oauth', extra_protocols: ['openai.chat'], created_by: 1, group_ids: [1], proxy_id: null, priority: 3, weight: 1, max_concurrency: 3, schedulable: true, models: [], model_mapping: {}, rpm_limit: 0, tpm_limit: 0, status: 'active', status_reason: '', in_use: 0, cooldown_until: null, orphaned: false, last_used_at: null, created_at: now(-86400), credentials: { account_api_key: '******', remote_account_id: 30, email: 'owner@example.com', chatgpt_account_id: '8b0e6f2a-1c4d-4e9b-a7f3-5d2c9e1b0a64', plan_type: 'pro', subscription_active_until: now(26 * 86400) } },
+  // Subscriptions kept by a hub (mock/hubDemo.ts).
+  { id: 29, name: 'chatgpt-plus', plugin_key: 'hub_demo', type: 'hub_device', created_by: 1, group_ids: [1], proxy_id: 1, priority: 2, weight: 1, max_concurrency: 3, schedulable: true, models: [], model_mapping: {}, rpm_limit: 0, tpm_limit: 0, status: 'auto_disabled', status_reason: 'Hub usage limit reached', auto_disabled_until: now(2 * 3600 + 1200), in_use: 0, cooldown_until: now(2 * 3600 + 1200), orphaned: false, last_used_at: now(-1200), created_at: now(-86400 * 5), credentials: { account_key: '******' } },
+  { id: 30, name: 'chatgpt-pro', plugin_key: 'hub_demo', type: 'hub_oauth', extra_protocols: ['openai.chat'], created_by: 1, group_ids: [1], proxy_id: null, priority: 3, weight: 1, max_concurrency: 3, schedulable: true, models: [], model_mapping: {}, rpm_limit: 0, tpm_limit: 0, status: 'active', status_reason: '', in_use: 0, cooldown_until: null, orphaned: false, last_used_at: null, created_at: now(-86400), credentials: { account_key: '******' } },
   // Automatically disabled until a release time (yellow badge); the list switch reads off and turning it on enables it by hand.
   { id: 31, name: 'relay-limited', plugin_key: 'relay', type: 'relay_key', created_by: 1, group_ids: [1], proxy_id: null, priority: 4, weight: 1, max_concurrency: 10, schedulable: true, models: [], model_mapping: {}, rpm_limit: 0, tpm_limit: 0, status: 'auto_disabled', status_reason: 'matched auto-disable rule: status 429', auto_disabled_until: now(3 * 3600), in_use: 0, cooldown_until: null, orphaned: false, last_used_at: now(-1800), created_at: now(-86400 * 8), credentials: { api_key: '******', base_url: 'https://relay.example.com' } },
   // Balance (CONTRACTS §52): relay-new was never read; relay-badkey's first read failed.
@@ -308,10 +308,10 @@ seedTest(19, true, 1450, 'gpt-4o-mini', '', 600)
 // Plan windows of subscription accounts (QuotaSnapshot). Types without plan
 // limits (API keys, relays, ...) report quota = null. A window resets every
 // `period` seconds, first at `firstIn` seconds after the mock started.
-// codex samples its response headers and declares a usage query (wham/usage)
+// hub_demo samples its response headers and declares a usage query
 // that only a force refresh runs: here force marks the snapshot as just
-// queried (CONTRACTS §44, PLUGIN-CODEX §38).
-const QUOTA_TYPES = new Set(['codex/codex_device', 'codex/codex_oauth'])
+// queried (CONTRACTS §44).
+const QUOTA_TYPES = new Set(['hub_demo/hub_device', 'hub_demo/hub_oauth'])
 const MOCK_T0 = Date.now()
 const H = 3600
 const D = 86400
@@ -323,7 +323,7 @@ interface QuotaState {
   windows: QuotaSeed[]
 }
 const quotaState = new Map<number, QuotaState>([
-  // ChatGPT (Codex), sampled from the x-codex-* response headers: #29's 5 h window used up, the account paused until it resets (mock/codex.ts resets it).
+  // Sampled from response headers: #29's 5 h window used up, the account paused until it resets.
   [29, { source: 'passive', updated_at: now(-300), error: '', windows: [
     { key: '5h', utilization: 100, status: '', firstIn: 2 * H + 1200, period: 5 * H },
     { key: '7d', utilization: 63, status: '', firstIn: 3 * D + 9 * H, period: 7 * D }
@@ -333,22 +333,6 @@ const quotaState = new Map<number, QuotaState>([
     { key: '7d', utilization: 7.5, status: '', firstIn: 6 * D + 2 * H, period: 7 * D }
   ] }]
 ])
-
-/**
- * An official Codex usage reset (mock/codex.ts): the paused account resumes
- * (the plugin clears its automatic state) and the plugin has the core query
- * the usage again, so the used-up windows read 0 at once; the answer counts
- * the used-up windows the upstream reset.
- */
-export function resetCodexUsage(id: number): number {
-  const a = accounts.find((x) => x.id === id)
-  if (a?.status === 'auto_disabled') Object.assign(a, { status: 'active', status_reason: '', auto_disabled_until: null, cooldown_until: null })
-  const st = quotaState.get(id)
-  const full = st?.windows.filter((w) => w.utilization >= 100) ?? []
-  for (const w of full) w.utilization = 0
-  if (st) Object.assign(st, { source: 'active', updated_at: now(0), error: '' })
-  return full.length
-}
 
 /** Next reset after now: MOCK_T0 + firstIn + k·period. */
 function nextReset(w: QuotaSeed): string {
@@ -378,7 +362,7 @@ function quotaOf(a: any) {
   }
 }
 
-/** Credential refresh state (CONTRACTS §48): OAuth-style types only (codex 0.9.0 delegates refresh to codex-hub). */
+/** Credential refresh state (CONTRACTS §48): OAuth-style types only. */
 const REFRESH_TYPES = new Set<string>()
 function refreshOf(a: any) {
   if (!REFRESH_TYPES.has(`${a.plugin_key}/${a.type}`)) return null
@@ -802,8 +786,8 @@ on('POST', '/accounts', (req) => {
   if (!at) return fail(400, 'invalid_argument', 'unknown account type', { fields: [{ field: 'type', code: 'not_found', message: 'Unknown account type' }] })
   const bad = validateScheduling(b) || validateHeaderOverride(b) || validateProtocols(b, at) || applyCommonControls(at.plugin_key, at.type, b)
   if (bad) return bad
-  if (b.plugin_key === 'codex') {
-    const invalid = codexCredentialErrors(b.type, creds)
+  if (b.plugin_key === 'hub_demo') {
+    const invalid = hubDemoCredentialErrors(creds)
     if (invalid) return invalid
   }
   if (b.plugin_key === 'anthropic' && !String(creds.api_key || '').startsWith('sk-')) {

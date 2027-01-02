@@ -6,9 +6,9 @@ import (
 	"encoding/json"
 	"io"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/canon"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert"
+	"github.com/Sub2API-Devs/sup2api/sdk/irconv/canon"
 )
 
 // The form of an answer follows the client (stage 3 of the reply pipeline,

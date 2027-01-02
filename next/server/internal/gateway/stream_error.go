@@ -6,7 +6,7 @@ import (
 
 	"github.com/tidwall/gjson"
 
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
 )
 
 // Errors an upstream sends inside a 200 stream after its answer started. The
@@ -101,8 +101,8 @@ func errorDetail(data []byte) gjson.Result {
 // hubErrorStatus is the HTTP status each code of the hubs' standard error
 // contract (CONTRACTS §179.3) is answered with. An error a hub sends inside a
 // 200 stream has the code and no status, and its type (account_error) names
-// none. Same as codeStatus of next/subhub-client, which
-// TestHubErrorStatusMatchesTheThinPlugins compares it with.
+// none. The plugins that talk to a hub are released on their own and answer
+// with the same codes: TestHubErrorStatusIsTheContract pins the table.
 var hubErrorStatus = map[string]int{
 	"invalid_request":            http.StatusBadRequest,
 	"content_policy_violation":   http.StatusBadRequest,

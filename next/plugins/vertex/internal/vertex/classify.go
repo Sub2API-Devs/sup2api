@@ -5,9 +5,9 @@ import (
 	"net/http"
 	"time"
 
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/classify"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/providers/gemini"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/classify"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/providers/gemini"
 )
 
 // tokenCooldown keeps a key file account whose access token was refused out

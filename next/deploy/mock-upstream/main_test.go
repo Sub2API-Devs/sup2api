@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 )
 
 func post(t *testing.T, srv *httptest.Server, path string, headers map[string]string, body string) *http.Response {
@@ -158,104 +157,60 @@ func TestOpenAIResponsesAndEmbeddings(t *testing.T) {
 	}
 }
 
-// The Codex backend refuses a Responses request that may be stored or does
-// not stream, recording it with the refusal; /v1/responses takes both.
-func TestCodexBackendStreamsAndStoresNothing(t *testing.T) {
+// A hub only streams Responses and names the turn in its answer's headers;
+// without the hub's header /v1/responses is the OpenAI API's.
+func TestHubResponses(t *testing.T) {
 	s, srv := newTestServer(t)
-	auth := map[string]string{"Authorization": "Bearer codex-at", "x-mock-chunk-delay-ms": "1"}
-	for body, detail := range map[string]string{
-		`{"model":"gpt-c","input":[],"stream":true}`:                "Store must be set to false",
-		`{"model":"gpt-c","input":[],"stream":true,"store":true}`:   "Store must be set to false",
-		`{"model":"gpt-c","input":[],"store":false}`:                "Stream must be set to true",
-		`{"model":"gpt-c","input":[],"stream":false,"store":false}`: "Stream must be set to true",
-	} {
-		resp := post(t, srv, "/backend-api/codex/responses", auth, body)
-		if m := decode(t, resp); resp.StatusCode != 400 || get(m, "detail") != detail || s.lastRecorded().Status != 400 {
-			t.Errorf("%s: %d %v", body, resp.StatusCode, m)
-		}
-		if resp := post(t, srv, "/v1/responses", auth, body); resp.StatusCode != 200 {
-			t.Errorf("/v1/responses %s: %d", body, resp.StatusCode)
-		}
+	auth := map[string]string{"Authorization": "Bearer hk-1", "x-mock-chunk-delay-ms": "1"}
+	hub := map[string]string{"Authorization": "Bearer hk-1", "x-mock-chunk-delay-ms": "1", hubClientHeader: "openai.chat"}
+	const gathered, streamed = `{"model":"gpt-c","input":[]}`, `{"model":"gpt-c","input":[],"stream":true}`
+	if resp := post(t, srv, "/v1/responses", hub, gathered); resp.StatusCode != 400 || s.lastRecorded().Status != 400 {
+		t.Fatalf("a request that does not stream: %d", resp.StatusCode)
 	}
-	resp := post(t, srv, "/backend-api/codex/responses", auth, `{"model":"gpt-c","input":[],"stream":true,"store":false}`)
-	id := s.lastRecorded().ID
-	cookies := strings.Join(resp.Header.Values("Set-Cookie"), "\n")
-	if !strings.Contains(cookies, fmt.Sprintf("__cf_bm=mock_bm_%d;", id)) || !strings.Contains(cookies, fmt.Sprintf("__oailb=mock_lb_%d;", id)) ||
-		resp.Header.Get("x-codex-turn-state") != fmt.Sprintf("ts_mock_http_%d", id) {
-		t.Fatalf("codex answer headers: %v", resp.Header)
+	resp := post(t, srv, "/v1/responses", hub, streamed)
+	if got, want := resp.Header.Get("x-codex-turn-state"), fmt.Sprintf("ts_mock_http_%d", s.lastRecorded().ID); got != want {
+		t.Fatalf("x-codex-turn-state %q, want %q", got, want)
 	}
-	events, _ := sseData(t, resp)
-	if events[len(events)-1] != "response.completed" {
+	if events, _ := sseData(t, resp); events[len(events)-1] != "response.completed" {
 		t.Fatalf("events = %v", events)
 	}
-	// The OpenAI API sets none of them.
-	if resp := post(t, srv, "/v1/responses", auth, `{"model":"gpt-c","input":[],"stream":false}`); resp.Header.Get("Set-Cookie") != "" || resp.Header.Get("x-codex-turn-state") != "" {
-		t.Fatalf("/v1/responses answer headers: %v", resp.Header)
+	if resp := post(t, srv, "/v1/responses", auth, gathered); resp.StatusCode != 200 || resp.Header.Get("x-codex-turn-state") != "" {
+		t.Fatalf("without the hub's header: %d %v", resp.StatusCode, resp.Header)
 	}
 }
 
-func TestCodexHubRoutes(t *testing.T) {
+func TestHubRoutes(t *testing.T) {
 	_, srv := newTestServer(t)
-	adm := map[string]string{"Authorization": "Bearer cxh_adm_test"}
-
-	devStart := decode(t, post(t, srv, "/api/v1/oauth/device/start", adm, `{}`))
-	sid, _ := get(devStart, "data", "session_id").(string)
-	if sid == "" || get(devStart, "data", "user_code") == "" {
-		t.Fatalf("device start = %v", devStart)
+	call := func(method, path, key, body string) map[string]any {
+		t.Helper()
+		req, _ := http.NewRequest(method, srv.URL+path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+key)
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		return decode(t, resp)
 	}
-	poll1 := decode(t, post(t, srv, "/api/v1/oauth/device/poll", adm, fmt.Sprintf(`{"session_id":%q}`, sid)))
-	if get(poll1, "data", "status") != "pending" {
-		t.Fatalf("first poll = %v", poll1)
+	sid, _ := call("POST", "/hub/login/start", "hub-admin", `{}`)["session_id"].(string)
+	poll := fmt.Sprintf(`{"session_id":%q}`, sid)
+	if m := call("POST", "/hub/login/poll", "hub-admin", poll); sid == "" || m["status"] != "pending" || m["account_key"] != nil {
+		t.Fatalf("first poll of %q = %v", sid, m)
 	}
-	poll2 := decode(t, post(t, srv, "/api/v1/oauth/device/poll", adm, fmt.Sprintf(`{"session_id":%q}`, sid)))
-	if get(poll2, "data", "status") != "done" || get(poll2, "data", "account_api_key") != "cxh_ak_"+sid {
-		t.Fatalf("second poll = %v", poll2)
+	if m := call("POST", "/hub/login/poll", "hub-admin", poll); m["status"] != "done" || m["account_key"] != "hk-"+sid {
+		t.Fatalf("second poll = %v", m)
 	}
-
-	oaStart := decode(t, post(t, srv, "/api/v1/oauth/codex/start", adm, `{}`))
-	oaSID, _ := get(oaStart, "data", "session_id").(string)
-	ex := decode(t, post(t, srv, "/api/v1/oauth/codex/exchange", adm,
-		fmt.Sprintf(`{"session_id":%q,"callback_url":"http://localhost:1455/auth/callback?code=c123&state=s"}`, oaSID)))
-	if get(ex, "data", "account_api_key") != "cxh_ak_c123" || get(ex, "data", "account", "chatgpt_account_id") != "acct-e2e" {
-		t.Fatalf("codex exchange = %v", ex)
+	if m := call("GET", "/hub/account/usage", "hk-1", ""); len(m["windows"].([]any)) != 2 {
+		t.Fatalf("usage = %v", m)
 	}
-
-	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/account/info", nil)
-	req.Header.Set("Authorization", "Bearer cxh_ak_c123")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
+	if m := call("GET", "/hub/account/credits", "hk-1", ""); num(m["available"]) != 1 {
+		t.Fatalf("credits = %v", m)
 	}
-	defer resp.Body.Close()
-	info := decode(t, resp)
-	verifiedStr, _ := get(info, "data", "subscription_verified_at").(string)
-	if get(info, "data", "plan_type") != "plus" || get(info, "data", "status") != "active" || verifiedStr == "" {
-		t.Fatalf("account info = %v", info)
+	if m := call("POST", "/hub/account/credits/use", "hk-1", `{}`); m["ok"] != true {
+		t.Fatalf("use = %v", m)
 	}
-	if _, err := time.Parse(time.RFC3339, verifiedStr); err != nil {
-		t.Fatalf("subscription_verified_at not RFC3339 (%q): %v", verifiedStr, err)
-	}
-
-	uReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/account/usage", nil)
-	uReq.Header.Set("Authorization", "Bearer cxh_ak_c123")
-	uResp, err := http.DefaultClient.Do(uReq)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer uResp.Body.Close()
-	if usage := decode(t, uResp); get(usage, "plan_type") != "plus" || get(usage, "data") != nil {
-		t.Fatalf("account usage must be raw unwrapped /wham/usage JSON, got %v", usage)
-	}
-
-	rcReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/account/reset-credits", nil)
-	rcReq.Header.Set("Authorization", "Bearer cxh_ak_c123")
-	rcResp, err := http.DefaultClient.Do(rcReq)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rcResp.Body.Close()
-	if rc := decode(t, rcResp); get(rc, "data", "credits") == nil {
-		t.Fatalf("account reset-credits must be wrapped in data, got %v", rc)
+	if m := call("GET", "/hub/account/usage", "hk-status-500", ""); m["error"] == nil {
+		t.Fatalf("usage of a failing key = %v", m)
 	}
 }
 

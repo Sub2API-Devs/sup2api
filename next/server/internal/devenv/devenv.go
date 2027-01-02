@@ -25,9 +25,9 @@ import (
 
 	"github.com/alicebob/miniredis/v2"
 
-	"github.com/Sub2API-Devs/sup2api/next/runtime-contract/gormpg"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/testpg"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
+	"github.com/Sub2API-Devs/sup2api/runtime-contract/gormpg"
+	"github.com/Sub2API-Devs/sup2api/sdk/testpg"
 )
 
 // Database is the database of the dev core with the default state directory

@@ -10,7 +10,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
 // ghRelease is the part of a GitHub release the registry uses.

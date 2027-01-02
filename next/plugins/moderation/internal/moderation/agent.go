@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/textutil"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/textutil"
 )
 
 // Verdict is the submit_verdict tool call payload after normalisation.

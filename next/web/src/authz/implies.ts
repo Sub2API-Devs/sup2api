@@ -15,7 +15,7 @@
 // core action. A plugin action ("plugin.…")
 // takes its scope by syntax alone, with no catalog: which resource, own or
 // values it accepts is the server's to check when a grant is written. Both
-// copies run the shared vectors of next/sdk/permvectors/vectors.json
+// copies run the shared vectors of sdk/permvectors/vectors.json
 // (implies.spec.ts), so they cannot drift. Pure: no Vue, no store (the mock server imports it too).
 // Relative: the mock server (tsconfig.node) imports this module without the @ alias.
 import { SCOPE_TYPE, type ScopableKey } from '../generated/permissions'

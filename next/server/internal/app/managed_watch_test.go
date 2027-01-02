@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	runtimecontract "github.com/Sub2API-Devs/sup2api/next/runtime-contract"
+	runtimecontract "github.com/Sub2API-Devs/sup2api/runtime-contract"
 )
 
 // servingCore is a managed core in serving mode.

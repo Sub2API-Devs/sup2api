@@ -5,7 +5,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
 // Every platform entry of every account type says who writes the answer:

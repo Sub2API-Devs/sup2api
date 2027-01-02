@@ -10,7 +10,7 @@ import { fail, on } from './router'
 // its native UI from plugins/modelcheck/ui/native/dist (build it first). The
 // configuration and the latest results are kept in memory; a run marks its
 // targets as checking and settles them about 4 s later. The account list
-// shows the decorations: chatgpt-codex (#30) matches 3/3, chatgpt-plus (#29)
+// shows the decorations: chatgpt-pro (#30) matches 3/3, chatgpt-plus (#29)
 // has a mismatch (2/4), openai-main (#19) is pending; claude-bak (#13) is
 // exempt and shows nothing; claude-key-1 (#21) has a failed check.
 
@@ -43,9 +43,9 @@ export function modelcheckAsset(path: string): { type: string; body: Buffer } | 
 
 // ---- catalog: the native chat protocols and inspectable models per account plugin
 
-const CODEX_MODELS = ['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6-astra', 'gpt-6-luna']
+const GPT6_MODELS = ['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6-astra', 'gpt-6-luna']
 const NATIVE: Record<string, { protocols: string[]; models: string[] }> = {
-  codex: { protocols: ['openai.responses'], models: CODEX_MODELS },
+  hub_demo: { protocols: ['openai.responses'], models: GPT6_MODELS },
   openai: { protocols: ['openai.responses', 'openai.chat'], models: ['gpt-4o', 'gpt-4o-mini'] },
   anthropic: { protocols: ['anthropic.messages'], models: ['claude-sonnet-4-5', 'claude-opus-4-1', 'claude-haiku-4-5'] },
   relay: { protocols: ['anthropic.messages'], models: ['claude-sonnet-4-5', 'claude-opus-4-1'] },
@@ -72,7 +72,7 @@ function catalogAccounts() {
     .sort((a, b) => a.id - b.id)
 }
 
-const VERIFIERS = [{ id: 'ikale', name: { en: 'Ikale fingerprint (Dubias)', zh: 'Ikale 数字指纹（Dubias）' }, models: [...CODEX_MODELS, 'gpt-5.5', 'gpt-5.6-luna', 'gpt-4o', 'claude-sonnet-4-5', 'claude-opus-4-1', 'gemini-2.5-pro'] }]
+const VERIFIERS = [{ id: 'ikale', name: { en: 'Ikale fingerprint (Dubias)', zh: 'Ikale 数字指纹（Dubias）' }, models: [...GPT6_MODELS, 'gpt-5.5', 'gpt-5.6-luna', 'gpt-4o', 'claude-sonnet-4-5', 'claude-opus-4-1', 'gemini-2.5-pro'] }]
 
 // ---- configuration
 
@@ -87,13 +87,13 @@ let config: any = {
   cron: '',
   trigger_on_add: false,
   auto_disable_on_mismatch: false,
-  // default (#1): every eligible account, three codex models; vip (#2): openai-main only.
+  // default (#1): every eligible account, three of its models; vip (#2): openai-main only.
   groups: [
     { group_id: 1, scope: 'all', account_ids: [], models: ['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6-astra'] },
     { group_id: 2, scope: 'accounts', account_ids: [19], models: ['gpt-4o'] }
   ],
   accounts: {
-    '29': { mode: 'custom', models: CODEX_MODELS },
+    '29': { mode: 'custom', models: GPT6_MODELS },
     '21': { mode: 'custom', models: ['claude-sonnet-4-5'] },
     '13': { mode: 'exempt', models: [] }
   }

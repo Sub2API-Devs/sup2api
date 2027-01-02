@@ -5,8 +5,8 @@ import (
 	"net"
 	"net/url"
 
-	"github.com/Sub2API-Devs/sup2api/next/runtime-contract/gormpg/pgproxy"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/protocol"
+	"github.com/Sub2API-Devs/sup2api/runtime-contract/gormpg/pgproxy"
+	"github.com/Sub2API-Devs/sup2api/sdk/protocol"
 )
 
 // tunnelDSN is the DSN every plugin gets: the virtual database address of

@@ -1,6 +1,6 @@
 package pkg
 
-import "github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
+import "github.com/Sub2API-Devs/sup2api/sdk/manifest"
 
 // Identity is what a response describing a plugin says of its plugin id
 // (manifest.PluginID, CONTRACTS §137) besides the id itself: the publisher

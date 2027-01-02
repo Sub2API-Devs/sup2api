@@ -8,11 +8,11 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	rc "github.com/Sub2API-Devs/sup2api/next/runtime-contract"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/httpapi"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/perm"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/install"
+	rc "github.com/Sub2API-Devs/sup2api/runtime-contract"
 )
 
 // consentKeys are the permissions a consent checks against the caller
