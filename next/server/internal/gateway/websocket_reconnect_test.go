@@ -18,6 +18,9 @@ var connectionLimitEvent = map[string]any{"type": "error", "status": 400, "error
 // the client's behalf (CONTRACTS §142).
 func TestWebSocketConnectionLimitReconnectsNextTurn(t *testing.T) {
 	e := newWSEnv(t)
+	gated := &gatedWSPlatform{wsPlatform: e.wsPlat}
+	gated.can.Store(true)
+	e.gen.accountTypes[len(e.gen.accountTypes)-1].Client = gated
 	c := e.mustDial()
 	c.send(create(wsModel, "ok"))
 	c.until("response.completed")
@@ -31,6 +34,7 @@ func TestWebSocketConnectionLimitReconnectsNextTurn(t *testing.T) {
 		t.Fatalf("turn at the limit: %+v", r)
 	}
 	waitFor(t, func() bool { return e.wsUp.open.Load() == 0 })
+	gated.awaitUpstreamEnd(c)
 	c.send(create(wsModel, "after"))
 	c.until("response.completed")
 	if r := e.record(); !r.Success || r.AccountID == nil || *r.AccountID != 11 {

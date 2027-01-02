@@ -19,13 +19,11 @@ export const ALL_PERMISSIONS = [
   'usage:self:read', 'usage:all:read', 'usage:account:read', 'usage:settle',
   'sticky:read', 'sticky:manage',
   'plugin:read', 'plugin:install', 'plugin:manage', 'plugin:uninstall', 'plugin:grant:high', 'plugin:grant:critical', 'plugin:grant:db_schema_unconfined', 'plugin:egress:read', 'plugin:market:read',
-  'publisher:read', 'publisher:manage',
   'node:read', 'task:read', 'task:run', 'task:manage', 'gateway:use', 'settings:read', 'settings:manage',
   'audit:read', 'system:update:read', 'system:update:execute', 'system:update:recover',
   'plugin.guard:rules:read', 'plugin.guard:rules:manage', 'plugin.guard:stats:read',
   'plugin.dynweight:dynweight:read', 'plugin.dynweight:dynweight:manage',
-  'plugin.modelcheck:modelcheck:read', 'plugin.modelcheck:modelcheck:manage',
-  'plugin.codex:codex:manage', 'plugin.codex:codex:reset'
+  'plugin.modelcheck:modelcheck:read', 'plugin.modelcheck:modelcheck:manage'
 ]
 
 export interface Identity {
@@ -144,7 +142,7 @@ export const pricerUser: Identity = {
 }
 
 /** The core's super-only keys (authz/catalog.go): critical, and not among admin's defaults. */
-export const SUPER_ONLY_KEYS = new Set(['balance:adjust:any', 'plugin:grant:critical', 'plugin:grant:db_schema_unconfined', 'publisher:manage', 'redeem:manage', 'system:update:execute', 'system:update:recover'])
+export const SUPER_ONLY_KEYS = new Set(['balance:adjust:any', 'plugin:grant:critical', 'plugin:grant:db_schema_unconfined', 'redeem:manage', 'system:update:execute', 'system:update:recover'])
 
 /**
  * The guard keys of the built-in admin role in the mock: rules:manage at the
@@ -466,7 +464,6 @@ const MENU_PERMS: Record<string, string | string[]> = {
   '/plugins': 'plugin:read',
   '/protocols': 'plugin:read',
   '/market': 'plugin:market:read',
-  '/publishers': 'publisher:read',
   '/nodes': 'node:read',
   '/groups': 'group:read',
   '/settings': ['settings:read', 'sticky:read', 'price:read', 'topup:manage'],
@@ -564,8 +561,7 @@ const MENUS = [
     items: [
       { id: 'plugins', label: L('Installed plugins', '已安装插件'), icon: 'plugin', path: '/plugins' },
       { id: 'protocols', label: L('Protocols & conversion', '协议与转换'), icon: 'code', path: '/protocols' },
-      { id: 'market', label: L('Plugin market', '插件市场'), icon: 'market', path: '/market' },
-      { id: 'publishers', label: L('Publishers', '发布者'), icon: 'publisher', path: '/publishers' }
+      { id: 'market', label: L('Plugin market', '插件市场'), icon: 'market', path: '/market' }
     ]
   },
   {

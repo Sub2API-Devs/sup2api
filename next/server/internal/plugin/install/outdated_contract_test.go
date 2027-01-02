@@ -6,12 +6,12 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest/check"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pkgsig"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/protocol"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/pkg/pkgtest"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest/check"
+	"github.com/Sub2API-Devs/sup2api/sdk/pkgsig"
+	"github.com/Sub2API-Devs/sup2api/sdk/protocol"
 )
 
 // withRawField sets a field the manifest types no longer have on the

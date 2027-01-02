@@ -4,8 +4,8 @@ go 1.27
 
 require (
 	github.com/Masterminds/semver/v3 v3.5.0
-	github.com/Sub2API-Devs/sup2api/next/runtime-contract v0.0.0
-	github.com/Sub2API-Devs/sup2api/next/sdk v0.0.0
+	github.com/Sub2API-Devs/sup2api/runtime-contract v0.3.38
+	github.com/Sub2API-Devs/sup2api/sdk v0.0.0
 	github.com/hashicorp/go-hclog v1.6.3
 	github.com/hashicorp/go-plugin v1.8.0
 	golang.org/x/mod v0.42.0
@@ -43,6 +43,6 @@ require (
 	gorm.io/gorm v1.31.2 // indirect
 )
 
-replace github.com/Sub2API-Devs/sup2api/next/sdk => ../../sdk
+replace github.com/Sub2API-Devs/sup2api/sdk => ../../../sdk
 
-replace github.com/Sub2API-Devs/sup2api/next/runtime-contract => ../../runtime-contract
+replace github.com/Sub2API-Devs/sup2api/runtime-contract => ../../../runtime-contract

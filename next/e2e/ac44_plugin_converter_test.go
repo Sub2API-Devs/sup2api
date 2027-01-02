@@ -8,8 +8,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 )
 
 // AC 44: a plugin that is nothing but a converter (design #25 §C.3). The
@@ -26,12 +24,10 @@ func TestAC44_PluginConverter(t *testing.T) {
 	admin := e.Admin()
 	m := e.Mock()
 
-	signer := NewSigningKey(t, e.PublisherID(), "e2e-talk-"+e.RunID)
-	pubID := e.RegisterPublisher(admin, signer, "verified")
-	defer admin.API(t, http.MethodPost, fmt.Sprintf("/publishers/%d/revoke", pubID), nil)
+	dp := e.NewDerivedPlugin(admin, TestPluginTalk)
 	platforms := slices.Compact(slices.Sorted(maps.Values(e.NodePlatforms(admin))))
-	rev := e.InstallVersion(admin, e.TestPluginPackage(TestPluginTalk, signer, platforms...), nil)
-	plugin := manifest.PluginID(signer.Publisher, TestPluginTalk)
+	rev := e.InstallVersion(admin, e.TestPluginPackage(TestPluginTalk, dp.Publisher, platforms...), nil)
+	plugin := dp.ID
 	e.WaitPlugin(admin, plugin, "enabled", "1.0.0")
 
 	// 1. The review told what the package brings, and the protocols page

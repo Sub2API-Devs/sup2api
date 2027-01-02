@@ -3,11 +3,10 @@ package api
 import (
 	"github.com/gin-gonic/gin"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/httpapi"
-	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/install"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/pkg"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
 // UIPlugin is one entry of GET /ui/plugins.
@@ -73,90 +72,4 @@ func (a *API) uiPlugins(c *gin.Context) {
 		out = append(out, item)
 	}
 	httpapi.OK(c, out)
-}
-
-// ---------------------------------------------------------------- publishers
-
-func (a *API) listPublishers(c *gin.Context) {
-	list, err := a.d.Install.ListPublishers(c.Request.Context())
-	if err != nil {
-		httpapi.Fail(c, err)
-		return
-	}
-	httpapi.OK(c, list)
-}
-
-func (a *API) createPublisher(c *gin.Context) {
-	var in install.CreatePublisherInput
-	if !httpapi.BindJSON(c, &in) {
-		return
-	}
-	p, err := a.d.Install.CreatePublisher(ctx(c), in, actor(c))
-	if err != nil {
-		httpapi.Fail(c, err)
-		return
-	}
-	httpapi.Created(c, p)
-}
-
-func (a *API) addPublisherKey(c *gin.Context) {
-	id, ok := httpapi.PathID(c, "id")
-	if !ok {
-		return
-	}
-	var in install.KeyInput
-	if !httpapi.BindJSON(c, &in) {
-		return
-	}
-	p, err := a.d.Install.AddPublisherKey(ctx(c), id, in, actor(c))
-	if err != nil {
-		httpapi.Fail(c, err)
-		return
-	}
-	httpapi.Created(c, p)
-}
-
-type revokeBody struct {
-	Reason string `json:"reason"`
-}
-
-func (a *API) revokeBody(c *gin.Context) (string, bool) {
-	var in revokeBody
-	if c.Request.ContentLength > 0 && !httpapi.BindJSON(c, &in) {
-		return "", false
-	}
-	if in.Reason == "" {
-		in.Reason = "revoked by administrator"
-	}
-	return in.Reason, true
-}
-
-func (a *API) revokePublisher(c *gin.Context) {
-	id, ok := httpapi.PathID(c, "id")
-	if !ok {
-		return
-	}
-	reason, ok := a.revokeBody(c)
-	if !ok {
-		return
-	}
-	res, err := a.d.Install.RevokePublisher(ctx(c), id, reason, actor(c))
-	if err != nil {
-		httpapi.Fail(c, err)
-		return
-	}
-	httpapi.OK(c, res)
-}
-
-func (a *API) revokeKey(c *gin.Context) {
-	reason, ok := a.revokeBody(c)
-	if !ok {
-		return
-	}
-	res, err := a.d.Install.RevokeKey(ctx(c), c.Param("key_id"), reason, actor(c))
-	if err != nil {
-		httpapi.Fail(c, err)
-		return
-	}
-	httpapi.OK(c, res)
 }

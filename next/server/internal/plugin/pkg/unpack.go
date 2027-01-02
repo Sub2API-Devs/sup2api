@@ -1,6 +1,6 @@
-// Package pkg opens, validates and verifies .s2plugin packages: safe zip
+// Package pkg opens, validates and checks .s2plugin packages: safe zip
 // extraction, full manifest validation (including the capability/permission
-// consistency checks), package signatures and publisher trust.
+// consistency checks) and publisher trust resolution.
 package pkg
 
 import (
@@ -13,8 +13,8 @@ import (
 	"strings"
 	"unicode"
 
-	rc "github.com/Sub2API-Devs/sup2api/next/runtime-contract"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
+	rc "github.com/Sub2API-Devs/sup2api/runtime-contract"
 )
 
 // Limits bounds what an uploaded archive may expand to.

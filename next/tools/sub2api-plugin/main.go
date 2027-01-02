@@ -1,8 +1,8 @@
 // Command sub2api-plugin is the developer tool for sub2api-next plugins:
-// key generation, cross-compilation, packaging, signing and verification,
-// the plugin store's registry and index (index, registry, released-check), a local core for
-// development (dev), the migrations of a plugin's GORM models (db), manifest
-// validation (validate) and installing a package on a core (install).
+// cross-compilation, packaging, the plugin store's registry and index
+// (index, registry, released-check), a local core for development (dev),
+// the migrations of a plugin's GORM models (db), manifest validation
+// (validate) and installing a package on a core (install).
 package main
 
 import (
@@ -16,7 +16,6 @@ import (
 const usage = `sub2api-plugin - sub2api-next plugin developer tool
 
 Usage:
-  sub2api-plugin keygen --key-id <id> --out <dir>
   sub2api-plugin build  --dir <plugin dir> [--out <dir>] [--dev] [--tags a,b] [--overlay <dir>] [--platforms linux/amd64,...]
                         (default platform: the local one)
   sub2api-plugin pack   --dir <plugin dir> (--out <file.s2plugin> | --out-dir <dir>) [--runtimes <dir>] [--overlay <dir>] [--allow-missing-ui]
@@ -34,8 +33,6 @@ Usage:
   sub2api-plugin compare <file.s2plugin>...
                         (fail unless the packages are the platform packages of one version: one platform each,
                          the same manifest.json, source.json and shared digest)
-  sub2api-plugin sign   --key <private key file> --key-id <id> [--publisher <name>] <file.s2plugin>
-  sub2api-plugin verify --pub <public key file|base64> <file.s2plugin>
   sub2api-plugin index  --registry <registry dir> [--out <index.json>] [--dev]
                         (validate the registry, write index.json v2; --dev: a local market, relative urls allowed)
   sub2api-plugin registry check --registry <head dir> --base <base dir> --author <GitHub login> [--summary <file.md>] [--json]
@@ -84,13 +81,10 @@ func main() {
 
 // commands are the subcommands by name.
 var commands = map[string]func([]string, io.Writer, io.Writer) error{
-	"keygen":         cmdKeygen,
 	"build":          cmdBuild,
 	"pack":           cmdPack,
 	"compare":        cmdCompare,
 	"platforms":      cmdPlatforms,
-	"sign":           cmdSign,
-	"verify":         cmdVerify,
 	"index":          cmdIndex,
 	"manifest":       cmdManifest,
 	"validate":       cmdValidate,

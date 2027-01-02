@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/pkg"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/pkg/pkgtest"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
 type fakeKV struct{ purged []string }
@@ -30,12 +30,11 @@ func errCode(err error) string {
 
 func acmePublisher(t *testing.T, e *env, trust string) pkgtest.Key {
 	t.Helper()
-	k := pkgtest.NewKey("acme-1")
-	if _, err := e.svc.CreatePublisher(context.Background(), CreatePublisherInput{Name: "acme", TrustLevel: trust,
-		Keys: []KeyInput{{KeyID: k.ID, PublicKey: k.PubB64()}}}, e.admin); err != nil {
+	if _, err := e.db.SQL.ExecContext(context.Background(),
+		`INSERT INTO publishers (name, trust_level) VALUES ('acme', $1) ON CONFLICT (name) DO UPDATE SET trust_level = EXCLUDED.trust_level`, trust); err != nil {
 		t.Fatal(err)
 	}
-	return k
+	return pkgtest.Key{}
 }
 
 func allGrants(m *manifest.Manifest) ConsentRequest {
@@ -46,28 +45,17 @@ func allGrants(m *manifest.Manifest) ConsentRequest {
 	return req
 }
 
-// allowUnsigned makes e accept unsigned packages, beside the signed ones.
-func allowUnsigned(t *testing.T, e *env) {
-	t.Helper()
-	ts, err := pkg.NewTrustStore([]string{e.root.ID + "=" + e.root.PubB64()}, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	e.svc.d.Trust = ts
-}
-
 // After an uninstall the plugin id stays with its publisher (audit
-// 2026-10-09 P1-4): another claimant of it - here an unsigned package
-// naming the same publisher, which no publisher row vouches for - cannot
-// take it and inherit the accounts, schema and KV left behind until an
-// administrator releases it.
+// 2026-10-09 P1-4): when a retirement row belongs to another publisher id
+// (e.g. a historical retirement before publisher-prefixed ids), an upload
+// cannot take it and inherit the accounts, schema and KV left behind until
+// an administrator releases it.
 func TestRetiredKeyStaysWithPublisher(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
 	kv := &fakeKV{}
 	e.svc.d.KV = kv
 	acme := acmePublisher(t, e, pkg.TrustCommunity)
-	allowUnsigned(t, e)
 	const id = "_acme__acme_tool"
 	install := func(version string) {
 		t.Helper()
@@ -85,10 +73,6 @@ func TestRetiredKeyStaysWithPublisher(t *testing.T) {
 	if len(kv.purged) != 0 {
 		t.Fatal("KV purged without purge")
 	}
-	other := pkgtest.Build(pkgtest.Minimal("acme_tool", "2.0.0", "acme"), pkgtest.Key{})
-	if _, err := e.svc.Upload(ctx, other, e.admin, UploadOptions{}); errCode(err) != "plugin_key_retired" {
-		t.Fatalf("other publisher claimed a retired id: %v", err)
-	}
 	// The same publisher reinstalls freely, and the retirement survives it.
 	install("1.0.1")
 	if _, err := e.svc.ReleaseRetiredKey(ctx, id, ReleaseOptions{}, e.admin); errCode(err) != "conflict" {
@@ -100,12 +84,24 @@ func TestRetiredKeyStaysWithPublisher(t *testing.T) {
 	if len(kv.purged) != 1 {
 		t.Fatalf("uninstall with purge: KV purges %v", kv.purged)
 	}
-	checkRelease(t, e, id, other)
+	// Simulate a retirement owned by a different publisher row: upload is blocked until released.
+	var otherPubID int64
+	if err := e.db.SQL.QueryRowContext(ctx, `INSERT INTO publishers (name, trust_level) VALUES ('former', 'community') RETURNING id`).Scan(&otherPubID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.db.SQL.ExecContext(ctx, `UPDATE plugin_key_retirements SET publisher_id = $1 WHERE plugin_key = $2`, otherPubID, id); err != nil {
+		t.Fatal(err)
+	}
+	other := pkgtest.Build(pkgtest.Minimal("acme_tool", "2.0.0", "acme"), pkgtest.Key{})
+	if _, err := e.svc.Upload(ctx, other, e.admin, UploadOptions{}); errCode(err) != "plugin_key_retired" {
+		t.Fatalf("other publisher claimed a retired id: %v", err)
+	}
+	checkRelease(t, e, id, other, "former")
 }
 
 // checkRelease lists and releases the retired id, after which other
 // installs.
-func checkRelease(t *testing.T, e *env, id string, other []byte) {
+func checkRelease(t *testing.T, e *env, id string, other []byte, retiredPublisher string) {
 	t.Helper()
 	ctx, kv := context.Background(), e.svc.d.KV.(*fakeKV)
 	// A relation of the id's prefix is what the plugin left in the database.
@@ -113,7 +109,7 @@ func checkRelease(t *testing.T, e *env, id string, other []byte) {
 		t.Fatal(err)
 	}
 	keys, err := e.svc.ListRetiredKeys(ctx)
-	if err != nil || len(keys) != 1 || keys[0].Key != id || keys[0].DisplayID != manifest.DisplayID(id) || keys[0].Publisher != "acme" || keys[0].Installed || !keys[0].Schema {
+	if err != nil || len(keys) != 1 || keys[0].Key != id || keys[0].DisplayID != manifest.DisplayID(id) || keys[0].Publisher != retiredPublisher || keys[0].Installed || !keys[0].Schema {
 		t.Fatalf("retired keys: %v %+v", err, keys)
 	}
 	res, err := e.svc.ReleaseRetiredKey(ctx, id, ReleaseOptions{Purge: true, PurgeAccounts: true}, e.admin)
@@ -136,15 +132,17 @@ func checkRelease(t *testing.T, e *env, id string, other []byte) {
 	}
 }
 
-// A built-in plugin takes its key back from a retirement: the image decides.
+// A built-in plugin takes its key back from a retirement by another publisher:
+// the image decides.
 func TestBuiltinTakesBackRetiredKey(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
-	if _, err := e.db.SQL.ExecContext(ctx, `INSERT INTO plugin_key_retirements (plugin_key, publisher_id) VALUES ('acme_tool', NULL)`); err != nil {
+	if _, err := e.db.SQL.ExecContext(ctx, `INSERT INTO publishers (name, trust_level) VALUES ('former', 'community');
+		INSERT INTO plugin_key_retirements (plugin_key, publisher_id) SELECT 'acme_tool', id FROM publishers WHERE name = 'former'`); err != nil {
 		t.Fatal(err)
 	}
 	data := pkgtest.Build(pkgtest.Minimal("acme_tool", "1.0.0", "sub2api"), e.root)
-	if _, err := e.svc.Upload(ctx, data, 0, UploadOptions{}); errCode(err) != "plugin_key_retired" {
+	if _, err := e.svc.Upload(ctx, data, e.admin, UploadOptions{}); errCode(err) != "plugin_key_retired" {
 		t.Fatalf("hand upload: %v", err)
 	}
 	if _, err := e.svc.Upload(ctx, data, 0, UploadOptions{Source: "builtin"}); err != nil {
@@ -157,24 +155,27 @@ func TestBuiltinTakesBackRetiredKey(t *testing.T) {
 	}
 }
 
-// The first-party publisher is reserved (CONTRACTS §137): a package naming
-// it installs with official trust, from the built-in channel or in dev
-// mode only. Another publisher's plugin of a first-party key installs next
-// to it under its own id.
+// First-party publisher packages can be manually uploaded without signatures
+// (receiving official trust), while a store index listing sub2api without
+// official trust is still rejected as plugin_publisher_reserved. Another
+// publisher's plugin of a first-party key installs next to it under its own id.
 func TestReservedPublisher(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
 	acme := acmePublisher(t, e, pkg.TrustVerified)
-	allowUnsigned(t, e)
-	rogue := pkgtest.Build(pkgtest.Minimal("codex", "1.0.0", "sub2api"), pkgtest.Key{})
+	unsignedOfficial := pkgtest.Build(pkgtest.Minimal("codex", "1.0.0", "sub2api"), pkgtest.Key{})
 	verified := &pkg.IndexedPublisher{Name: "sub2api", Trust: pkg.TrustVerified, Status: pkg.PublisherActive}
-	for name, opt := range map[string]UploadOptions{"unsigned": {}, "community market": {Source: "market:1", Indexed: verified}} {
-		if _, err := e.svc.Upload(ctx, rogue, e.admin, opt); errCode(err) != "plugin_publisher_reserved" {
-			t.Fatalf("%s package naming sub2api: %v", name, err)
-		}
+	if _, err := e.svc.Upload(ctx, unsignedOfficial, e.admin, UploadOptions{Source: "market:1", Indexed: verified}); errCode(err) != "plugin_publisher_reserved" {
+		t.Fatalf("non-official market index naming sub2api: %v", err)
 	}
-	if _, err := e.svc.Upload(ctx, pkgtest.Build(pkgtest.Minimal("codex", "1.0.0", "sub2api"), e.root), e.admin, UploadOptions{}); err != nil {
-		t.Fatalf("official upload: %v", err)
+	rev, err := e.svc.Upload(ctx, unsignedOfficial, e.admin, UploadOptions{Source: "upload"})
+	if err != nil || rev.Trust != pkg.TrustOfficial || rev.SignatureStatus != pkg.SigUnsigned {
+		t.Fatalf("first-party unsigned manual upload: %v %+v", err, rev)
+	}
+	// Legacy signed package also uploads cleanly (signature.json ignored).
+	legacySigned := pkgtest.Build(pkgtest.Minimal("codex", "1.0.1", "sub2api"), pkgtest.NewKey("old-key"))
+	if rev2, err := e.svc.Upload(ctx, legacySigned, e.admin, UploadOptions{Source: "upload"}); err != nil || rev2.Trust != pkg.TrustOfficial {
+		t.Fatalf("legacy signed manual upload: %v %+v", err, rev2)
 	}
 	if _, err := e.svc.Upload(ctx, pkgtest.Build(pkgtest.Minimal("codex", "1.0.0", "acme"), acme), e.admin, UploadOptions{}); err != nil {
 		t.Fatalf("acme/codex next to codex: %v", err)
@@ -184,10 +185,6 @@ func TestReservedPublisher(t *testing.T) {
 	}
 	if _, err := e.svc.Upload(ctx, pkgtest.Build(pkgtest.Minimal("guard", "1.0.0", "sub2api"), pkgtest.Key{}), e.admin, UploadOptions{Source: "builtin"}); err != nil {
 		t.Fatalf("built-in unsigned package naming sub2api: %v", err)
-	}
-	e.svc.opt.Plugins.DevMode = true
-	if _, err := e.svc.Upload(ctx, pkgtest.Build(pkgtest.Minimal("relay", "1.0.0", "sub2api"), pkgtest.Key{}), e.admin, UploadOptions{}); err != nil {
-		t.Fatalf("dev mode: %v", err)
 	}
 }
 
@@ -199,6 +196,21 @@ func TestReservedPlatformOtherPublisher(t *testing.T) {
 	m := renamePlatform(pkgtest.Platform("typesafe", "1.0.0", "acme"), "typesafe")
 	if _, err := e.svc.Upload(context.Background(), pkgtest.Build(m, acme), e.admin, UploadOptions{}); errCode(err) != "plugin_key_reserved" {
 		t.Fatalf("acme/typesafe declared the reserved platform: %v", err)
+	}
+}
+
+// The platform of a first-party plugin developed outside this repository is
+// still its own: nobody else takes it, and its package installs.
+func TestReservedPlatformOfExternalPlugin(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	other := renamePlatform(pkgtest.Platform("vidkit", "1.0.0", "sub2api"), "grok_media")
+	if _, err := e.svc.Upload(ctx, pkgtest.Build(other, e.root), e.admin, UploadOptions{}); errCode(err) != "plugin_key_reserved" {
+		t.Fatalf("vidkit declared the platform of grok_build: %v", err)
+	}
+	own := renamePlatform(pkgtest.Platform("grok_build", "1.0.0", "sub2api"), "grok_media")
+	if _, err := e.svc.Upload(ctx, pkgtest.Build(own, e.root), e.admin, UploadOptions{}); err != nil {
+		t.Fatalf("grok_build: %v", err)
 	}
 }
 
@@ -295,10 +307,15 @@ func renamePlatform(m *manifest.Manifest, id string) *manifest.Manifest {
 	return m
 }
 
-// The reservations cover the first-party plugins in next/plugins, and
-// only those: every one is the first-party publisher's, its platform and
-// notification channel ids are reserved for it, and a removed plugin is no
-// longer in the repository.
+// externalFirstParty are the owners of a reservation whose source is not in
+// next/plugins: installed ones keep working and take upgrades uploaded by
+// hand, so their ids stay theirs.
+var externalFirstParty = map[string]bool{"grok_build": true}
+
+// The reservations cover the first-party plugins in next/plugins and
+// externalFirstParty, and only those: every one is the first-party
+// publisher's, its platform and notification channel ids are reserved for
+// it, and a removed plugin is no longer in the repository.
 func TestReservedCoverRepo(t *testing.T) {
 	ids := firstPartyIDs(t)
 	for id, m := range ids {
@@ -323,7 +340,7 @@ func TestReservedCoverRepo(t *testing.T) {
 	}
 	for _, owners := range []map[string]string{reservedPlatforms, reservedChannels} {
 		for res, owner := range owners {
-			if ids[owner] == nil {
+			if ids[owner] == nil && !externalFirstParty[owner] {
 				t.Errorf("%q is reserved for %q, which is no first-party plugin", res, owner)
 			}
 		}

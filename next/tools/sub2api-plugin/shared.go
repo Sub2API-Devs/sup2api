@@ -13,8 +13,8 @@ import (
 	"slices"
 	"strings"
 
-	runtimecontract "github.com/Sub2API-Devs/sup2api/next/runtime-contract"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pkgsig"
+	runtimecontract "github.com/Sub2API-Devs/sup2api/runtime-contract"
+	"github.com/Sub2API-Devs/sup2api/sdk/pkgsig"
 )
 
 // The platform packages of one version share everything but runtimes/

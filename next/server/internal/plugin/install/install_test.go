@@ -12,17 +12,17 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/authz"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/authz/casbinrule"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/config"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/blobs"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/grants"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/pkg"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/pkg/pkgtest"
-	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/registry/registrytest"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/testutil"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
 // ---------------------------------------------------------------- fakes
@@ -136,6 +136,7 @@ type fakeRollout struct {
 	disabled []string
 	reasons  []string
 	enabled  []string
+	upgraded []string
 }
 
 func (f *fakeRollout) Enable(ctx context.Context, key string, _ int64) (*core.Rollout, error) {
@@ -146,8 +147,13 @@ func (f *fakeRollout) Enable(ctx context.Context, key string, _ int64) (*core.Ro
 	_, err := f.db.SQL.ExecContext(ctx, `UPDATE plugins SET status = 'enabled', active_version = (SELECT max(version) FROM plugin_versions WHERE plugin_key = $1 AND consent_status = 'approved') WHERE key = $1`, key)
 	return &core.Rollout{ID: 2, PluginKey: key, Action: "enable", Phase: "active"}, err
 }
-func (f *fakeRollout) Upgrade(context.Context, string, string, int64) (*core.Rollout, error) {
-	return nil, errors.New("n/a")
+func (f *fakeRollout) Upgrade(ctx context.Context, key, version string, _ int64) (*core.Rollout, error) {
+	if f.db == nil {
+		return nil, errors.New("n/a")
+	}
+	f.upgraded = append(f.upgraded, key+"@"+version)
+	_, err := f.db.SQL.ExecContext(ctx, `UPDATE plugins SET status = 'enabled', active_version = $2 WHERE key = $1`, key, version)
+	return &core.Rollout{ID: 3, PluginKey: key, Action: "upgrade", Phase: "active", TargetVersion: version}, err
 }
 func (f *fakeRollout) Disable(ctx context.Context, key string, _ int64, reason string) (*core.Rollout, error) {
 	f.disabled = append(f.disabled, key)
@@ -225,7 +231,7 @@ func newEnv(t *testing.T) *env {
 	db := testutil.DB(t)
 	ctx := context.Background()
 	e := &env{db: db, perms: &fakePerms{reader: authz.New(authz.Deps{DB: db})}, schemas: &fakeSchemas{},
-		accounts: &fakeAccounts{}, root: pkgtest.NewKey("root-1")}
+		accounts: &fakeAccounts{}}
 	e.rollout = &fakeRollout{db: db}
 	// The built-in roles a consent may name (the authz sync is not run).
 	if _, err := db.SQL.ExecContext(ctx, `INSERT INTO roles (key, name, builtin) VALUES ('admin', '{}', true), ('operator', '{}', true), ('supplier', '{}', true), ('user', '{}', true) ON CONFLICT (key) DO NOTHING`); err != nil {
@@ -246,14 +252,11 @@ func newEnv(t *testing.T) *env {
 		e.admin:   {"plugin:install": true, PermGrantHigh: true, PermGrantCritical: true, "role:define": true, "role:read": true},
 		e.limited: {"plugin:install": true, PermGrantHigh: true},
 	}}
-	ts, err := pkg.NewTrustStore([]string{e.root.ID + "=" + e.root.PubB64()}, false)
-	if err != nil {
-		t.Fatal(err)
-	}
 	e.svc = New(Deps{
-		DB: db, Trust: ts, Authz: e.authz, Permissions: e.perms,
+		DB: db, Authz: e.authz, Permissions: e.perms,
 		Defaults: NewDefaultsApplier(e.perms),
-		Rollout:  e.rollout, Schemas: e.schemas, Accounts: e.accounts, Nodes: emptyNodes{}, Packages: registrytest.Source(),
+		Rollout:  e.rollout, Schemas: e.schemas, Accounts: e.accounts, Nodes: emptyNodes{},
+		Packages: &blobs.Source{Store: blobs.Dir(t.TempDir()), MaxBytes: 256 << 20},
 	}, Options{HostVersion: testHostVersion, Plugins: config.PluginConfig{MaxPackageBytes: 10 << 20, MaxMemoryMB: 1024}})
 	return e
 }
@@ -561,18 +564,13 @@ func TestInstallConsentUpgradeUninstall(t *testing.T) {
 func TestRejectAndCommunityTrust(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
-	k := pkgtest.NewKey("acme-1")
-	pub, err := e.svc.CreatePublisher(ctx, CreatePublisherInput{Name: "acme", TrustLevel: pkg.TrustCommunity,
-		Keys: []KeyInput{{KeyID: k.ID, PublicKey: k.PubB64()}}}, e.admin)
-	if err != nil || len(pub.Keys) != 1 {
-		t.Fatalf("create publisher: %v %+v", err, pub)
-	}
-	// Community cannot ship native UI / critical permissions.
-	if _, err := e.svc.Upload(ctx, pkgtest.Build(pkgtest.Guard("acme_guard", "1.0.0", "acme"), k), e.admin, UploadOptions{}); fieldCode(err, "ui.native") != "trust_insufficient" {
+	community := &pkg.IndexedPublisher{Name: "acme", Trust: pkg.TrustCommunity, Status: "active"}
+	// Community store publisher cannot ship native UI / critical permissions.
+	if _, err := e.svc.Upload(ctx, pkgtest.Build(pkgtest.Guard("acme_guard", "1.0.0", "acme"), pkgtest.Key{}), e.admin, UploadOptions{Indexed: community}); fieldCode(err, "ui.native") != "trust_insufficient" {
 		t.Fatalf("community native ui: %v", err)
 	}
 	mini := pkgtest.Minimal("acme_tool", "1.0.0", "acme")
-	if _, err := e.svc.Upload(ctx, pkgtest.Build(mini, k), e.admin, UploadOptions{}); err != nil {
+	if _, err := e.svc.Upload(ctx, pkgtest.Build(mini, pkgtest.Key{}), e.admin, UploadOptions{Indexed: community}); err != nil {
 		t.Fatalf("upload: %v", err)
 	}
 	if err := e.svc.Reject(ctx, "_acme__acme_tool", "1.0.0", e.admin); err != nil {
@@ -589,55 +587,57 @@ func TestRejectAndCommunityTrust(t *testing.T) {
 		t.Fatalf("rejecting the plugin left its permissions to the cascade: deleted %v", e.perms.deleted)
 	}
 	// Market pinning.
-	if _, err := e.svc.Upload(ctx, pkgtest.Build(mini, k), e.admin, UploadOptions{ExpectID: "other"}); core.AsError(err).Code != "invalid_argument" {
+	if _, err := e.svc.Upload(ctx, pkgtest.Build(mini, pkgtest.Key{}), e.admin, UploadOptions{ExpectID: "other"}); core.AsError(err).Code != "invalid_argument" {
 		t.Fatalf("expect key: %v", err)
 	}
 }
 
-func TestPublisherRevocation(t *testing.T) {
+func TestUnsignedLegacySignedRevokedAndHistoricalNullPublisher(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
-	k := pkgtest.NewKey("acme-1")
-	pub, err := e.svc.CreatePublisher(ctx, CreatePublisherInput{Name: "acme", TrustLevel: pkg.TrustVerified,
-		Keys: []KeyInput{{KeyID: k.ID, PublicKey: k.PubB64()}}}, e.admin)
-	if err != nil {
+
+	// 1. Revoked publisher in store index or historical DB row is refused.
+	revokedIdx := &pkg.IndexedPublisher{Name: "badpub", Trust: pkg.TrustVerified, Status: "revoked"}
+	if _, err := e.svc.Upload(ctx, pkgtest.Build(pkgtest.Minimal("tool_a", "1.0.0", "badpub"), pkgtest.Key{}), e.admin, UploadOptions{Indexed: revokedIdx}); core.AsError(err).Code != "permission_denied" {
+		t.Fatalf("revoked store publisher upload: %v", err)
+	}
+	if _, err := e.db.SQL.ExecContext(ctx, `INSERT INTO publishers (name, trust_level, status) VALUES ('revdb', 'verified', 'revoked')`); err != nil {
 		t.Fatal(err)
 	}
-	k2 := pkgtest.NewKey("acme-2")
-	if _, err := e.svc.AddPublisherKey(ctx, pub.ID, KeyInput{KeyID: k2.ID, PublicKey: k2.PubB64()}, e.admin); err != nil {
+	if _, err := e.svc.Upload(ctx, pkgtest.Build(pkgtest.Minimal("tool_b", "1.0.0", "revdb"), pkgtest.Key{}), e.admin, UploadOptions{}); core.AsError(err).Code != "permission_denied" {
+		t.Fatalf("revoked db publisher upload: %v", err)
+	}
+
+	// 2. Unsigned manual upload + legacy-signed manual upload + same-version content conflict.
+	rev1, err := e.svc.Upload(ctx, pkgtest.Build(pkgtest.Minimal("tool_u", "1.0.0", "acme"), pkgtest.Key{}), e.admin, UploadOptions{})
+	if err != nil || rev1.Trust != pkg.TrustVerified || rev1.SignatureStatus != pkg.SigUnsigned {
+		t.Fatalf("unsigned upload: err=%v rev=%+v", err, rev1)
+	}
+	altered := pkgtest.Minimal("tool_u", "1.0.0", "acme")
+	altered.Description = manifest.LocalizedText{"en": "altered"}
+	if _, err := e.svc.Upload(ctx, pkgtest.Build(altered, pkgtest.Key{}), e.admin, UploadOptions{}); core.AsError(err).Code != "conflict" {
+		t.Fatalf("same version different content: %v", err)
+	}
+	legacyKey := pkgtest.NewKey("legacy-key")
+	rev2, err := e.svc.Upload(ctx, pkgtest.Build(pkgtest.Minimal("tool_u", "1.0.1", "acme"), legacyKey), e.admin, UploadOptions{})
+	if err != nil || rev2.Trust != pkg.TrustVerified || rev2.SignatureStatus != pkg.SigUnsigned {
+		t.Fatalf("legacy signed upload: err=%v rev=%+v", err, rev2)
+	}
+
+	// 3. Historical plugin installed with publisher_id = NULL can still be consented and upgraded.
+	if _, err := e.db.SQL.ExecContext(ctx, `UPDATE plugins SET publisher_id = NULL WHERE key = '_acme__tool_u'`); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"tool_a", "tool_b"} {
-		signer := k
-		if key == "tool_b" {
-			signer = k2
-		}
-		if _, err := e.svc.Upload(ctx, pkgtest.Build(pkgtest.Minimal(key, "1.0.0", "acme"), signer), e.admin, UploadOptions{}); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := e.svc.Consent(ctx, manifest.PluginID("acme", key), "1.0.0", ConsentRequest{}, e.admin); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := e.db.SQL.ExecContext(ctx, `UPDATE plugins SET status = 'enabled', active_version = '1.0.0' WHERE key = '_acme__'||$1`, key); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := e.svc.Consent(ctx, manifest.PluginID("acme", "tool_u"), "1.0.0", ConsentRequest{}, e.admin); err != nil {
+		t.Fatalf("consent historical null publisher: %v", err)
 	}
-	res, err := e.svc.RevokeKey(ctx, k2.ID, "leaked", e.admin)
-	if err != nil || res.RevokedVersions != 1 || len(res.DisabledPlugins) != 1 || res.DisabledPlugins[0] != "_acme__tool_b" {
-		t.Fatalf("revoke key: %v %+v", err, res)
+	rev3, err := e.svc.Upload(ctx, pkgtest.Build(pkgtest.Minimal("tool_u", "1.0.2", "acme"), pkgtest.Key{}), e.admin, UploadOptions{})
+	if err != nil || rev3.Version != "1.0.2" {
+		t.Fatalf("upgrade historical null publisher: err=%v rev=%+v", err, rev3)
 	}
-	res, err = e.svc.RevokePublisher(ctx, pub.ID, "compromised", e.admin)
-	if err != nil || res.RevokedVersions != 2 || len(res.DisabledPlugins) != 1 || res.DisabledPlugins[0] != "_acme__tool_a" {
-		t.Fatalf("revoke publisher: %v %+v", err, res)
-	}
-	var sig string
-	_ = e.db.SQL.QueryRowContext(ctx, `SELECT signature_status FROM plugin_versions WHERE plugin_key = '_acme__tool_a'`).Scan(&sig)
-	if sig != pkg.SigRevoked {
-		t.Fatalf("signature_status = %s", sig)
-	}
-	// Uploads from a revoked publisher are refused.
-	if _, err := e.svc.Upload(ctx, pkgtest.Build(pkgtest.Minimal("tool_c", "1.0.0", "acme"), k), e.admin, UploadOptions{}); core.AsError(err).Code != "permission_denied" {
-		t.Fatalf("revoked upload: %v", err)
+	var pubID *int64
+	if err := e.db.SQL.QueryRowContext(ctx, `SELECT publisher_id FROM plugins WHERE key = '_acme__tool_u'`).Scan(&pubID); err != nil || pubID == nil {
+		t.Fatalf("expected publisher_id backfilled, got %v (err=%v)", pubID, err)
 	}
 }
 

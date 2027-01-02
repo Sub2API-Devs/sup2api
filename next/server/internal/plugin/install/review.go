@@ -11,7 +11,6 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/converters"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/dbschema"
@@ -19,6 +18,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/pkg"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store/model"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
 // Review is the consent screen payload (CONTRACTS §5.7).
@@ -822,7 +822,10 @@ func (s *Service) review(ctx context.Context, key, version string, actorID int64
 	}
 	ver := &pkg.Verification{Publisher: p.Manifest.Publisher, Trust: pkg.TrustUnsigned, SignatureStatus: sigStatus}
 	if pubName != nil {
-		ver.Publisher, ver.Trust = *pubName, *trust
+		ver.Publisher = *pubName
+	}
+	if trust != nil {
+		ver.Trust = *trust
 	}
 	if keyID != nil {
 		ver.KeyID = *keyID

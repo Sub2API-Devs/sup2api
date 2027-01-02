@@ -32,15 +32,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/canon"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/platforms"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert"
+	"github.com/Sub2API-Devs/sup2api/sdk/irconv/canon"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/sdk/platforms"
 )
 
 func main() {
 	testdata := flag.String("testdata", "internal/gateway/convert/testdata", "the convert package's testdata directory (the golden samples)")
-	recorded := flag.String("recorded", "../sdk/irconv/canon/testdata/recorded", "the directory of the recorded upstream replies")
+	recorded := flag.String("recorded", "../../sdk/irconv/canon/testdata/recorded", "the directory of the recorded upstream replies")
 	protocol := flag.String("protocol", "", "record only this upstream protocol")
 	only := flag.String("case", "", "only this case")
 	live := flag.String("live", "", "check the golden samples of <from>~<to> against the real upstream")

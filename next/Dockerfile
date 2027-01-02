@@ -1,8 +1,8 @@
 # syntax=docker/dockerfile:1.7
 # =============================================================================
-# sub2api-next image. Build context: next/
+# sub2api-next image. Build context: the repository root
 #
-#   docker build -f next/Dockerfile next/ --build-arg VERSION=0.3.4
+#   docker build -f next/Dockerfile . --build-arg VERSION=0.3.4
 #
 # Stages:
 #   uisrc  - collects only the frontend sources (web/, plugins/*/ui/) so the
@@ -10,16 +10,11 @@
 #   ui     - builds web/ -> server/web/dist and plugins/*/ui/native -> dist
 #            (the plugin UIs build with web/'s toolchain, so web/ must be
 #            there; see deploy/docker/build-ui.sh)
-#   build  - builds server, tools/sub2api-plugin and the plugins; packs and
-#            signs plugins with a dev key and writes the (unsigned) market index
+#   build  - builds server, tools/sub2api-plugin and the plugins; packs
+#            plugins and writes the market index
 #   final  - debian:trixie-slim runtime
 #
-# The dev signing key is generated on first build and kept in a BuildKit cache
-# mount (id=sub2api-next-devkeys) so rebuilds keep the same key and installed
-# plugins stay verifiable. Only the PUBLIC key is copied into the image
-# (/opt/sub2api/market/dev-official.pub); the entrypoint turns it into
-# SUB2API_PLUGIN_OFFICIAL_KEYS unless set. Stacks that serve the bundled
-# market point SUB2API_MARKET_BASE_URL at it.
+# Stacks that serve the bundled market point SUB2API_MARKET_BASE_URL at it.
 # =============================================================================
 
 ARG NODE_IMAGE=node:24
@@ -30,13 +25,15 @@ ARG RUNTIME_IMAGE=debian:trixie-slim
 
 # -----------------------------------------------------------------------------
 FROM ${RUNTIME_IMAGE} AS uisrc
-RUN --mount=type=bind,target=/ctx sh /ctx/deploy/docker/collect-ui.sh /ctx /s
+RUN --mount=type=bind,target=/ctx sh /ctx/next/deploy/docker/collect-ui.sh /ctx/next /s
 
 # -----------------------------------------------------------------------------
 FROM ${NODE_IMAGE} AS ui
 ARG NPM_CONFIG_REGISTRY=
 WORKDIR /src
 COPY --from=uisrc /s/ /src/
+# next/ is /src: the modules beside it are at ../ of it, as in the repository.
+COPY sdk/permvectors/vectors.json /sdk/permvectors/
 RUN --mount=type=cache,id=sub2api-next-npm,target=/root/.npm \
     sh /src/deploy/docker/build-ui.sh /src /out
 
@@ -46,17 +43,17 @@ ARG TARGETOS=linux
 ARG TARGETARCH=amd64
 ARG VERSION=0.3.38
 ARG GOPROXY=
-ARG REQUIRE_EXISTING_DEV_KEY=0
 ARG BUILD_MAX_PROCS=
 ENV CGO_ENABLED=0 GOFLAGS=-buildvcs=false
 WORKDIR /src
-COPY . .
+COPY next/ .
+COPY sdk /sdk
+COPY runtime-contract /runtime-contract
 COPY --from=ui /out/ /src/
 RUN --mount=type=cache,id=sub2api-next-gomod,target=/go/pkg/mod \
     --mount=type=cache,id=sub2api-next-gobuild,target=/root/.cache/go-build \
-    --mount=type=cache,id=sub2api-next-devkeys,target=/devkeys \
     if [ -n "${GOPROXY}" ]; then export GOPROXY="${GOPROXY}"; fi && \
-    TARGETOS="${TARGETOS}" TARGETARCH="${TARGETARCH}" VERSION="${VERSION}" REQUIRE_EXISTING_DEV_KEY="${REQUIRE_EXISTING_DEV_KEY}" BUILD_MAX_PROCS="${BUILD_MAX_PROCS}" sh deploy/docker/build-go.sh /src /out /devkeys
+    TARGETOS="${TARGETOS}" TARGETARCH="${TARGETARCH}" VERSION="${VERSION}" BUILD_MAX_PROCS="${BUILD_MAX_PROCS}" sh deploy/docker/build-go.sh /src /out
 
 # -----------------------------------------------------------------------------
 FROM ${RUNTIME_IMAGE}
@@ -76,7 +73,7 @@ RUN apt-get update \
 COPY --from=build /out/bin/ /usr/local/bin/
 COPY --from=build /out/market/ /opt/sub2api/market/
 COPY --from=build /out/builtin/ /opt/sub2api/builtin/
-COPY --chmod=0755 deploy/docker/entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+COPY --chmod=0755 next/deploy/docker/entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
 ENV SUB2API_HTTP_ADDR=:8080 \
     SUB2API_PLUGIN_DIR=/var/lib/sub2api/plugins

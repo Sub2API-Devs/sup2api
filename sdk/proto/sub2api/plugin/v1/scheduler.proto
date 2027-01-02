@@ -1,0 +1,74 @@
+syntax = "proto3";
+
+package sub2api.plugin.v1;
+
+import "sub2api/plugin/v1/common.proto";
+import "sub2api/plugin/v1/platform.proto";
+
+option go_package = "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1;pluginv1";
+
+// SchedulerService lets a plugin take part in gateway scheduling. Each rpc is
+// a separate capability; a plugin implements only the ones it declares.
+// Plugins take no part in sticky sessions: the core and the administrator
+// own the rules and the session values (CONTRACTS §5.6).
+service SchedulerService {
+  // RankAccounts ("scheduler.rank.v1", optional) lets a plugin rewrite the
+  // scheduling parameters of the candidate accounts of one request. The host
+  // only calls it for requests that did not hit a sticky binding, and applies
+  // its own scheduling (priority groups, weighted random, concurrency slots,
+  // rate limits, cooldown) to the rewritten values afterwards.
+  // Hot path: the host applies a timeout and falls back to the accounts' own
+  // values on error.
+  rpc RankAccounts(RankAccountsRequest) returns (RankAccountsResponse);
+}
+
+message RankAccountsRequest {
+  RequestMeta meta = 1;
+  // Candidates are the accounts that may serve this request, after the host
+  // filtered out disabled, cooling down and non-matching ones.
+  repeated RankCandidate candidates = 2;
+}
+
+message RankCandidate {
+  int64 account_id = 1;
+  string name = 2;
+  string account_type = 3;
+  // Plugin key declaring the account type.
+  string type_plugin_key = 4;
+  // The account's current priority, higher is picked first (0-1000000).
+  int32 priority = 5;
+  // The account's current weight; the host guarantees it is normalized to
+  // 1-1000.
+  int32 weight = 6;
+  // The account's quota as the core last observed it, read from memory. Empty
+  // when none is known. Never fresh enough to refuse an account by: only the
+  // availability check does that.
+  AccountQuotaSnapshot quota = 7;
+}
+
+message RankAccountsResponse {
+  // Only the accounts to rewrite need to be listed; a candidate left out
+  // keeps the priority and weight of the account itself.
+  repeated RankedAccount accounts = 1;
+}
+
+message RankedAccount {
+  int64 account_id = 1;
+  // priority and weight are both final values, not deltas: an account listed
+  // here must carry both, so a plugin that only wants to change one of them
+  // echoes the other value back as it was received in RankCandidate. There is
+  // no presence tracking, and 0 is not "unset": weight = 0 means the account
+  // is not used for this request.
+  int32 priority = 2;
+  int32 weight = 3;
+  // load is the account's current utilization as a percentage (0–100,
+  // default 0). The host lowers the account's chance in proportion to it:
+  // effective_weight = max(1, weight * (100 - load)), with every candidate of
+  // the request scaled by the same 100, so a load never takes an account out
+  // of the request (weight 0 does). A load of 0 leaves the chance unchanged, and
+  // the highest load of the plugins counts. Load is independent of the
+  // weight field: the plugin sets both, and the host applies the reduction
+  // afterwards so the weight value the plugin returns is always the baseline,
+  // not already discounted.
+  int32 load = 4;
+}

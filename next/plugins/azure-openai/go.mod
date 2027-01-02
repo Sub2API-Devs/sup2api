@@ -2,11 +2,11 @@ module github.com/Sub2API-Devs/sup2api/next/plugins/azure-openai
 
 go 1.27
 
-require github.com/Sub2API-Devs/sup2api/next/sdk v0.0.0
+require github.com/Sub2API-Devs/sup2api/sdk v0.0.0
 
 require (
 	github.com/Masterminds/semver/v3 v3.5.0 // indirect
-	github.com/Sub2API-Devs/sup2api/next/runtime-contract v0.0.0 // indirect
+	github.com/Sub2API-Devs/sup2api/runtime-contract v0.3.38 // indirect
 	github.com/fatih/color v1.13.0 // indirect
 	github.com/fergusstrange/embedded-postgres v1.34.0 // indirect
 	github.com/golang/protobuf v1.5.4 // indirect
@@ -40,6 +40,6 @@ require (
 	gorm.io/gorm v1.31.2 // indirect
 )
 
-replace github.com/Sub2API-Devs/sup2api/next/sdk => ../../sdk
+replace github.com/Sub2API-Devs/sup2api/sdk => ../../../sdk
 
-replace github.com/Sub2API-Devs/sup2api/next/runtime-contract => ../../runtime-contract
+replace github.com/Sub2API-Devs/sup2api/runtime-contract => ../../../runtime-contract

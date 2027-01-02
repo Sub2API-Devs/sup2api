@@ -3,7 +3,7 @@ package usagerules
 import (
 	"testing"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
 func TestReviewStringFactPreservesEscapesAndRejectsInvalidUpdates(t *testing.T) {

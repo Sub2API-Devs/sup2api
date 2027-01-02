@@ -1,0 +1,4 @@
+-- sql
+SELECT EXISTS (SELECT 1 FROM "plugins" WHERE builtin AND NOT (key = ANY($1)))
+-- vars
+$1 store.Strings [anthropic openai]

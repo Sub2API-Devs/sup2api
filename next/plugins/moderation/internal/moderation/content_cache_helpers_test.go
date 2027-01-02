@@ -11,7 +11,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/pluginsdktest"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/pluginsdktest"
 )
 
 // What the tests of cached content (oversized texts, URL images, post jobs)

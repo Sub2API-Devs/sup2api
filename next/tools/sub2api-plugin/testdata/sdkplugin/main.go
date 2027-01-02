@@ -2,7 +2,7 @@
 // only through the SDK's stable packages (TestBuildWarnsOfCanonImports).
 package main
 
-import "github.com/Sub2API-Devs/sup2api/next/sdk/irconv/irwire"
+import "github.com/Sub2API-Devs/sup2api/sdk/irconv/irwire"
 
 var _ = irwire.EncodeLosses
 

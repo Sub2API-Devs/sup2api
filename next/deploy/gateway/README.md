@@ -1,36 +1,28 @@
 # 网关托管的主节点优先升级
 
-> 状态：生产环境（`server` + `dmit` 双节点集群与 `ec2pool` 独立集群，现运行核心 `0.3.x`）均采用网关托管部署，各环境部署记录见 [ovh/README.md](ovh/README.md)、[clicodeplus/README.md](clicodeplus/README.md) 与 [ec2pool/README.md](ec2pool/README.md)。组件源码、构建入口和命令统一使用 `gateway`。为兼容已有部署，容器仍读取 `/etc/sub2api/shell.json`，现有管理 socket、数据库字段及协议名称保持兼容。从早期 mTLS/`allowed_peers` 网关迁移须先人工更新全部网关。
+> 线上的双节点集群和单节点环境都采用网关托管部署，具体记录见内部部署记录。组件源码、构建入口和命令统一使用 `gateway`。为兼容已有部署，容器仍读取 `/etc/sub2api/shell.json`，现有管理 socket、数据库字段及协议名称保持兼容。从早期 mTLS/`allowed_peers` 网关迁移须先人工更新全部网关。
 
 本入口适用于 Linux、共享 PostgreSQL 和 Redis 的集群。网关监听公网入口并管理本机核心进程，核心只监听回环地址。节点间通过HTTPS传输，并使用Redis中每节点一份的可复用密钥鉴权。每个节点运行自己的核心及插件，不通过远程RPC代替插件运行。
 
 升级允许短暂停机：所有从节点先转发到主节点并停止核心，随后主节点停止、执行迁移并启动目标版本。主节点就绪后恢复服务；从节点在后台逐个更新，核心及插件就绪后恢复本地服务。主节点停机期间所有入口返回 503，管理页面也暂时不可用；网关及其本机管理 socket 保持在线。
 
-核心发布清单不签名，按摘要校验；内置插件包仍用插件签名密钥签名。核心替换不会覆盖数据库中已安装、停用或已删除的插件状态。新版本必须包含实际可执行的数据迁移和旧任务兼容逻辑，停机并不自动转换任务数据。
+核心发布清单与内置插件包均不签名，分别按清单摘要与数据库记录的 `package_sha256` 校验（CONTRACTS §102.10、§182）。核心替换不会覆盖数据库中已安装、停用或已删除的插件状态。新版本必须包含实际可执行的数据迁移和旧任务兼容逻辑，停机并不自动转换任务数据。
 
 ## 构建与发布
 
 正式发布由 GitHub Actions 完成：推 tag `core-v<X.Y.Z>` 或 `gateway-v<X.Y.Z>`，流水线构建、打包并发布 GitHub Release，节点经更新源检测并一键更新（见 [github/README.md](github/README.md) 与下文“更新源与一键更新”）。本节其余内容是不经 GitHub 的离线、手工发布。
 
-从 `next/` 构建网关镜像（`--build-arg VERSION=<X.Y.Z>` 写入网关版本，不传时为 `0.0.0-dev`）：
+在仓库根目录构建网关镜像（`--build-arg VERSION=<X.Y.Z>` 写入网关版本，不传时为 `0.0.0-dev`）：
 
 ```sh
-docker build -f deploy/gateway/Dockerfile --build-arg VERSION=X.Y.Z -t sup2api-gateway:local .
+docker build -f next/deploy/gateway/Dockerfile --build-arg VERSION=X.Y.Z -t sup2api-gateway:local .
 ```
 
 网关镜像不包含业务核心。现有 `next/Dockerfile` 的 `build` 阶段继续用于构建带控制台的核心和插件；取出 `/out/bin/` 和需要随首装提供的 `/out/builtin/`，组成独立的暂存目录。不要把市场缓存、私钥或构建目录放入暂存目录。
 
-暂存目录的 `bin/` 只放核心二进制 `sub2api`。核心构建不编译 Rust，不需要 cargo、QEMU 或 buildx：`next/Dockerfile` 没有 `grok-cli-bins` 阶段，`deploy/docker/build-go.sh` 也不再读取 `GROK_CLI_BINS_DIR`、`GROK_CLI_BIN`。内置插件包里都没有辅助 CLI；以后若有插件在清单里声明 `exec` `scope.binaries`，缺少目标架构二进制或文件为空时，`sub2api-plugin pack --require-exec-helpers` 与 `sub2api-release pack` 仍会拒绝打包（CONTRACTS §143）。
+暂存目录的 `bin/` 只放核心二进制 `sub2api`。核心构建不编译 Rust，不需要 cargo、QEMU 或 buildx。内置插件包里都没有辅助 CLI；以后若有插件在清单里声明 `exec` `scope.binaries`，缺少目标架构二进制或文件为空时，`sub2api-plugin pack --require-exec-helpers` 与 `sub2api-release pack` 仍会拒绝打包（CONTRACTS §143）。
 
-`codex`（0.9.0 起）、`grok_build`（0.4.0 起）与 `antigravity`（0.1.0 起）都是零 `exec`/`net.direct` 的薄适配插件，请求分别交给独立单实例服务 `codex-hub`（默认 `:18900`）、`grok-hub`（默认 `:18910`）与 `antigravity-hub`（默认 `:18920`）。三个服务都不在核心发布包里，要单独构建和部署，构建上下文都是 `next/`（构建 `codex-hub`、`grok-hub` 需能访问 crates.io，`antigravity-hub` 镜像构建需下载官方 `agy` CLI）：
-
-| 服务 | 上游传输 / 子进程 | 镜像 | 只导出二进制时加 |
-|---|---|---|---|
-| `codex-hub` | 内嵌 `sub2api-codex-cli`（仅 `linux/amd64`） | `docker build --build-arg REVISION=$(git rev-parse HEAD) -f next/hubs/codex/Dockerfile next/ -t codex-hub:latest` | `--target codex-hub-bin --output type=local,dest=<目录>` |
-| `grok-hub` | 内嵌 `sub2api-grok-cli`（仅 `linux/amd64`） | `docker build --build-arg REVISION=$(git rev-parse HEAD) -f next/hubs/grok/Dockerfile next/ -t grok-hub:latest` | `--target grok-hub-bin --output type=local,dest=<目录>` |
-| `antigravity-hub` | 镜像内置官方 `/usr/local/bin/agy` 子进程 | `docker build --build-arg REVISION=$(git rev-parse HEAD) -f next/hubs/antigravity/Dockerfile next/ -t antigravity-hub:latest` | `--target antigravity-hub-bin --output type=local,dest=<目录>`（仅导出 Go 服务二进制，宿主机需另装官方 `agy`） |
-
-`sub2api-codex-cli` 在 Linux 下从源码静态编译 OpenSSL，没有缓存时构建较久（`PLUGIN-CODEX.md` 第 2.1 节）。`sub2api-grok-cli` 用纯 `rustls`，只动态链接 glibc；两者的构建镜像都是 Debian bookworm，导出的二进制要求宿主机 glibc 不低于 2.36。`grok-hub` 与 `antigravity-hub` 的环境变量、部署与升级顺序分别见 `PLUGIN-GROK-BUILD.md` 第 2、4 节与 `PLUGIN-ANTIGRAVITY.md`（CONTRACTS §179–§181）：**先部署并配置好对应的独立 Hub，再在插件设置中填入地址与管理密钥**。
+三套独立 Hub 与 `codex`、`grok_build`、`antigravity` 插件已移到私有仓库，核心发布包里不带它们，构建与部署方法见那里的文档。
 
 在可信 Linux 构建机安装 `sub2api-release`（`go build ./gateway/cmd/sub2api-release`），然后打包：
 
@@ -138,7 +130,7 @@ sub2api-release mirror --github owner/repo --tags core-v0.1.293,gateway-v0.1.136
 
 容器每次启动先运行镜像自带的网关：`current` 指向更高的已安装版本时，它校验该二进制的 sha256 后 exec 过去（环境变量 `SUB2API_GATEWAY_HANDOFF` 记被交接的版本）。`current` 损坏、摘要不符、版本不比镜像新、或该版本连续 3 次启动都没走到服务时，记 WARN 并用镜像自带的网关服务。确认新网关后只保留 `current` 与 `previous` 两个版本。`sub2api-gateway yield-status` 显示在跑的 `gateway_version` 与镜像自带的 `bundled_version`；`sub2api-gateway version` 打印二进制版本。
 
-**插件签名密钥**（核心发布用它重签内置插件）只放在 GitHub 仓库的环境 `release` 里：Secret `SUB2API_PLUGIN_SIGNING_KEY`、Variable `SUB2API_PLUGIN_KEY_ID`（配置方法见 [github/README.md](github/README.md)）。私钥不进仓库、不上节点，不要在终端、日志或工单里输出。发布清单不签名，没有发布密钥。
+**发布与插件均无签名密钥**：核心发布清单、网关发布清单与内置插件包都不签名（按清单与数据库 `sha256` 校验，见 [github/README.md](github/README.md) 与 CONTRACTS §102.10、§182），GitHub 环境 `release` 只需配置审批人，不需要配置任何签名密钥。
 
 **从网关 0.1.135 过渡**：0.1.135 及更早的网关只认签名清单，装不了不签名的发布，所以第一次换上不验签的网关必须手动换镜像，而且只能换到 0.1.136（它负责转换旧的签名发布记录，0.1.137 起不再带这段转换）（见下文“升级和恢复”最后一段），之后核心与网关都能一键更新。混跑期间新旧网关都不要导入或应用更新；基线换成不签名的核心之后，网关不能再回到 0.1.135。
 
@@ -211,8 +203,8 @@ docker compose exec node-a sub2api-gateway enable-node -id node-b
 
 ## 自动验证入口
 
-`go test -race ./gateway/... ./runtime-contract/... ./server/internal/app/...` 执行基础测试。设置 `TEST_DATABASE_URL`、`TEST_REDIS_URL` 可运行真实持久化/锁测试；Linux 下再设置 `TEST_CORE_V1`、`TEST_CORE_V2` 指向两个不同源快照构建的核心，执行 `TestRealCoreRollingUpgrade`。该测试需测试数据库用户具备 CREATEDB，仅使用隔离测试环境。
+`go test -race ./gateway/... ../runtime-contract/... ./server/internal/app/...` 执行基础测试。设置 `TEST_DATABASE_URL`、`TEST_REDIS_URL` 可运行真实持久化/锁测试；Linux 下再设置 `TEST_CORE_V1`、`TEST_CORE_V2` 指向两个不同源快照构建的核心，执行 `TestRealCoreRollingUpgrade`。该测试需测试数据库用户具备 CREATEDB，仅使用隔离测试环境。
 
-`TEST_SHELL_NODES=3` 可追加三节点验证。设置 `TEST_BUILTIN_DIR`（包含已签名 `.s2plugin`）和 `TEST_BUILTIN_KEY=keyId=base64-public-key` 后，会首装真实插件并验证升级前后插件批准版本/状态不变。`TEST_EXPECT_MIGRATION` 填写只加在 R2 独立源码副本中的测试迁移文件名（该迁移须创建只有一行的 `managed_upgrade_probe` 表），测试会确认它只应用一次。默认保留插件安全隔离；仅在明确不验证沙箱的环境中才使用 `TEST_PLUGIN_DEV_MODE`。再设置 `TEST_MOCK_URL`（用 `deploy/mock-upstream` 启动的模拟上游，核心须能访问）并让 R2 测试迁移包含 `pg_sleep`，会运行 `TestRealCoreFaultsDuringPrimaryFirstUpgrade`：网关重启、新节点加入、迁移中断、Redis 断连、跨停机的异步视频任务与跨登记过期的 SSE。
+`TEST_SHELL_NODES=3` 可追加三节点验证。设置 `TEST_BUILTIN_DIR`（包含 `.s2plugin`）后，会首装真实插件并验证升级前后插件批准版本/状态不变。`TEST_EXPECT_MIGRATION` 填写只加在 R2 独立源码副本中的测试迁移文件名（该迁移须创建只有一行的 `managed_upgrade_probe` 表），测试会确认它只应用一次。默认保留插件安全隔离；仅在明确不验证沙箱的环境中才使用 `TEST_PLUGIN_DEV_MODE`。再设置 `TEST_MOCK_URL`（用 `deploy/mock-upstream` 启动的模拟上游，核心须能访问）并让 R2 测试迁移包含 `pg_sleep`，会运行 `TestRealCoreFaultsDuringPrimaryFirstUpgrade`：网关重启、新节点加入、迁移中断、Redis 断连、跨停机的异步视频任务与跨登记过期的 SSE。
 
-全部 `TestRealCore*` 的准备与环境变量以 [check.sh](../ci/check.sh) 的 `plugins`、`realcore` 两步为准：两个核心的版本号（`-X main.Version`，R1 `0.3.900`、R2 `0.3.901`）须落在内置插件的 `hostCompat`（`>=0.3.0 <0.4.0`）里，否则核心拒装它们；R2 另带 `TEST_BUILTIN_NEXT_DIR` 里 dynweight 的升级夹具 `0.9.4-test`（`plugins/dynweight/testdata/upgrade`，迁移 0004）；插件包测试还要 `TEST_UPLOAD_PACKAGE`（带原生 UI 的 guard）、`TEST_MARKET_DIR`（包与 `index --dev` 生成的不签名索引）。测试数据库用户要有 CREATEROLE（或是超级用户），PostgreSQL 16 及以上：核心给每个用数据库的插件建自己的数据库身份，没有 CREATEROLE 时 dynweight、guard 等迁移失败，报 `plugin_db_isolation_unavailable`（CONTRACTS §130.1）。测试自己 `CREATE DATABASE`，所以这个用户是测试库的属主，核心启动时能收回 PUBLIC 的 `TEMPORARY`；`pg_hba.conf` 还要允许插件身份 `plg<库OID>_*` 以密码登录测试库。Redis 可带密码（`redis://:密码@主机:端口/0`）。
+全部 `TestRealCore*` 的准备与环境变量以 [check.sh](../ci/check.sh) 的 `plugins`、`realcore` 两步为准：两个核心的版本号（`-X main.Version`，R1 `0.3.900`、R2 `0.3.901`）须落在内置插件的 `hostCompat`（`>=0.3.0 <0.4.0`）里，否则核心拒装它们；R2 另带 `TEST_BUILTIN_NEXT_DIR` 里 dynweight 的升级夹具 `0.9.5-test`（`plugins/dynweight/testdata/upgrade`，迁移 0004）；插件包测试还要 `TEST_UPLOAD_PACKAGE`（带原生 UI 的 guard）、`TEST_MARKET_DIR`（包与 `index --dev` 生成的不签名索引）。测试数据库用户要有 CREATEROLE（或是超级用户），PostgreSQL 16 及以上：核心给每个用数据库的插件建自己的数据库身份，没有 CREATEROLE 时 dynweight、guard 等迁移失败，报 `plugin_db_isolation_unavailable`（CONTRACTS §130.1）。测试自己 `CREATE DATABASE`，所以这个用户是测试库的属主，核心启动时能收回 PUBLIC 的 `TEMPORARY`；`pg_hba.conf` 还要允许插件身份 `plg<库OID>_*` 以密码登录测试库。Redis 可带密码（`redis://:密码@主机:端口/0`）。

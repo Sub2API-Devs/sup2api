@@ -1,6 +1,6 @@
 # 计费压测（#50）
 
-验证“取消预扣、缓存余额准入、每个请求一条自动提交的记账语句”（CONTRACTS §63.7、§165）在高流量下不出 503、账对得上。方法与通过标准来自讨论串 #50 定稿设计 §6.3。
+验证“取消预扣、缓存余额准入、每个请求一条自动提交的记账语句”（CONTRACTS §63.7、§165）在高流量下不出 503、账对得上。
 
 **不要在生产库上跑任何一步。** 用与线上同规格的 PostgreSQL（Supabase 分支库、同规格实例）或本地库。
 
@@ -63,11 +63,11 @@
 
   ```sh
   PG_UPSTREAM=<pg>:5432 PG_ONE_WAY_MS=3 docker compose -f toxiproxy/compose.yml up -d            # server 场景，R ≈ 6ms
-  PG_UPSTREAM=<pg>:5432 PG_UP_MS=15 PG_DOWN_MS=14 docker compose -f toxiproxy/compose.yml up -d  # dmit 场景，R ≈ 29ms
+  PG_UPSTREAM=<pg>:5432 PG_UP_MS=15 PG_DOWN_MS=14 docker compose -f toxiproxy/compose.yml up -d  # 跨机房从节点场景，R ≈ 29ms
   ```
 
 - 核心：`SUB2API_PG_MAX_CONNS=32`、`SUB2API_BILLING_WORKERS=16`；压测用户的并发上限 ≥ 每秒请求数 × 平均时长（2 万 RPM、2 秒 → 至少 700），余额充足，透支上限按需要设置；
-- 对照组（#50 合入前的历史基线）：取消预扣之前的旧构建（带预扣；现行 `develop` 已在 #50 与核心迁移 0137 删除预扣），同样的环境。
+- 对照组（#50 合入前的历史基线）：取消预扣之前的旧构建（带预扣；现行 `develop` 已由核心迁移 0137 删除预扣），同样的环境。
 
 场景（`k6 run -e BASE_URL=... -e API_KEY=sk-... ... k6/billing.js`）：
 
@@ -86,7 +86,7 @@
 
 ### 本机跑（没有 Docker）
 
-2026-12-13 的本地压测就是这样跑的（结果见讨论串 #50 的 loadtest-report.md）：
+2026-12-13 的本地压测就是这样跑的：
 
 1. PostgreSQL 16：`initdb` 一个新库，`fsync=on`、`synchronous_commit=on`、`shared_preload_libraries=pg_stat_statements`、`max_connections=400`；Valkey：`valkey-server --port <端口> --save ''`。
 2. toxiproxy：从 GitHub Release 下 `toxiproxy-server` 单文件，`toxiproxy-cli create -l 127.0.0.1:<代理端口> -u 127.0.0.1:<PG 端口> pg`；`local/lat.sh <单向 ms>` 设两个方向的延迟（`TOXI` 指 API 地址）。
@@ -128,7 +128,7 @@
 | 文件 | 用途 |
 |---|---|
 | `chain/env.sh` | 端口、目录和库名，全部可用环境变量覆盖 |
-| `chain/build.sh <名字> [<next 目录>]` | 从任意检出构建核心和签名的插件包，放在 `$LT_HOME/build/<名字>`；用 `go build -overlay` 加一个 pprof 监听，不改产品代码 |
+| `chain/build.sh <名字> [<next 目录>]` | 从任意检出构建核心和插件包，放在 `$LT_HOME/build/<名字>`；用 `go build -overlay` 加一个 pprof 监听，不改产品代码 |
 | `chain/stack.sh up\|nodes\|down\|status` | 起停 PostgreSQL（`sdk/testpg` 的二进制，独立数据目录，`fsync=on`）、Valkey、mock、两个核心；每个构建用自己的库 `lt_<名字>`；`nodes` 会清空 Valkey |
 | `chain/fixture.sh` | 分组、用户、Key（SQL），账号（控制台 API），场景成员关系；可重复执行 |
 | `chain/run.sh <标签> <场景> <RPM>` | 跑一级：爬坡、保持、采样、pprof、等积压清空、对账；`mock` 场景绕过核心直接打 mock |
@@ -151,7 +151,7 @@
 ```sh
 export LT_HOME=$HOME/lt-chain            # 放在真实磁盘上，不要放内存盘
 # 需要 PATH 里有 go、psql、valkey-server、valkey-cli、jq、python3；k6 在 PATH、$LT_HOME/bin/k6 或 K6=<路径>
-# initdb/postgres 默认取 sdk/testpg 下载的那份（没有时先在 next/ 下 go run ./sdk/testpg/cmd/testpg start），或设 PG_BIN
+# initdb/postgres 默认取 sdk/testpg 下载的那份（没有时先在 next/ 下 go run ../sdk/testpg/cmd/testpg start），或设 PG_BIN
 cd next/deploy/loadtest/chain
 bash build.sh base && bash stack.sh up && bash fixture.sh
 bash run.sh mock-100k mock 100000        # 先确认发生器和 mock 撑得住

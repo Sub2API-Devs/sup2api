@@ -1,5 +1,6 @@
 # syntax=docker/dockerfile:1.7
-# Build from next/: docker build -f deploy/gateway/Dockerfile -t sup2api-gateway .
+# Build from the repository root:
+#   docker build -f next/deploy/gateway/Dockerfile -t sup2api-gateway .
 # The build stage cross-compiles for the target platform; --target binaries
 # exports only the two binaries (the release workflow archives them).
 # Same pinned compiler as next/Dockerfile.
@@ -12,8 +13,8 @@ ARG TARGETOS
 ARG TARGETARCH
 ENV CGO_ENABLED=0 GOWORK=off GOMAXPROCS=${BUILD_MAX_PROCS} GOFLAGS=-p=${BUILD_MAX_PROCS} GOOS=${TARGETOS} GOARCH=${TARGETARCH}
 WORKDIR /src
-COPY runtime-contract ./runtime-contract
-COPY gateway ./gateway
+COPY runtime-contract /runtime-contract
+COPY next/gateway ./gateway
 WORKDIR /src/gateway
 RUN --mount=type=cache,id=sub2api-next-gomod,target=/go/pkg/mod \
     --mount=type=cache,id=sub2api-next-gobuild,target=/root/.cache/go-build \

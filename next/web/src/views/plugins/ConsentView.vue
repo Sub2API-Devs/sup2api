@@ -17,7 +17,6 @@ import ProvidesSummary from './consent/ProvidesSummary.vue'
 import HostPermissionTable from './consent/HostPermissionTable.vue'
 import type { HPRow } from './consent/hostPermission'
 import { useConsentLabels } from './consent/hostPermission'
-import { useOptionalT } from '@/composables/optionalText'
 import { permissionFate, useConsentMatrix } from './consent/consentMatrix'
 import ConsentNeed from './consent/ConsentNeed.vue'
 import UpgradePermissionChanges from './consent/UpgradePermissionChanges.vue'
@@ -39,13 +38,13 @@ import { confirmDiscard } from '@/composables/confirmDiscard'
 import { P } from '@/generated/permissions'
 
 const { t } = useI18n()
-const tr = useOptionalT()
 const auth = useAuthStore()
 
 const { source, review, loading, failure, busy, settled, isUpgrade, load, approve, reject, cancel } = useConsentTarget()
 const showMissing = ref(false)
 /** A market install: the channel and index entry its source check shows. */
 const origin = useMarketOrigin(source.market)
+const isManual = computed(() => !source.market && review.value?.signature_status !== 'indexed')
 
 const checked = reactive<Record<string, boolean>>({})
 const consent = useConsentMatrix(review)
@@ -96,7 +95,7 @@ const rows = computed<HPRow[]>(() => {
       // The server carries over a grant that already covers the request (consent.go decide).
       const carried = !!r.diff && hp.current_status === 'granted' && !diffTag
       const required = requiredPermsOf(hp, risk)
-      const lacking = carried ? undefined : required.find((p) => !auth.hasDynamic(p))
+      const lacking = r.consent_status === 'approved' || carried ? undefined : required.find((p) => !auth.hasDynamic(p))
       // A revoked low-risk permission is not granted automatically: it is sent only when ticked.
       const locked = risk === 'low' && !hp.revoked
       return { ...hp, risk, requiredPerm: lacking ?? required[0] ?? null, allowed: !lacking, locked, diffTag, carried }
@@ -141,16 +140,9 @@ const choicesUnsaved = computed(() => review.value?.consent_status === 'approved
 const otherWarnings = computed(() => asArray<ConverterWarning>(review.value?.warnings).filter((w) => w.code !== 'converter_duplicate'))
 const missingRequired = computed(() => rows.value.filter((r) => !r.optional && !checked[r.id]))
 const blockedByPermission = computed(() => rows.value.filter((r) => !r.optional && !r.allowed))
-// A market install is vouched for by its index, not its signature (CONTRACTS §136).
-const signatureOk = computed(() => ['valid', 'indexed'].includes(review.value?.signature_status ?? ''))
 // Grants to roles the caller may not name go to a super admin's review instead of blocking (D2).
 const canSubmit = computed(() => !!review.value && review.value.host_compat_ok !== false && blockedByPermission.value.length === 0 && !needsAck.value && !lacksAnswerGrant.value && !needsAnswerAck.value)
 const { colon, hpLabel } = useConsentLabels()
-
-function sigLabel(s: string | undefined): string {
-  const v = s || 'unknown'
-  return tr(`plugins.signature.${v}`, undefined, v)
-}
 
 // ------------------------------------------------------------------ "provides" formatting
 
@@ -210,14 +202,11 @@ onMounted(() => Promise.all([load(), origin.load()]))
               <span v-if="review.upgrade_from" class="font-mono text-sm" data-testid="consent-version-change">v{{ review.upgrade_from }} → <b class="text-warning-700 dark:text-warning-300">v{{ review.version }}</b></span>
             </div>
             <div class="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
-              <span class="inline-flex items-center gap-2">
+              <span class="inline-flex flex-wrap items-center gap-2">
                 <SHint inline>{{ t('plugins.publisher') }}</SHint>
                 <span class="font-medium">{{ review.publisher || '—' }}</span>
-                <TrustBadge :trust="review.trust" />
-              </span>
-              <span class="inline-flex items-center gap-1.5">
-                <SIcon :name="signatureOk ? 'check' : 'warning'" class="h-4 w-4" :class="signatureOk ? 'text-emerald-500' : 'text-red-500'" />
-                <span :class="signatureOk ? '' : 'font-medium text-red-600 dark:text-red-400'">{{ t('plugins.consent.signature') }}{{ colon }}{{ sigLabel(review.signature_status) }}</span>
+                <TrustBadge v-if="!isManual" :trust="review.trust" />
+                <SHint v-else inline data-testid="consent-publisher-unverified">（{{ t('market.origin.publisherUnverified') }}）</SHint>
               </span>
               <span class="inline-flex items-center gap-1.5">
                 <SIcon :name="review.host_compat_ok ? 'check' : 'x'" class="h-4 w-4" :class="review.host_compat_ok ? 'text-emerald-500' : 'text-red-500'" />
@@ -230,7 +219,7 @@ onMounted(() => Promise.all([load(), origin.load()]))
           </div>
         </div>
       </SCard>
-      <SourceCheck v-if="source.market" :review="review" :origin="origin.origin.value" :version="origin.version.value" />
+      <SourceCheck :review="review" :origin="source.market ? origin.origin.value : null" :version="source.market ? origin.version.value : undefined" :manual="isManual" />
       <InstallSteps v-if="!source.reject" :upgrade="isUpgrade" :version="review.version" :from="review.upgrade_from" :approved="review.consent_status === 'approved'" />
 
       <!-- warnings -->
@@ -239,9 +228,6 @@ onMounted(() => Promise.all([load(), origin.load()]))
       </SAlert>
       <SAlert v-if="review.request_access" :title="t('plugins.consent.requestAccessTitle')" class="mt-4" data-testid="consent-request-access">
         {{ lt(review.request_access) }}
-      </SAlert>
-      <SAlert v-if="!signatureOk" tone="warning" :title="t('plugins.consent.signatureWarnTitle', { status: sigLabel(review.signature_status) })" class="mt-4">
-        {{ t('plugins.consent.signatureWarnBody') }}
       </SAlert>
 
       <!-- upgrade diff -->

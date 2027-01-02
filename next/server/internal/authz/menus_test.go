@@ -7,9 +7,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/testutil"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
 // testMenuRoutes stands in for the route table (httpapi.RouteKeys) the app
@@ -22,7 +22,7 @@ func testMenuRoutes(id string) ([]string, bool) {
 		"GET /account-usage/overview": {"usage:account:read"}, "GET /account-usage": {"usage:account:read"},
 		"GET /accounts": {"account:read"}, "GET /proxies": {"proxy:read"}, "GET /ledger": {"balance:all:read"},
 		"GET /users": {"user:read"}, "GET /segments": {"segment:read"}, "GET /roles": {"role:read"},
-		"GET /plugins": {"plugin:read"}, "GET /protocols": {"plugin:read"}, "GET /market/plugins": {"plugin:market:read"}, "GET /publishers": {"publisher:read"},
+		"GET /plugins": {"plugin:read"}, "GET /protocols": {"plugin:read"}, "GET /market/plugins": {"plugin:market:read"},
 		"GET /nodes": {"node:read"}, "GET /system/tasks": {"task:read"}, "GET /system/upgrades": {"system:update:read"},
 		"GET /audit-logs": {"audit:read"}, "GET /settings/gateway": {"settings:read"}, "GET /sticky-rules": {"sticky:read"},
 		"GET /groups": {"group:read"}, "GET /prices": {"price:read"}, "GET /me/balance": {"balance:self:read"},

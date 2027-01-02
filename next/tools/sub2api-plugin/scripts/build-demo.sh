@@ -1,14 +1,10 @@
 #!/bin/sh
-# Builds, packs and signs every plugin under next/plugins and writes a local
-# market: the packages and their index.json (CONTRACTS §135).
+# Builds and packs every plugin under next/plugins and writes a local market:
+# the packages and their index.json (CONTRACTS §135).
 # POSIX sh; run from anywhere.
 #
-# Usage: build-demo.sh <outdir> <keydir> <keyid> [publisher]
+# Usage: build-demo.sh <outdir>
 #
-#   <keydir>/<keyid>.key must exist (create it once with
-#   `sub2api-plugin keygen --key-id <keyid> --out <keydir>`); it is reused,
-#   never regenerated. It signs the packages (built-in and uploaded packages
-#   are still verified by signature; the market index is not signed).
 #   Every plugin with a native UI needs its ui/native/dist first
 #   (deploy/docker/build-ui.sh builds them all); pack refuses a missing one.
 #
@@ -19,7 +15,7 @@
 #     every platform built (pack --all-platforms; PLATFORMS below): these are
 #     the built-in packages too (deploy/docker/build-go.sh), not store
 #     packages, which carry one platform each (.github/plugin-release),
-#   <outdir>/anthropic-0.6.5-test.s2plugin, dynweight-0.9.4-test.s2plugin
+#   <outdir>/anthropic-0.6.6-test.s2plugin, dynweight-0.9.5-test.s2plugin
 #     (upgrade test fixtures),
 #   <outdir>/index.json  index v2 of the packages above, built from a
 #     temporary registry (publisher trust official, relative package urls),
@@ -44,25 +40,16 @@
 #                       image build (root, no network). TestDBCheck covers it.
 set -eu
 
-if [ $# -lt 3 ]; then
-  sed -n '2,44p' "$0"
+if [ $# -lt 1 ]; then
+  sed -n '2,40p' "$0"
   exit 2
 fi
 
 OUT=$1
-KEYDIR=$2
-KEYID=$3
-PUBLISHER=${4:-sub2api}
 
 NEXT=$(cd "$(dirname "$0")/../../.." && pwd)
 mkdir -p "$OUT/test"
 OUT=$(cd "$OUT" && pwd)
-KEYDIR=$(cd "$KEYDIR" && pwd)
-KEY="$KEYDIR/$KEYID.key"
-if [ ! -f "$KEY" ]; then
-  echo "missing $KEY; create it with: sub2api-plugin keygen --key-id $KEYID --out $KEYDIR" >&2
-  exit 1
-fi
 
 WORK=$(mktemp -d 2>/dev/null || mktemp -d -t sub2api-plugin)
 trap 'rm -rf "$WORK"' EXIT INT TERM
@@ -110,8 +97,7 @@ package() {
     set -- "$@" --skip-db-check
   fi
   [ -n "$overlay" ] && set -- "$@" --overlay "$overlay"
-  pkg=$("$BIN" "$@")
-  "$BIN" sign --key "$KEY" --key-id "$KEYID" --publisher "$PUBLISHER" "$pkg"
+  "$BIN" "$@" >/dev/null
 }
 
 # The plugins that go into the market are discovered, not listed: every
@@ -150,6 +136,3 @@ package guard guard-test "$OUT/test" testdata/guardtest guardtest
 # so the index works wherever the directory is served.
 "$BIN" registry import --registry "$WORK/registry" --repo touwaeriol/sup2api --trust official "$OUT"/*.s2plugin >/dev/null
 "$BIN" index --dev --registry "$WORK/registry" --out "$OUT/index.json"
-if [ -f "$KEYDIR/$KEYID.pub" ]; then
-  "$BIN" verify --pub "$KEYDIR/$KEYID.pub" "$OUT"/*.s2plugin "$OUT"/test/*.s2plugin
-fi

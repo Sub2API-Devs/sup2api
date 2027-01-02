@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/apikey/apikeytest"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/apikey/apikeytest"
 )
 
 // TestCredentialsRefused: the account form's rules (api_key a non-empty

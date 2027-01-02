@@ -15,11 +15,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/authz/casbinrule"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/perm"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/testutil"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
 // superOnlyKeys are the catalog's super-only permissions, sorted.
@@ -48,7 +48,7 @@ func TestCatalogModuleOrder(t *testing.T) {
 		}
 	}
 	want := []string{"user", "role", "apikey", "group", "segment", "account", "proxy", "price", "balance", "redeem", "topup", "usage", "sticky",
-		"plugin", "publisher", "node", "audit", "task", "gateway", "settings", "system_update"}
+		"plugin", "node", "audit", "task", "gateway", "settings", "system_update"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("modules = %v\nwant %v", got, want)
 	}
@@ -122,7 +122,7 @@ func TestCatalogFlaggedSets(t *testing.T) {
 		"balance:adjust", "balance:adjust:any", "group:manage",
 		"plugin:grant:critical", "plugin:grant:db_schema_unconfined", "plugin:grant:high",
 		"plugin:install", "plugin:manage", "plugin:uninstall",
-		"price:manage", "proxy:manage", "publisher:manage", "redeem:manage",
+		"price:manage", "proxy:manage", "redeem:manage",
 		"role:assign", "role:define", "settings:manage",
 		"system:update:execute", "system:update:recover",
 		"task:manage", "task:run", "topup:manage", "usage:account:read", "usage:settle", "user:delete", "user:password:reset",
@@ -130,11 +130,11 @@ func TestCatalogFlaggedSets(t *testing.T) {
 	wantStepUp := []string{
 		"account:credential:view",
 		"plugin:grant:critical", "plugin:grant:db_schema_unconfined", "plugin:grant:high",
-		"plugin:install", "proxy:manage", "publisher:manage", "settings:manage",
+		"plugin:install", "proxy:manage", "settings:manage",
 		"system:update:execute", "system:update:recover", "user:delete", "user:password:reset",
 	}
 	// Decision D2: what only the super admin holds by default.
-	wantSuper := []string{"balance:adjust:any", "plugin:grant:critical", "plugin:grant:db_schema_unconfined", "publisher:manage", "redeem:manage", "system:update:execute", "system:update:recover"}
+	wantSuper := []string{"balance:adjust:any", "plugin:grant:critical", "plugin:grant:db_schema_unconfined", "redeem:manage", "system:update:execute", "system:update:recover"}
 	slices.Sort(sensitive)
 	slices.Sort(stepUp)
 	if super := superOnlyKeys(); !slices.Equal(super, wantSuper) {

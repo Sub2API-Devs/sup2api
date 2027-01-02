@@ -107,14 +107,15 @@ func TestAPIUploadWithConsent(t *testing.T) {
 }
 
 // The market preview and install with consent download the version and
-// check it against the index, as the install without consent does. The
-// package is not signed: its trust is the index's (CONTRACTS §136), while
-// the same package uploaded by hand is refused.
+// check it against the index, as the install without consent does. Both
+// manual upload preview (SigUnsigned) and market preview (SigIndexed) work
+// without package signatures (CONTRACTS §136).
 func TestAPIMarketWithConsent(t *testing.T) {
 	h, _ := newHarness(t)
 	pkgBytes := pkgtest.Zip(pkgtest.Files(pkgtest.Guard("guard", "0.1.0", "sub2api")))
 	src := h.serveMarket(pkgBytes, "guard", "sub2api", pkg.TrustOfficial)
-	if code, out := h.do("POST", "/plugins/review-upload", "admin", fileBody(t, pkgBytes)); code != 400 {
+	if code, out := h.do("POST", "/plugins/review-upload", "admin", fileBody(t, pkgBytes)); code != 200 ||
+		data(out)["trust"] != pkg.TrustOfficial || data(out)["signature_status"] != pkg.SigUnsigned {
 		t.Fatalf("unsigned upload review = %d %v", code, out)
 	}
 	body := map[string]any{"source_id": src, "publisher": "sub2api", "key": "guard", "version": "0.1.0"}

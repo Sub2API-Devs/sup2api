@@ -14,10 +14,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/authz/casbinrule"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/testutil"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
 // rolePermissionKeys is every grant of a role for every row, removed
@@ -147,8 +147,8 @@ func TestBuiltinRolesEditable(t *testing.T) {
 	opID := roleID(t, s, RoleOperator)
 	// Adding what the admin lacks is a grant beyond it.
 	cur := rolePermissionKeys(t, s, opID)
-	if _, err := s.SetRolePermissions(ctx, admin, opID, append(cur, "publisher:manage"), nil); !isCode(err, "permission_denied") || detail(err, "missing") == nil {
-		t.Fatalf("admin grants publisher:manage to operator: %v", err)
+	if _, err := s.SetRolePermissions(ctx, admin, opID, append(cur, "plugin:grant:critical"), nil); !isCode(err, "permission_denied") || detail(err, "missing") == nil {
+		t.Fatalf("admin grants plugin:grant:critical to operator: %v", err)
 	}
 	// The super admin's access key is refused: it has no assignable list.
 	keyed := core.WithAccessKey(ctx, core.AccessKeyIdentity{UserID: root, Permissions: []string{"role:define", "user:read"}})
@@ -157,7 +157,7 @@ func TestBuiltinRolesEditable(t *testing.T) {
 	}
 	// Once the super admin grants the operator more than the admin holds,
 	// the admin can no longer change or reset it (M5).
-	if _, err := s.SetRolePermissions(ctx, root, opID, append(cur, "publisher:manage"), nil); err != nil {
+	if _, err := s.SetRolePermissions(ctx, root, opID, append(cur, "plugin:grant:critical"), nil); err != nil {
 		t.Fatal(err)
 	}
 	for op, err := range writes(admin, opID, cur) {
@@ -258,10 +258,10 @@ func TestSuperOnlyPermissions(t *testing.T) {
 	}
 	adminID := roleID(t, s, RoleAdmin)
 	cur := rolePermissionKeys(t, s, adminID)
-	if _, err := s.SetRolePermissions(ctx, root, adminID, append(cur, "publisher:manage"), nil); err != nil {
+	if _, err := s.SetRolePermissions(ctx, root, adminID, append(cur, "plugin:grant:critical"), nil); err != nil {
 		t.Fatal(err)
 	}
-	mustCan(t, s, admin, "publisher:manage", true)
+	mustCan(t, s, admin, "plugin:grant:critical", true)
 
 	// A sync leaves what the role holds; a reset takes it back to defaults.
 	if _, err := db.SQL.ExecContext(ctx, `DELETE FROM permissions WHERE key = 'system:update:recover'`); err != nil {
@@ -270,7 +270,7 @@ func TestSuperOnlyPermissions(t *testing.T) {
 	if err := s.SyncCore(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got := holds(RoleAdmin); !slices.Equal(got, []string{"publisher:manage"}) {
+	if got := holds(RoleAdmin); !slices.Equal(got, []string{"plugin:grant:critical"}) {
 		t.Fatalf("admin after a sync that created a super-only permission: %v", got)
 	}
 	if _, err := s.ResetRole(ctx, root, adminID, nil); err != nil {
@@ -279,7 +279,7 @@ func TestSuperOnlyPermissions(t *testing.T) {
 	if got := holds(RoleAdmin); len(got) != 0 {
 		t.Fatalf("admin after a reset: %v", got)
 	}
-	mustCan(t, s, admin, "publisher:manage", false)
+	mustCan(t, s, admin, "plugin:grant:critical", false)
 }
 
 // The operator whitelist (decision D3) is what a reset restores; a sync

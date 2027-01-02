@@ -10,12 +10,12 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
-	"github.com/Sub2API-Devs/sup2api/next/runtime-contract/gormpg"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/audit"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store/model"
+	"github.com/Sub2API-Devs/sup2api/runtime-contract/gormpg"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
 // A plugin key stays with its publisher after an uninstall (audit 2026-10-09
@@ -67,18 +67,23 @@ func retirement(db *gorm.DB, key string) *gorm.DB {
 }
 
 // claimRetiredKey lets a new install of key by publisher proceed when the key
-// was never retired or was retired by the same publisher. A built-in plugin
-// takes its key back: the image decides (the reservation list keeps other
-// publishers off first-party keys).
+// was never retired, was retired without a publisher (legacy unsigned row,
+// bound to publisher on claim), or was retired by the same publisher. A
+// built-in plugin takes its key back: the image decides (the reservation list
+// keeps other publishers off first-party keys).
 func claimRetiredKey(ctx context.Context, tx *gorm.DB, key string, publisher *int64, source string) error {
 	if err := store.RequireTx(tx); err != nil {
 		return err
 	}
 	g := store.G(ctx, tx)
-	other, err := retiredByOther(retirement(g, key).Clauses(store.ForUpdate()), publisher)
+	other, claim, err := retiredState(retirement(g, key).Clauses(store.ForUpdate()), publisher)
 	switch {
-	case err != nil || !other:
+	case err != nil:
 		return err
+	case claim && publisher != nil:
+		return retirement(g, key).Where("publisher_id IS NULL").Update("publisher_id", publisher).Error
+	case !other:
+		return nil
 	case source == "builtin":
 		slog.WarnContext(ctx, "builtin plugin takes back a key retired by another publisher", "plugin", key)
 		return retirement(g, key).Delete(&model.PluginKeyRetirement{}).Error
@@ -90,22 +95,28 @@ func claimRetiredKey(ctx context.Context, tx *gorm.DB, key string, publisher *in
 // nothing: it fails as claimRetiredKey does for a source other than a
 // built-in plugin.
 func checkRetiredKey(ctx context.Context, q *gorm.DB, key string, publisher *int64) error {
-	other, err := retiredByOther(retirement(store.G(ctx, q), key), publisher)
+	other, _, err := retiredState(retirement(store.G(ctx, q), key), publisher)
 	if err != nil || !other {
 		return err
 	}
 	return keyRetired(key)
 }
 
-// retiredByOther reports whether the retirement q selects is of a
-// publisher other than publisher (none: false).
-func retiredByOther(q *gorm.DB, publisher *int64) (bool, error) {
+// retiredState reports whether the retirement q selects belongs to a publisher
+// other than publisher (other), or has NULL publisher_id and may be claimed
+// (claim).
+func retiredState(q *gorm.DB, publisher *int64) (other, claim bool, err error) {
 	var r model.PluginKeyRetirement
-	err := q.Select("publisher_id").Take(&r).Error
-	if store.IsNoRows(err) {
-		return false, nil
+	err = q.Select("publisher_id").Take(&r).Error
+	switch {
+	case store.IsNoRows(err):
+		return false, false, nil
+	case err != nil:
+		return false, false, err
+	case r.PublisherID == nil:
+		return false, true, nil
 	}
-	return err == nil && !sameID(r.PublisherID, publisher), err
+	return !sameID(r.PublisherID, publisher), false, nil
 }
 
 // keyRetired is the error of installing key retired by another publisher.

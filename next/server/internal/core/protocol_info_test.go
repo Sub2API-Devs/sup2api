@@ -3,7 +3,7 @@ package core
 import (
 	"testing"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
 // domainGen is a Generation knowing one plugin platform.

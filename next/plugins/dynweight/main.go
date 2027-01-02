@@ -6,7 +6,7 @@ import (
 	_ "embed"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/dynweight/internal/dynweight"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk"
 )
 
 //go:embed manifest.json

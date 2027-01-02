@@ -1,8 +1,8 @@
 package convert
 
 import (
-	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/canon"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
+	"github.com/Sub2API-Devs/sup2api/sdk/irconv/canon"
 )
 
 // Side is the side of a protocol a Provider provides.

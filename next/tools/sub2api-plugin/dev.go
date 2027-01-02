@@ -3,10 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,7 +15,6 @@ import (
 	"os/signal"
 	"path"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -29,9 +25,9 @@ import (
 
 	"github.com/Masterminds/semver/v3"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest/check"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pkgsig"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest/check"
+	"github.com/Sub2API-Devs/sup2api/sdk/pkgsig"
 )
 
 // cmdDev runs a local core with the plugin under development installed, and
@@ -40,10 +36,9 @@ import (
 // The core is `sub2api dev`: PostgreSQL run from Go, Redis in memory, secrets
 // and an admin account generated once. The plugin reaches it the way
 // built-in plugins do: each build is packed as <version>-dev.<time> (newer
-// than every earlier build), signed with a local key the core trusts as
-// official, and put in the core's built-in directory; the core installs,
-// approves and enables or upgrades it at startup. A change restarts the core,
-// which takes a second or two: the database keeps running.
+// than every earlier build) and put in the core's built-in directory; the core
+// installs, approves and enables or upgrades it at startup. A change restarts
+// the core, which takes a second or two: the database keeps running.
 func cmdDev(args []string, stdout, stderr io.Writer) error {
 	fs := newFlagSet("dev", stderr)
 	dir := fs.String("dir", ".", "plugin directory")
@@ -170,8 +165,7 @@ type devSession struct {
 	allowMissingUI             bool
 	stderr                     io.Writer
 
-	officialKeys []string // keyId=base64 of the publishers seen so far
-	versions     map[string]string
+	versions map[string]string
 
 	mu      sync.Mutex
 	cmd     *exec.Cmd
@@ -202,9 +196,6 @@ func (d *devSession) prepare() error {
 			return fmt.Errorf("plugin %s is given twice", manifest.DisplayID(m.ID()))
 		}
 		seen[m.ID()] = true
-		if err := d.sign(files, m); err != nil {
-			return err
-		}
 		if err := writePackage(filepath.Join(staging, m.ID()+PackageExt), files); err != nil {
 			return err
 		}
@@ -406,56 +397,6 @@ func setManifestVersion(raw []byte, version string) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-var keyIDUnsafe = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
-
-// sign signs files with the local dev key of the manifest's publisher. The
-// core registers an official key to exactly one publisher, so every
-// publisher gets its own key; it is generated on first use.
-func (d *devSession) sign(files map[string][]byte, m *manifest.Manifest) error {
-	if m.Publisher == "" {
-		return fmt.Errorf("%s: manifest.publisher is empty; dev packages are signed for their publisher", m.Key)
-	}
-	keyID := "dev-" + strings.Trim(keyIDUnsafe.ReplaceAllString(m.Publisher, "-"), "-")
-	if !keyIDPattern.MatchString(keyID) || len(keyID) > 100 {
-		sum := sha256.Sum256([]byte(m.Publisher))
-		keyID = fmt.Sprintf("dev-%x", sum[:8])
-	}
-	keyDir := filepath.Join(d.state, "keys")
-	privPath := filepath.Join(keyDir, keyID+".key")
-	priv, err := loadPrivateKey(privPath)
-	if errors.Is(err, os.ErrNotExist) {
-		if err := os.MkdirAll(keyDir, 0o700); err != nil {
-			return err
-		}
-		_, priv, err = ed25519.GenerateKey(rand.Reader)
-		if err != nil {
-			return err
-		}
-		if err := os.WriteFile(privPath, []byte(base64.StdEncoding.EncodeToString(priv.Seed())+"\n"), 0o600); err != nil {
-			return err
-		}
-	} else if err != nil {
-		return err
-	}
-	sig, err := pkgsig.Sign(files, m.Publisher, keyID, priv)
-	if err != nil {
-		return fmt.Errorf("%s: %w", m.Key, err)
-	}
-	b, err := json.MarshalIndent(sig, "", "  ")
-	if err != nil {
-		return err
-	}
-	files[pkgsig.SignatureFile] = append(b, '\n')
-	trust := keyID + "=" + base64.StdEncoding.EncodeToString(priv.Public().(ed25519.PublicKey))
-	for _, k := range d.officialKeys {
-		if k == trust {
-			return nil
-		}
-	}
-	d.officialKeys = append(d.officialKeys, trust)
-	return nil
-}
-
 // resolveCore finds the core: --core, else a build of server/cmd/sub2api of
 // the sup2api repository around the plugin, else sub2api on PATH.
 func resolveCore(ctx context.Context, flagCore, pluginDir, stateDir string, stderr io.Writer) ([]string, error) {
@@ -521,11 +462,7 @@ func (d *devSession) start(reset bool) error {
 		args = append(args, "--reset")
 	}
 	cmd := exec.Command(d.core[0], args...)
-	keys := strings.Join(d.officialKeys, ",")
-	if have := os.Getenv("SUB2API_PLUGIN_OFFICIAL_KEYS"); have != "" {
-		keys = have + "," + keys
-	}
-	cmd.Env = append(os.Environ(), "SUB2API_PLUGIN_OFFICIAL_KEYS="+keys)
+	cmd.Env = os.Environ()
 	cmd.Stdout = d.stderr
 	cmd.Stderr = &builtinErrorTap{w: d.stderr}
 	stdin, err := cmd.StdinPipe()
