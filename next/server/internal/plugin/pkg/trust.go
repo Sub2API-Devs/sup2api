@@ -40,15 +40,6 @@ type Verification struct {
 	SignatureStatus string `json:"signature_status"`
 }
 
-// TrustStore resolves publisher rows and trust levels for uploaded, built-in
-// and market-indexed plugin packages without verifying package signatures.
-type TrustStore struct{}
-
-// NewTrustStore builds a TrustStore.
-func NewTrustStore() *TrustStore {
-	return &TrustStore{}
-}
-
 func revokedError(msg string) error {
 	return core.ErrPermissionDenied.WithMessage(msg).WithDetails(map[string]any{"reason": "revoked"})
 }
@@ -57,17 +48,17 @@ func revokedError(msg string) error {
 // upload transaction, registering the publisher row if needed. The first-party
 // publisher (sub2api) receives official trust; third-party manual uploads
 // receive verified trust (gated by operator consent and grant permissions).
-func (t *TrustStore) Verify(ctx context.Context, q *gorm.DB, p *Package) (*Verification, error) {
-	return t.verify(ctx, q, p, true)
+func Verify(ctx context.Context, q *gorm.DB, p *Package) (*Verification, error) {
+	return verify(ctx, q, p, true)
 }
 
 // VerifyReadOnly is Verify without writing to the database, for the install
 // preview's read-only transaction: a publisher not registered yet gets ID 0.
-func (t *TrustStore) VerifyReadOnly(ctx context.Context, q *gorm.DB, p *Package) (*Verification, error) {
-	return t.verify(ctx, q, p, false)
+func VerifyReadOnly(ctx context.Context, q *gorm.DB, p *Package) (*Verification, error) {
+	return verify(ctx, q, p, false)
 }
 
-func (t *TrustStore) verify(ctx context.Context, q *gorm.DB, p *Package, register bool) (*Verification, error) {
+func verify(ctx context.Context, q *gorm.DB, p *Package, register bool) (*Verification, error) {
 	name := p.Manifest.Publisher
 	defaultTrust := TrustVerified
 	if name == manifest.OfficialPublisher {

@@ -193,16 +193,26 @@ describe('consent page sources', () => {
       expect(mocks.push).toHaveBeenCalledWith('/plugins')
     })
 
-    it('reviews the file, shows manual upload source and sha256 without signature warnings, then uploads it with the consent and upgrades the running plugin', async () => {
+    it('reviews the file, shows manual upload source, unverified publisher note (never official badge) and sha256, then uploads it with the consent and upgrades the running plugin', async () => {
       const file = new File(['pkg'], 'guard.s2plugin')
       setPendingUpload(file)
-      const unsignedUpgrade = { ...upgrade, signature_status: 'unsigned' as const, package_size: 4096 }
+      const unsignedUpgrade = { ...upgrade, publisher: 'sub2api', trust: 'official' as const, signature_status: 'unsigned' as const, package_size: 4096 }
       mocks.upload.mockImplementation(async (path: string) => (path === '/plugins/review-upload' ? unsignedUpgrade : { review: unsignedUpgrade, consent: {} }))
       plugin('enabled', '0.1.0')
       const w = await shown()
       expect(formOf(mocks.upload.mock.calls[0])).toEqual({ file })
+      for (const locale of ['zh', 'en'] as const) {
+        i18n.global.locale.value = locale
+        await flushPromises()
+        const check = w.get('[data-testid="consent-source-check"]').text()
+        expect(check).toContain(tt('market.source.upload'))
+        expect(check).toContain(tt('market.origin.publisherUnverified'))
+        expect(check).not.toContain(`✓ ${tt('plugins.trust.official')}`)
+        expect(w.get('[data-testid="consent-publisher-unverified"]').text()).toContain(tt('market.origin.publisherUnverified'))
+      }
+      i18n.global.locale.value = 'zh'
+      await flushPromises()
       const check = w.get('[data-testid="consent-source-check"]').text()
-      expect(check).toContain(tt('market.source.upload'))
       expect(check).toContain(SHA)
       expect(check).toContain('4.0KB')
       expect(w.get('[data-testid="install-steps"]').text()).toContain(tt('pluginInstall.steps.upgrade.note', { from: '0.1.0', version: '0.2.0' }))

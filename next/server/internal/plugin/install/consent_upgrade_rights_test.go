@@ -8,6 +8,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/authz"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/pkg"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/pkg/pkgtest"
 	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
@@ -33,7 +34,8 @@ func TestUpgradeConsentNeedsRightsOverTheRoles(t *testing.T) {
 			}))
 			e.authz.perms[id]["role:define"] = true
 		}
-		r, err := e.svc.Upload(ctx, pkgtest.Build(guardWith("0.1.1", newPerm("rules:export", manifest.RiskSensitive, "admin")), e.root), e.admin, UploadOptions{})
+		official := &pkg.IndexedPublisher{Name: "sub2api", Trust: pkg.TrustOfficial, Status: pkg.PublisherActive}
+		r, err := e.svc.Upload(ctx, pkgtest.Build(guardWith("0.1.1", newPerm("rules:export", manifest.RiskSensitive, "admin")), e.root), e.admin, UploadOptions{Source: "market:1", Indexed: official})
 		require.NoError(t, err)
 		require.Equal(t, ConsentAwaiting, r.ConsentStatus)
 		require.True(t, r.RoleGrantsNeedConsent)

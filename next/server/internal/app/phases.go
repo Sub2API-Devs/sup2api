@@ -26,7 +26,6 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/grpcruntime"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/install"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/market"
-	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/pkg"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/rollout"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/sandbox"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
@@ -161,9 +160,8 @@ func coreAddrs(databaseURL, redisURL string) ([]string, error) {
 
 // startPluginRuntime builds the plugin runtime (on the egress of
 // startEgress), the resource stores, the gateway and the install/rollout
-// services, and starts their loops. trust comes from buildCoreServices: it
-// is not boot state.
-func (b *boot) startPluginRuntime(trust *pkg.TrustStore) error {
+// services, and starts their loops.
+func (b *boot) startPluginRuntime() error {
 	rt, err := b.newRuntime()
 	if err != nil {
 		return err
@@ -181,7 +179,7 @@ func (b *boot) startPluginRuntime(trust *pkg.TrustStore) error {
 		MaxPackageBytes: b.cfg.Plugins.MaxPackageBytes, AllowHTTP: b.cfg.Plugins.MarketAllowHTTP, BaseURL: b.cfg.Plugins.MarketBaseURL,
 		Nodes: b.cl.Registry, Platform: b.cfg.NodePlatform()})
 	b.inst = install.New(install.Deps{Mutations: mutations,
-		DB: b.db, Trust: trust, Authz: b.az, Permissions: b.az, Defaults: defaults,
+		DB: b.db, Authz: b.az, Permissions: b.az, Defaults: defaults,
 		Rollout: b.ctl, Schemas: b.schemas, Bus: b.cl.Bus, Accounts: b.acc, KV: rt, Local: rt, Nodes: b.cl.Registry, Packages: b.packageSrc,
 		Converters: b.convChoices,
 	}, installOptions(b.cfg, b.version))

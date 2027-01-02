@@ -213,16 +213,17 @@ func scopeSuffix(key string, s *manifest.PermissionScope, v string) (string, boo
 
 // consentable is the locked state Consent decides on.
 type consentable struct {
-	pluginStatus  string
-	activeVersion *string
-	publisherID   *int64
-	manifestHash  string
-	trust         string
-	manifest      *manifest.Manifest
-	upgrade       bool
-	current       map[string]Grant
-	revoked       map[string]bool
-	staging       bool
+	pluginStatus    string
+	activeVersion   *string
+	publisherID     *int64
+	manifestHash    string
+	signatureStatus string
+	trust           string
+	manifest        *manifest.Manifest
+	upgrade         bool
+	current         map[string]Grant
+	revoked         map[string]bool
+	staging         bool
 }
 
 // staged reports that the decisions wait for the version's activation:
@@ -249,7 +250,7 @@ func (s *Service) decideAndApply(ctx context.Context, tx *gorm.DB, key, version 
 	if ferrs = append(ferrs, oerrs...); len(ferrs) > 0 {
 		return nil, core.InvalidFields(ferrs...).WithMessage("consent does not match the requested permissions")
 	}
-	if err := s.checkGrantRights(ctx, actorID, decisions, c.trust, c.publisherID != nil); err != nil {
+	if err := s.checkGrantRights(ctx, actorID, decisions, c.trust, c.publisherID != nil, c.signatureStatus != pkg.SigIndexed); err != nil {
 		return nil, err
 	}
 	if err := s.checkAnswerRisks(ctx, tx, actorID, version, c); err != nil {
@@ -544,18 +545,20 @@ func (s *Service) dbSchemaUnconfined(official bool) bool {
 	return s.d.Schemas != nil && !official
 }
 
-// checkGrantRights verifies the operator may approve every newly granted
-// high/critical permission (carried-over grants were approved before).
+// checkGrantRights verifies the operator may approve every granted
+// high/critical permission (carried-over grants are skipped only for market
+// installs, where checkCarried is false; manual uploads check carried grants
+// too, while built-in installs short-circuit via isSystem).
 // For db.schema: non-official plugins are rejected unless the operator
 // explicitly has plugin:grant:db_schema_unconfined.
-func (s *Service) checkGrantRights(ctx context.Context, actorID int64, ds []decision, trust string, hasPub bool) error {
+func (s *Service) checkGrantRights(ctx context.Context, actorID int64, ds []decision, trust string, hasPub, checkCarried bool) error {
 	if isSystem(ctx) {
 		return nil // built-in plugins ship with the image
 	}
 	need := map[string][]string{}
 	var needsDBSchema bool
 	for _, d := range ds {
-		if d.status != GrantGranted || d.carried {
+		if d.status != GrantGranted || (d.carried && !checkCarried) {
 			continue
 		}
 		if d.permission == "db.schema" {

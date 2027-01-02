@@ -504,14 +504,11 @@ func (c *Controller) Upgrade(ctx context.Context, pluginKey, version string, act
 // and every node stops serving within one reconcile; the rollout row
 // completes once all nodes report it.
 func (c *Controller) Disable(ctx context.Context, pluginKey string, actorID int64, reason string) (*core.Rollout, error) {
-	if !core.IsEmergencyRevocation(ctx) {
-		work, release, err := core.BeginPluginMutation(ctx, c.o.Mutations)
-		if err != nil {
-			return nil, err
-		}
-		defer release()
-		ctx = work
+	ctx, release, guardErr := core.BeginPluginMutation(ctx, c.o.Mutations)
+	if guardErr != nil {
+		return nil, guardErr
 	}
+	defer release()
 
 	var id int64
 	err := c.o.DB.Tx(ctx, func(tx *gorm.DB) error {

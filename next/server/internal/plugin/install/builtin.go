@@ -114,9 +114,9 @@ func builtinPackagePaths(dir string) ([]string, error) {
 
 // EnsureBuiltin installs, marks and enables (or upgrades) every package in
 // dir, and clears builtin=true on installed plugins no longer present in dir
-// once the directory was read completely and no older core node is live.
-// Errors of one package are logged and do not stop the others. Run it on one
-// node at a time (cluster lock); it is idempotent.
+// once the directory was read completely and every live core node runs this
+// node's version. Errors of one package are logged and do not stop the others.
+// Run it on one node at a time (cluster lock); it is idempotent.
 func (s *Service) EnsureBuiltin(ctx context.Context, dir string, log *slog.Logger) error {
 	ctx = audit.WithSource(ctx, "builtin")
 	if dir == "" {
@@ -274,10 +274,10 @@ func removedBuiltinsQuery(db *gorm.DB, keys []string) *gorm.DB {
 	return gormpg.ExistsQuery(db, db.Model(&model.Plugin{}).Where("builtin AND NOT (key = ANY(?))", store.Strings(keys)))
 }
 
-// canUnmarkRemovedBuiltins reports whether no older core node is currently
-// live in the cluster. While an older node is still running during a rolling
-// upgrade, skipping unmark prevents oscillation with that node re-marking its
-// own bundled plugins.
+// canUnmarkRemovedBuiltins reports whether every live core node in the cluster
+// runs this node's HostVersion. While any live node runs a different core
+// version (older or newer, during upgrade or rollback), skipping unmark
+// prevents oscillation between differing bundled sets.
 func (s *Service) canUnmarkRemovedBuiltins(ctx context.Context) bool {
 	if s.d.Nodes == nil {
 		return true
@@ -286,17 +286,8 @@ func (s *Service) canUnmarkRemovedBuiltins(ctx context.Context) bool {
 	if err != nil {
 		return false
 	}
-	self, selfErr := semver.NewVersion(s.opt.HostVersion)
 	for _, n := range nodes {
-		if n.HostVersion == "" {
-			return false
-		}
-		if selfErr == nil {
-			nv, err := semver.NewVersion(n.HostVersion)
-			if err != nil || nv.LessThan(self) {
-				return false
-			}
-		} else if n.HostVersion != s.opt.HostVersion {
+		if n.HostVersion == "" || n.HostVersion != s.opt.HostVersion {
 			return false
 		}
 	}

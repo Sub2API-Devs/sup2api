@@ -128,7 +128,7 @@ func (s *Service) applyGrant(ctx context.Context, tx *gorm.DB, t *grantTarget, d
 	if err := s.requireInstall(ctx, actorID); err != nil {
 		return "", err
 	}
-	if err := s.checkGrantRights(ctx, actorID, []decision{d}, t.trust, t.hasPub); err != nil {
+	if err := s.checkGrantRights(ctx, actorID, []decision{d}, t.trust, t.hasPub, false); err != nil {
 		return "", err
 	}
 	return "plugin.grant.regrant", grants.Reinstate(ctx, tx, t.key, t.permission, d.scope, by)

@@ -186,7 +186,7 @@ The current version lives in `next/`, `sdk/` and `runtime-contract/`. The previo
 - **Protocol Conversion** - Between OpenAI Chat, OpenAI Responses, Anthropic Messages and Gemini ([conversion matrix](next/docs/CONVERT-MATRIX.md))
 - **Built-in Payment** - EasyPay and Stripe, further gateways through plugins, promo codes and redeem codes ([CONTRACTS](next/docs/CONTRACTS.md) §140)
 - **Users, Roles and Permissions** - Custom roles over core and plugin permissions
-- **Plugins** - Separate processes over gRPC, with signed packages and a plugin store
+- **Plugins** - Separate processes over gRPC, with sha256-verified packages and a plugin store
 - **Multi-Node** - Several nodes share PostgreSQL and Redis/Valkey; releases are installed through the node gateway
 
 ## Ecosystem

@@ -89,29 +89,35 @@ func TestEnsureBuiltinUnmarksRemovedPluginGuardsMisClearAndHandlesRollingAndRoll
 		t.Fatalf("empty BuiltinsInstalled = %v, %v; want true", ok, err)
 	}
 
-	// 2. Mixed-version rolling upgrade guard: while an older node is live, do not oscillate.
-	e.svc.d.Nodes = staticLiveNodes{nodes: []core.NodeStatus{
-		{NodeID: "node-new", BootID: "b1", HostVersion: testHostVersion},
-		{NodeID: "node-old", BootID: "b2", HostVersion: "0.1.289"},
-	}}
+	// 2. Mixed-version guard: while any live node runs a different core version
+	// (either older or newer than this node), defer unmarking to avoid oscillation.
 	wantTrimmed, err := e.svc.BuiltinRequirements(trimmedDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := e.svc.BuiltinsInstalled(ctx, wantTrimmed); err != nil || !ok {
-		t.Fatalf("mixed-version BuiltinsInstalled = %v, %v; want true (deferred)", ok, err)
-	}
-	if ok, err := e.svc.BuiltinsCommitted(ctx, wantTrimmed); err != nil || ok {
-		t.Fatalf("mixed-version BuiltinsCommitted = %v, %v; want false (not yet converged)", ok, err)
-	}
-	if err := e.svc.EnsureBuiltin(ctx, trimmedDir, log); err != nil {
-		t.Fatal(err)
-	}
-	if _, bi, _ := pluginState("drop_bi"); !bi {
-		t.Fatal("unmarked builtin while older node was still live")
+	for _, peerVer := range []string{"0.1.289", "99.0.0"} {
+		e.svc.d.Nodes = staticLiveNodes{nodes: []core.NodeStatus{
+			{NodeID: "node-self", BootID: "b1", HostVersion: testHostVersion, OS: runtime.GOOS, Arch: runtime.GOARCH},
+			{NodeID: "node-peer", BootID: "b2", HostVersion: peerVer, OS: runtime.GOOS, Arch: runtime.GOARCH},
+		}}
+		if ok, err := e.svc.BuiltinsReady(ctx, wantTrimmed, builtinTestGeneration{version: "0.1.0"}); err != nil || !ok {
+			t.Fatalf("peer=%s BuiltinsReady = %v, %v; want true", peerVer, ok, err)
+		}
+		if ok, err := e.svc.BuiltinsInstalled(ctx, wantTrimmed); err != nil || !ok {
+			t.Fatalf("peer=%s mixed-version BuiltinsInstalled = %v, %v; want true (deferred)", peerVer, ok, err)
+		}
+		if ok, err := e.svc.BuiltinsCommitted(ctx, wantTrimmed); err != nil || ok {
+			t.Fatalf("peer=%s mixed-version BuiltinsCommitted = %v, %v; want false (not yet converged)", peerVer, ok, err)
+		}
+		if err := e.svc.EnsureBuiltin(ctx, trimmedDir, log); err != nil {
+			t.Fatalf("peer=%s EnsureBuiltin: %v", peerVer, err)
+		}
+		if _, bi, _ := pluginState("drop_bi"); !bi {
+			t.Fatalf("unmarked builtin while peer running %s was live", peerVer)
+		}
 	}
 
-	// 3. Once all live nodes run >= HostVersion, startup reconciliation triggers and clears builtin=false.
+	// 3. Once all live nodes run HostVersion, startup reconciliation triggers and clears builtin=false.
 	e.svc.d.Nodes = staticLiveNodes{nodes: []core.NodeStatus{
 		{NodeID: "node-1", BootID: "b1", HostVersion: testHostVersion, OS: runtime.GOOS, Arch: runtime.GOARCH},
 		{NodeID: "node-2", BootID: "b3", HostVersion: testHostVersion, OS: runtime.GOOS, Arch: runtime.GOARCH},

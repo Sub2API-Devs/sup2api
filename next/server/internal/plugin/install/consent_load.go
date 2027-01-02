@@ -25,7 +25,7 @@ func (s *Service) loadConsentable(ctx context.Context, tx *gorm.DB, key, version
 	if err := checkUninstall(ctx, tx, key); err != nil {
 		return nil, err
 	}
-	if c.manifestHash, err = lockConsentableVersion(ctx, tx, key, version); err != nil {
+	if c.manifestHash, c.signatureStatus, err = lockConsentableVersion(ctx, tx, key, version); err != nil {
 		return nil, err
 	}
 	if c.trust, err = s.consentTrust(store.G(ctx, tx), key, version, c.publisherID); err != nil {
@@ -57,26 +57,26 @@ func lockConsentablePlugin(ctx context.Context, tx *gorm.DB, key string) (*conse
 }
 
 // lockConsentableVersion locks the version row, which must await consent
-// and not be revoked, and returns its manifest hash.
-func lockConsentableVersion(ctx context.Context, tx *gorm.DB, key, version string) (string, error) {
+// and not be revoked, and returns its manifest hash and signature status.
+func lockConsentableVersion(ctx context.Context, tx *gorm.DB, key, version string) (string, string, error) {
 	if err := store.RequireTx(tx); err != nil {
-		return "", err
+		return "", "", err
 	}
 	var v model.PluginVersion
 	err := versionRow(store.G(ctx, tx), key, version).Select("consent_status, signature_status, manifest_hash").Clauses(store.ForUpdate()).Take(&v).Error
 	if store.IsNoRows(err) {
-		return "", core.ErrNotFound.WithMessage("plugin version not found")
+		return "", "", core.ErrNotFound.WithMessage("plugin version not found")
 	}
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if consent := core.ValueOr(v.ConsentStatus, ""); consent != ConsentAwaiting {
-		return "", core.ErrConflict.WithMessage(fmt.Sprintf("version %s is %s", version, consent))
+		return "", "", core.ErrConflict.WithMessage(fmt.Sprintf("version %s is %s", version, consent))
 	}
 	if v.SignatureStatus == pkg.SigRevoked {
-		return "", core.ErrPermissionDenied.WithMessage("the package signature has been revoked")
+		return "", "", core.ErrPermissionDenied.WithMessage("the package signature has been revoked")
 	}
-	return v.ManifestHash, nil
+	return v.ManifestHash, v.SignatureStatus, nil
 }
 
 // consentTrust is the trust level of the version (pkg.VersionTrust): its

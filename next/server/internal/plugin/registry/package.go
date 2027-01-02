@@ -249,8 +249,8 @@ func (p *Package) Close() error {
 }
 
 // Packages fetches plugin packages through its blob Source, verifies their
-// sha256 (and, with a verifier, their signature) and caches them under
-// DataDir.
+// sha256 (and, with a verifier, their archive and revocation state) and caches
+// them under DataDir.
 type Packages struct {
 	db       *store.DB
 	dataDir  string
@@ -268,15 +268,15 @@ type Packages struct {
 	icons map[string]packageIcon
 }
 
-// PackageVerifier re-checks a package signature on this node before the
-// package is unpacked (CONTRACTS §14.3). data is the complete .s2plugin
-// file, already matched against plugin_versions.package_sha256.
+// PackageVerifier checks a package on this node before it is unpacked
+// (CONTRACTS §14.3). data is the complete .s2plugin file, already matched
+// against plugin_versions.package_sha256.
 type PackageVerifier func(ctx context.Context, key, version string, data []byte) error
 
 // PackagesOption configures NewPackages.
 type PackagesOption func(*Packages)
 
-// WithVerifier makes Packages verify every package signature before use;
+// WithVerifier makes Packages check every package with v before use;
 // a failing package is not loaded (Open returns the error).
 func WithVerifier(v PackageVerifier) PackagesOption {
 	return func(s *Packages) { s.verifier = v }

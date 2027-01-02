@@ -72,18 +72,17 @@ func (s *Service) verifyTrust(ctx context.Context, tx *gorm.DB, p *pkg.Package, 
 }
 
 // verifyPackage takes the trust of a market install from its index
-// (VerifyIndexed) and verifies the signature of any other package. A write
-// registers the publisher (Verify), otherwise it is only read
-// (VerifyReadOnly).
+// (pkg.VerifyIndexed) and resolves any other package from its declared
+// publisher. A write registers the publisher (pkg.Verify), otherwise it is
+// only read (pkg.VerifyReadOnly).
 func (s *Service) verifyPackage(ctx context.Context, tx *gorm.DB, p *pkg.Package, opt UploadOptions, write bool) (*pkg.Verification, error) {
 	if opt.Indexed != nil {
-		return s.d.Trust.VerifyIndexed(ctx, tx, p, *opt.Indexed, write)
+		return pkg.VerifyIndexed(ctx, tx, p, *opt.Indexed, write)
 	}
-	verify := s.d.Trust.VerifyReadOnly
 	if write {
-		verify = s.d.Trust.Verify
+		return pkg.Verify(ctx, tx, p)
 	}
-	return verify(ctx, tx, p)
+	return pkg.VerifyReadOnly(ctx, tx, p)
 }
 
 // readPlugin reads the status and publisher of plugin key, locking its row

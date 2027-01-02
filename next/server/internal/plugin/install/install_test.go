@@ -247,7 +247,7 @@ func newEnv(t *testing.T) *env {
 		e.limited: {"plugin:install": true, PermGrantHigh: true},
 	}}
 	e.svc = New(Deps{
-		DB: db, Trust: pkg.NewTrustStore(), Authz: e.authz, Permissions: e.perms,
+		DB: db, Authz: e.authz, Permissions: e.perms,
 		Defaults: NewDefaultsApplier(e.perms),
 		Rollout:  e.rollout, Schemas: e.schemas, Accounts: e.accounts, Nodes: emptyNodes{},
 		Packages: &blobs.Source{Store: blobs.Dir(t.TempDir()), MaxBytes: 256 << 20},
@@ -427,13 +427,15 @@ func TestInstallConsentUpgradeUninstall(t *testing.T) {
 	if _, err := e.svc.Consent(ctx, "guard", "0.2.0", ConsentRequest{}, e.admin); fieldCode(err, "permission:events") != "consent_required" {
 		t.Fatalf("upgrade consent without events: %v", err)
 	}
-	// Carried-over grants need no critical right, named again or not (the
-	// consent page leaves them out; ui.native is named here); events is
-	// medium. 0.2.0 adds a user permission, and handing it to a role needs
-	// role:define.
+	// Manual upload upgrades carrying over a critical permission (ui.native)
+	// still require plugin:grant:critical: e.limited is refused, e.admin succeeds.
 	e.authz.perms[e.limited]["role:define"] = true
 	export := map[string]map[string]manifest.RoleDefault{"rules:export": {"admin": {Unscoped: true}}}
-	res, err = e.svc.Consent(ctx, "guard", "0.2.0", ConsentRequest{Grants: []GrantInput{{Permission: "events"}, {Permission: "ui.native"}}, NewPermissionRoles: export}, e.limited)
+	upgradeConsent := ConsentRequest{Grants: []GrantInput{{Permission: "events"}, {Permission: "ui.native"}}, NewPermissionRoles: export}
+	if _, err := e.svc.Consent(ctx, "guard", "0.2.0", upgradeConsent, e.limited); core.AsError(err) == nil || core.AsError(err).Details["permission"] != PermGrantCritical {
+		t.Fatalf("manual upgrade consent without critical right: %v", err)
+	}
+	res, err = e.svc.Consent(ctx, "guard", "0.2.0", upgradeConsent, e.admin)
 	if err != nil {
 		t.Fatalf("upgrade consent: %v", err)
 	}

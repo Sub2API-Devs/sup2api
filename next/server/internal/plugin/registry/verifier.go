@@ -10,9 +10,9 @@ import (
 )
 
 // TrustVerifier checks packages before unpacking (archive integrity, manifest
-// identity and recorded revocation state via TrustStore.VerifyRecorded). lim
-// bounds unpacking and should match the upload limits.
-func TrustVerifier(trust *pluginpkg.TrustStore, q *gorm.DB, lim pluginpkg.Limits) PackageVerifier {
+// identity and recorded revocation state via pkg.VerifyRecorded). lim bounds
+// unpacking and should match the upload limits.
+func TrustVerifier(q *gorm.DB, lim pluginpkg.Limits) PackageVerifier {
 	return func(ctx context.Context, key, version string, data []byte) error {
 		p, err := pluginpkg.Open(data, lim)
 		if err != nil {
@@ -21,6 +21,6 @@ func TrustVerifier(trust *pluginpkg.TrustStore, q *gorm.DB, lim pluginpkg.Limits
 		if p.Manifest.ID() != key || p.Manifest.Version != version {
 			return fmt.Errorf("package manifest identifies %s@%s", p.Manifest.ID(), p.Manifest.Version)
 		}
-		return trust.VerifyRecorded(ctx, q, p)
+		return pluginpkg.VerifyRecorded(ctx, q, p)
 	}
 }

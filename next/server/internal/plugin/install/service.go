@@ -67,7 +67,6 @@ var ErrPackageGone = core.NewError(http.StatusGone, "package_gone", "no reachabl
 type Deps struct {
 	Mutations   core.PluginMutationGate
 	DB          *store.DB
-	Trust       *pkg.TrustStore
 	Authz       core.Authorizer
 	Permissions core.PermissionCatalog
 	Defaults    core.PluginDefaultsApplier

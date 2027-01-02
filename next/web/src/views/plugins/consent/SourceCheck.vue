@@ -5,7 +5,7 @@
 // range (CONTRACTS §136).
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { SBadge, SCard, SDescItem, SDescriptions, SIcon, SLink } from '@sub2api/ui'
+import { SBadge, SCard, SDescItem, SDescriptions, SHint, SIcon, SLink } from '@sub2api/ui'
 import type { MarketSource, MarketVersion } from '@/api/marketTypes'
 import type { PluginReview } from '@/api/types'
 import { formatBytes } from '@/utils/format'
@@ -33,7 +33,11 @@ const packageBytes = computed(() => props.version?.size ?? props.review.package_
         <template v-else>—</template>
       </SDescItem>
       <SDescItem :label="t('market.origin.publisher')">
-        <span class="inline-flex items-center gap-1.5">{{ review.publisher || '—' }}<TrustBadge :trust="review.trust" /></span>
+        <span class="inline-flex flex-wrap items-center gap-1.5">
+          <span>{{ review.publisher || '—' }}</span>
+          <SHint v-if="manual" inline>{{ t('market.origin.publisherUnverified') }}</SHint>
+          <TrustBadge v-else :trust="review.trust" />
+        </span>
       </SDescItem>
       <SDescItem v-if="!manual" :label="t('market.origin.release')">
         <SLink v-if="version?.release_url" :href="version.release_url" external>{{ releaseTag(version.release_url) }}</SLink>
