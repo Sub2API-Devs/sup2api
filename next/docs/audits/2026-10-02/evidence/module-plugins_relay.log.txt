@@ -1,3 +1,0 @@
-=== plugins/relay ===
-ok  	github.com/Sub2API-Devs/sup2api/next/plugins/relay	1.041s
-ok  	github.com/Sub2API-Devs/sup2api/next/plugins/relay/internal/relay	1.080s

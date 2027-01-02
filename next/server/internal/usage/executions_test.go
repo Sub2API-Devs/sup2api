@@ -328,9 +328,9 @@ func TestExecutionRecoveryMarksAndNeverBills(t *testing.T) {
 	}
 }
 
-// A task submission's commit is the task, its reserve replacing the
-// request's precharge and its monitoring, in one transaction; the monitor
-// then keeps the hold while the task runs and settles it from what Monitor
+// A task submission's commit registers the task, its pending_settlements
+// estimate hold, and its monitoring in one transaction; the monitor then
+// keeps the hold while the task runs and settles it from what Monitor
 // returns.
 func TestExecutionWatchCommitsTaskAndMonitorSettles(t *testing.T) {
 	rf := reconcileFixtureWith(t, &core.Account{AccountRef: core.AccountRef{ID: 7, PluginKey: "vid", Type: "vid_key"}, Status: "active"})

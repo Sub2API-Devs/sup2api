@@ -254,7 +254,7 @@ func FindAccountType(items []gjson.Result, pluginKey, typ string) (gjson.Result,
 
 // ExpectNativeForm fails t unless the account type (an item of GET
 // /account-types) is entered through the plugin's own native component
-// (DESIGN-2026-11-19-PLUGIN-UI-CODE-ONLY).
+// (CONTRACTS §23, §75.1).
 func ExpectNativeForm(t testing.TB, at gjson.Result, component string) {
 	t.Helper()
 	if at.Get("form.mode").String() != "native" || at.Get("form.component").String() != component {

@@ -1,7 +1,10 @@
 -- sql
-INSERT INTO "users" ("email","display_name","password_hash","segment_id") SELECT $1, $2, $3, COALESCE($4, default_segment_id()) FROM (SELECT) AS one RETURNING "id"
+INSERT INTO "users" ("email","display_name","password_hash","segment_id","rpm_limit","tpm_limit","max_concurrency") SELECT $1, $2, $3, COALESCE($4, default_segment_id()), $5::int, $6::bigint, $7::int FROM (SELECT) AS one RETURNING "id"
 -- vars
 $1 string "a@example.com"
 $2 string ""
 $3 string "$2a$hash"
 $4 *int64 nil
+$5 int 0
+$6 int64 0
+$7 int 0

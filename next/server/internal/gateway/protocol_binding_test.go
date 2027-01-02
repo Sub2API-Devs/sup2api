@@ -17,7 +17,7 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// The protocol binding of an account (DESIGN-2026-11-17-PROTOCOL-BINDING):
+// The protocol binding of an account (CONTRACTS §110):
 // which protocols of its type's own platforms it serves, which protocols
 // each model is served on, and the cross-platform conversions it enables,
 // none by default.

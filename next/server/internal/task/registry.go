@@ -1,4 +1,4 @@
-// Package task is the scheduled task framework (TASK-FRAMEWORK-DESIGN): one
+// Package task is the scheduled task framework (CONTRACTS §77): one
 // registry behind core.Tasks, gocron for tasks every node runs and River for
 // tasks the cluster runs once per slot.
 package task
@@ -22,7 +22,7 @@ const (
 	SourcePluginRuntime  Source = "plugin_runtime"
 )
 
-// Limits of a spec (TASK-FRAMEWORK-DESIGN §4, §7.6). River would wait out a
+// Limits of a spec (CONTRACTS §77). River would wait out a
 // longer cluster timeout before rescuing a run (it checks Worker.Timeout),
 // but a core release stops a run within seconds: longer work continues in
 // further runs (core.TaskContinue). Plugin manifests are held to the same

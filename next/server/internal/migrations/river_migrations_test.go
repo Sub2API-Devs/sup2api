@@ -14,7 +14,7 @@ import (
 )
 
 // River's own schema is applied as ordinary core migrations, one file per
-// River version (TASK-FRAMEWORK-DESIGN §9.1): store.Migrate runs each file in
+// River version (CONTRACTS §77): store.Migrate runs each file in
 // its own transaction under the cross-node migration lock, which is what
 // River requires, and the managed core's schema contract covers it like any
 // other table. The files are River's SQL for the pinned driver version with

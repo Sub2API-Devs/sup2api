@@ -138,7 +138,7 @@ func (c *call) hostUsageChosen() error {
 // applyUsageReport writes the upstream facts the plugin stated into the usage
 // record - and nothing else.
 //
-// This is the boundary of PLUGIN-EXECUTES-CORE-RECORDS §4 in code: the only
+// This is the boundary of CONTRACTS §25.3 and §112 in code: the only
 // fields touched here are the token counts, the declared metering facts, the
 // upstream model, the plugin's reading of an upstream error, and its opaque
 // detail document. Attribution (user, api key, group, account), the request's

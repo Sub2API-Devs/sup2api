@@ -27,7 +27,7 @@ type userBalance struct {
 
 func (userBalance) TableName() string { return "user_balances" }
 
-type precharge struct {
+type usageClaim struct {
 	RequestID string
 	UserID    int64
 }
@@ -57,10 +57,10 @@ func TestSnapshotOnConflictDoNothing(t *testing.T) {
 // another node holds.
 func TestSnapshotForUpdateSkipLocked(t *testing.T) {
 	Assert(t, func(tx *gorm.DB) *gorm.DB {
-		var rows []precharge
-		return tx.Table("request_precharges").Select("request_id", "user_id").
-			Where("expires_at < now()").
-			Order("expires_at").Limit(100).
+		var rows []usageClaim
+		return tx.Table("usage_logs").Select("request_id", "user_id").
+			Where("created_at < now()").
+			Order("created_at").Limit(100).
 			Clauses(clause.Locking{Strength: clause.LockingStrengthUpdate, Options: "SKIP LOCKED"}).
 			Find(&rows)
 	})
@@ -72,11 +72,11 @@ func TestSnapshotForUpdateSkipLocked(t *testing.T) {
 func TestSnapshotRunSubquery(t *testing.T) {
 	AssertRun(t, func(tx *gorm.DB) error {
 		live := tx.Table("users").Select("id").Where("status = ?", "active")
-		if err := tx.Table("request_precharges").Where("user_id IN (?)", live).Delete(&precharge{}).Error; err != nil {
+		if err := tx.Table("usage_logs").Where("user_id IN (?)", live).Delete(&usageClaim{}).Error; err != nil {
 			return err
 		}
 		var ids []int64
-		return tx.Table("request_precharges").Select("user_id").Where("user_id IN (?)", live).Scan(&ids).Error
+		return tx.Table("usage_logs").Select("user_id").Where("user_id IN (?)", live).Scan(&ids).Error
 	})
 }
 

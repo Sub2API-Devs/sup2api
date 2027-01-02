@@ -7,7 +7,7 @@ import (
 )
 
 // AC 31: the operator's settings on an account apply to the request the
-// platform plugin built (DESIGN-2026-11-18-PLUGIN-FORWARDING-V2 §4.5): the
+// platform plugin built (CONTRACTS §112.6): the
 // plugin's default headers can be replaced by the account's header
 // override, passthrough only fills headers the request does not have yet,
 // the plugin's authoritative headers (credential, signature) are not

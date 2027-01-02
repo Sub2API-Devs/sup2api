@@ -93,8 +93,9 @@ end
 // its spm and moves to the current segment; any other session passes while the
 // set counts fewer sessions than spm. Without a session spm is not checked and
 // no session is counted. It returns {1, the ms it was admitted at}; a refusal
-// counts nothing and returns {0, ms until the set would pass}. The admission's
-// key remembers for admissionTTL when it was admitted: go-redis repeating a
+// counts nothing in any set and returns {0, ms until every set would pass}:
+// the longest of the waits, so a client that waited is not refused by another
+// set. The admission's key remembers for admissionTTL when it was admitted: go-redis repeating a
 // call whose answer was lost gets the same answer and is not counted twice.
 var admit = redis.NewScript(segments + `
 local admission=KEYS[#KEYS]
@@ -105,26 +106,28 @@ local cur,len,ttl=span(tonumber(ARGV[2]))
 local session=ARGV[3]
 local remember=ARGV[4]=='1'
 local function last(k,scur) return remember and held(KEYS[k+4],session,scur) end
+local wait=0
 for i=0,sets-1 do
   local k,a=4*i,5+5*i
   local rpm,tpm,spm=tonumber(ARGV[a]),tonumber(ARGV[a+1]),tonumber(ARGV[a+2])
   if rpm>0 then
     local used,by=window(KEYS[k+1],cur)
-    if used>=rpm then return {0,frees(by,cur,len,used-rpm+1)} end
+    if used>=rpm then wait=math.max(wait,frees(by,cur,len,used-rpm+1)) end
   end
   if tpm>0 then
     local used,by=window(KEYS[k+2],cur)
     local need=math.max(tonumber(ARGV[a+4]),1)
-    if used+need>tpm then return {0,frees(by,cur,len,used+need-tpm)} end
+    if used+need>tpm then wait=math.max(wait,frees(by,cur,len,used+need-tpm)) end
   end
   if spm>0 and session~='' then
     local scur,slen=span(tonumber(ARGV[a+3]))
     if not last(k,scur) then
       local active,by=window(KEYS[k+3],scur)
-      if active>=spm then return {0,frees(by,scur,slen,active-spm+1)} end
+      if active>=spm then wait=math.max(wait,frees(by,scur,slen,active-spm+1)) end
     end
   end
 end
+if wait>0 then return {0,wait} end
 for i=0,sets-1 do
   local k,a=4*i,5+5*i
   add(KEYS[k+1],cur,cur,1,ttl)

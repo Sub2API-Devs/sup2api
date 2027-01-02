@@ -3,11 +3,14 @@ package irconv_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -256,5 +259,48 @@ func TestAnthropicSpeedOverTheWire(t *testing.T) {
 		require.NoError(t, json.Unmarshal(built.Body, &doc))
 		require.NotContains(t, doc, "service_tier")
 		require.NotContains(t, doc, "speed")
+	}
+}
+
+func TestAnthropicMetadataUserIDPromptCacheKeyOverTheWire(t *testing.T) {
+	in, ok := irconv.BuiltinInbound(canon.ProtocolAnthropic)
+	require.True(t, ok)
+
+	longUser := "user_" + strings.Repeat("f", 64) + "_account_11111111-2222-3333-4444-555555555555_session_aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+	longSum := sha256.Sum256([]byte(longUser))
+	longWant := hex.EncodeToString(longSum[:])
+
+	for _, tc := range []struct {
+		userID string
+		want   string
+	}{
+		{"user-wire-42", "user-wire-42"},
+		{longUser, longWant},
+	} {
+		wreq, lost, err := in.Parse(wireCtx(canon.ProtocolAnthropic),
+			[]byte(`{"model":"m","max_tokens":32,"metadata":{"user_id":"`+tc.userID+`"},"messages":[{"role":"user","content":"hi"}]}`))
+		require.NoError(t, err)
+		require.Empty(t, lost)
+
+		for _, to := range []string{canon.ProtocolResponses, canon.ProtocolChat} {
+			out, ok := irconv.BuiltinOutbound(to)
+			require.True(t, ok)
+			built, err := out.Build(wireCtx(to), wreq, irconv.BuildOptions{})
+			require.NoError(t, err)
+			require.Empty(t, built.Losses)
+			var doc map[string]any
+			require.NoError(t, json.Unmarshal(built.Body, &doc))
+			require.Equal(t, tc.want, doc["prompt_cache_key"])
+		}
+
+		gemOut, ok := irconv.BuiltinOutbound(canon.ProtocolGemini)
+		require.True(t, ok)
+		built, err := gemOut.Build(wireCtx(canon.ProtocolGemini), wreq, irconv.BuildOptions{})
+		require.NoError(t, err)
+		require.Len(t, built.Losses, 1)
+		require.Equal(t, "metadata.user_id", built.Losses[0].GetPath())
+		var doc map[string]any
+		require.NoError(t, json.Unmarshal(built.Body, &doc))
+		require.NotContains(t, doc, "prompt_cache_key")
 	}
 }

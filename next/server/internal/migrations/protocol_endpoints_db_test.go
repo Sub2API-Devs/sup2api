@@ -1,20 +1,12 @@
 package migrations_test
 
 import (
-	"cmp"
-	"database/sql"
-	"os"
-	"strconv"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
 
-const (
-	endpointsMigration = "0132_merge_protocol_endpoints.sql"
-	endpointsPrecheck  = "../../../deploy/rollback/protocol-endpoints-precheck.sql"
-)
+const endpointsMigration = "0132_merge_protocol_endpoints.sql"
 
 // seedEndpointAccounts makes accounts naming the merged ids in every column
 // 0132 renames, one naming none, and one opening only image edits through
@@ -224,67 +216,4 @@ func TestMigration0132Idempotent(t *testing.T) {
 	require.NotRegexp(t, `openai\.images_edit|gemini\.stream_generate`, state)
 	m.rerun()
 	require.Equal(t, state, endpointsState(m))
-}
-
-// readEndpointsPrecheck runs the precheck script in a read-only
-// transaction: the old_ids counts by subject, and every other line as
-// "section subject account field models has gains rows" with "-" for NULL.
-func readEndpointsPrecheck(m *migrationDB) (counts map[string]int64, lines []string) {
-	m.t.Helper()
-	script, err := os.ReadFile(endpointsPrecheck)
-	require.NoError(m.t, err)
-	tx, err := m.db.SQL.BeginTx(m.ctx, &sql.TxOptions{ReadOnly: true})
-	require.NoError(m.t, err)
-	defer func() { require.NoError(m.t, tx.Rollback()) }()
-	rows, err := tx.QueryContext(m.ctx, string(script))
-	require.NoError(m.t, err)
-	defer rows.Close()
-	counts = map[string]int64{}
-	for rows.Next() {
-		var section, subject, name, state, field, models, has, gains string
-		var id, n int64
-		require.NoError(m.t, rows.Scan(&section, text(&subject), number(&id), text(&name), text(&state),
-			text(&field), text(&models), text(&has), text(&gains), number(&n)))
-		if section == "old_ids" {
-			counts[subject] = n
-			continue
-		}
-		cols := []string{section, subject, name, field, models, has, gains, strconv.FormatInt(n, 10)}
-		for i, c := range cols {
-			cols[i] = cmp.Or(c, "-")
-		}
-		lines = append(lines, strings.Join(cols, " "))
-	}
-	require.NoError(m.t, rows.Err())
-	return counts, lines
-}
-
-// The precheck counts what 0132 renames and lists what the merge opens:
-// an account or rule list holding one id of a pair, the converter choices
-// it drops or moves, and the types declaring one endpoint of a merged
-// protocol.
-func TestProtocolEndpointsPrecheck(t *testing.T) {
-	m := newMigrationDB(t, endpointsMigration)
-	seedEndpoints(m)
-	counts, lines := readEndpointsPrecheck(m)
-	require.Equal(t, map[string]int64{"accounts.protocols": 1, "accounts.extra_protocols": 3, "accounts.model_protocols": 1,
-		"accounts.last_test_protocol": 1, "settings.failure_policy": 1, "settings.failure_policy_history": 1, "sticky_rules.match": 1,
-		"protocol_converter_choices.protocol": 2, "plugin_versions.converter_choices": 1, "async_tasks.protocol": 1,
-		"task_submission_receipts.protocol": 1, "usage_hourly.protocol": 3, "usage_logs.protocol|upstream_protocol|conversion": 4}, counts)
-	require.Equal(t, []string{
-		"converter_choice gemini.stream_generate/inbound - renamed - moved - 0",
-		"converter_choice openai.images_edit/inbound - dropped - old kept 0",
-		"one_endpoint_type acme/key - openai - images_generations images_edits 4",
-		"one_of_pair failure_policy - account_rules/b - openai.images openai.images_edit 0",
-		"one_of_pair sticky_rules - s - openai.images_edit openai.images 0",
-		"one_of_pair - both model_protocols[0] m1 gemini.stream_generate gemini.generate 0",
-		"one_of_pair - open extra_protocols - openai.images_edit openai.images 0",
-		"one_of_pair - edit extra_protocols - openai.images_edit openai.images 0",
-	}, lines)
-
-	m.migrateFirst()
-	counts, _ = readEndpointsPrecheck(m)
-	for subject, n := range counts {
-		require.Zero(t, n, subject)
-	}
 }

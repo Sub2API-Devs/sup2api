@@ -411,7 +411,7 @@ func marshaled[T any](v *T) string {
 
 // UsageReservation is a plugin's statement that this request started work
 // upstream whose real usage is not known yet - a video generation job, say -
-// together with its own estimate (PLUGIN-EXECUTES-CORE-RECORDS §3.4,
+// together with its own estimate (CONTRACTS §28,
 // UsageReport.reserve). It is filled from what the plugin returned and
 // nothing else: the estimate is priced, charged and reconciled by the core.
 //

@@ -3,8 +3,7 @@
 // implementation (README.md).
 //
 // The cases were recorded from earlier implementations of the four plugins
-// and name the final upstream request each input must produce
-// (docs/DESIGN-2026-11-18-PLUGIN-FORWARDING-V2.md §7.3).
+// and name the final upstream request each input must produce (CONTRACTS §112).
 //
 // A plugin's test adapts its entry points to a Subject and calls Run:
 //
