@@ -1,6 +1,6 @@
 # 多节点同步与节点鉴权规约
 
-日期：2026-10-02（初版设计与真实三节点 PG/Redis 验收于 `7ad11483c` 完成；现已在生产网关托管多节点集群持续运行至核心 `0.3.x`）。权威契约见 [CONTRACTS.md](CONTRACTS.md) §33、§34、§39、§82、§102，运维手册见 [../deploy/gateway/README.md](../deploy/gateway/README.md)。
+日期：2026-10-02（初版设计与真实三节点 PG/Redis 验收于 `d4a3509ed` 完成；现已在生产网关托管多节点集群持续运行至核心 `0.3.x`）。权威契约见 [CONTRACTS.md](CONTRACTS.md) §33、§34、§39、§82、§102，运维手册见 [../deploy/gateway/README.md](../deploy/gateway/README.md)。
 
 组件统一称为网关（Gateway），源码和部署目录为 `next/gateway`、`next/deploy/gateway`，二进制为 `sub2api-gateway`。已有协议字段 `shell_boot_id`、发布清单字段 `shell_protocol` 及兼容配置文件名 `shell.json` 保持不变；它们仍指本网关组件。
 

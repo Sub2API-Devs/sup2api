@@ -62,7 +62,7 @@ manifest `accountTypes[].commonControls`：键 = 通用项名，值 = 声明。
 
 ## 5. ccgateway
 
-ccgateway 已在 0.1.290 整体删除（最后源码 `317b0c331`），核心里没有它的集成需要搬迁。
+ccgateway 已在 0.1.290 整体删除（最后源码 `d3fcbd437`），核心里没有它的集成需要搬迁。
 
 ## 6. 实体选择器 EntityPicker（UI 3.11；表单用法 UI 3.12）
 
@@ -162,4 +162,4 @@ name('user', 7)       // 'zhangsan@example.com' | undefined
 
 ### 6.3 schema 部件：`entity-select`、`group-select`、`proxy-select`（已删除，UI 4.0）
 
-UI 4.0（核心 0.1.304，插件界面只用代码写）删除了 `SchemaForm`，这三个部件和 `web/src/components/schema/widgets.ts` 一起删除。插件的原生表单直接用 `host.components` 的 `EntityPicker`（单选，选分组写 `kind="group"`）、`EntityMultiPicker`（多选）、`ProxyPicker`；控制台自己的表单用 `EntityInput`、`GroupPicker`、`ProxyPicker`（§6.1、§6.2）。本节原文见 `git show 99bc835a7:next/docs/COMMON-CONTROLS.md`。
+UI 4.0（核心 0.1.304，插件界面只用代码写）删除了 `SchemaForm`，这三个部件和 `web/src/components/schema/widgets.ts` 一起删除。插件的原生表单直接用 `host.components` 的 `EntityPicker`（单选，选分组写 `kind="group"`）、`EntityMultiPicker`（多选）、`ProxyPicker`；控制台自己的表单用 `EntityInput`、`GroupPicker`、`ProxyPicker`（§6.1、§6.2）。本节原文见 `git show 48c779f3c:next/docs/COMMON-CONTROLS.md`。

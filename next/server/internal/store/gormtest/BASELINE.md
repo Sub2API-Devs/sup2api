@@ -11,7 +11,7 @@ go test -run '^$' -bench Hot -benchmem -benchtime 1000x -count 5 \
   ./internal/apikey/ ./internal/billing/ ./internal/usage/
 ```
 
-Recorded 2026-11-15 at 06c2f18f. Machine: 4 vCPU Xeon @ 2.30GHz, local
+Recorded 2026-11-15 at cc064a24. Machine: 4 vCPU Xeon @ 2.30GHz, local
 PostgreSQL 16.15 (fsync and synchronous_commit on), Go 1.27.0. Other test
 runs shared the server, so ns/op is noisy. Values are medians of 5.
 
@@ -35,20 +35,20 @@ current numbers are in "0.1.290 round 2" and the current statements in
 "What every request runs", at the end. 0.1.290 inlined the single-caller
 query functions that existed for SQL snapshots and dropped the benchmarks
 that timed them next to their pgx form, and removed CCGateway with the
-helper history it alone used (last source 317b0c331): batches 1 and 2b,
+helper history it alone used (last source d3fcbd437): batches 1 and 2b,
 and their rows in batch 6, name code that is gone. The dropped benchmarks
 the sections still name:
 
 | Benchmark | Dropped in | The path's benchmark now |
 |---|---|---|
-| `account` HotGroupSnapshot, HotLoadRow | fcc847b62 | none: the group snapshot is cached (30 s), a miss only |
-| `ccgateway` HotSharedAccountType | c53893903 | none: CCGateway is removed (0.1.290) |
+| `account` HotGroupSnapshot, HotLoadRow | 27115cbd3 | none: the group snapshot is cached (30 s), a miss only |
+| `ccgateway` HotSharedAccountType | cbf6e886c | none: CCGateway is removed (0.1.290) |
 | `helperhistory` HotHelperPrefix | 0.1.290 | none: the helper history is removed with CCGateway |
-| `gateway` HotSettingsRow, HotStickyRules | 3a06fe721 | none: cached (`settingsTTL`, `rulesTTL`), a miss only |
-| `billing` HotReleasePrecharge | d53ea00a5 | `usage` HotSettlerInsertFree (a free row's release) |
-| `usage` HotStmtSettleLock, HotStmtSettleUpdate | b36dc6677 | `usage` HotSettle |
-| `usage` HotStmtReserveUpdate, HotStmtReserveEntry | b36dc6677 | none: requests a plugin reserves |
-| `usage` HotExecution, HotTaskFind/Begin/Receive/Register | b36dc6677 | `usage` HotExecution and HotTask since 0.1.290 round 2, through the Service methods |
+| `gateway` HotSettingsRow, HotStickyRules | b2220d7e6 | none: cached (`settingsTTL`, `rulesTTL`), a miss only |
+| `billing` HotReleasePrecharge | 8a5f72535 | `usage` HotSettlerInsertFree (a free row's release) |
+| `usage` HotStmtSettleLock, HotStmtSettleUpdate | 76d529234 | `usage` HotSettle |
+| `usage` HotStmtReserveUpdate, HotStmtReserveEntry | 76d529234 | none: requests a plugin reserves |
+| `usage` HotExecution, HotTaskFind/Begin/Receive/Register | 76d529234 | `usage` HotExecution and HotTask since 0.1.290 round 2, through the Service methods |
 
 ## Batch 1: the helper history prefix probe (removed in 0.1.290)
 
@@ -254,7 +254,7 @@ go test -run '^$' -bench 'HotStmt|HotSettle' -benchmem -benchtime 1000x -count 5
 go test -run '^$' -bench HotSettlerInsertBatch -benchmem -benchtime 100x -count 5 ./internal/usage/
 ```
 
-Recorded 2026-11-15 on gorm-5a (before: f99d1a3a, same machine, same
+Recorded 2026-11-15 on gorm-5a (before: ae2f142b, same machine, same
 day). Medians of 5. The statement benchmarks run the production function
 (gorm) next to the pgx statement it had (pgx):
 
@@ -269,7 +269,7 @@ day). Medians of 5. The statement benchmarks run the production function
 | BenchmarkHotStmtReserveEntry/pgx (before) | 228 760 | 645 | 14 |
 | BenchmarkHotStmtReserveEntry/gorm (after) | 252 477 | 4 428 | 60 |
 
-The whole chain, at f99d1a3a (before) and on gorm-5a (after); the ledger
+The whole chain, at ae2f142b (before) and on gorm-5a (after); the ledger
 statements of BenchmarkHotSettle moved too (Batch 4c):
 
 | Benchmark | before ns/op | before B/op | before allocs/op | after ns/op | after B/op | after allocs/op |
@@ -368,7 +368,7 @@ TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=d
 go test -run '^$' -bench Hot -benchmem -benchtime 1000x -count 5 ./internal/billing/
 ```
 
-Recorded 2026-11-15 on gorm-5a (before: f99d1a3a, same machine, same day;
+Recorded 2026-11-15 on gorm-5a (before: ae2f142b, same machine, same day;
 the server was shared with other test runs, so ns/op is noisy). Medians of
 5. BenchmarkHotReleasePrecharge runs the production statement (gorm,
 `releaseStmt`) next to the pgx statement it replaced (pgx):
@@ -379,7 +379,7 @@ the server was shared with other test runs, so ns/op is noisy). Medians of
 | BenchmarkHotReleasePrecharge/miss/gorm (after) | 106 727 | 8 437 | 76 |
 | BenchmarkHotReleasePrecharge/hit/pgx (before) | 276 307 | 1 343 | 37 |
 | BenchmarkHotReleasePrecharge/hit/gorm (after) | 451 656 | 8 535 | 81 |
-| BenchmarkHotPrecharge (f99d1a3a, before) | 790 831 | 8 684 | 277 |
+| BenchmarkHotPrecharge (ae2f142b, before) | 790 831 | 8 684 | 277 |
 | BenchmarkHotPrecharge (gorm-5a, after) | 881 849 | 24 017 | 502 |
 
 On GORM since batch 4c, because they do not run for every request:
@@ -450,9 +450,9 @@ go test -run '^$' -bench HotSettlerInsertBatch -benchmem -benchtime 100x -count 
 ```
 
 Recorded 2026-11-15, the three trees one after the other on the same
-machine and local server (pgx: 25b7ba75, the last commit before batch 5a,
+machine and local server (pgx: 041871bd, the last commit before batch 5a,
 with batch 5a's usage benchmark file for the 200-row batch; batch 5a:
-493c046d; gorm-5rtt). Medians of 5; the server is local, so a round trip
+1e32f3bc; gorm-5rtt). Medians of 5; the server is local, so a round trip
 costs tens of microseconds here, not the milliseconds of a remote one, and
 ns/op is noisy (shared server). ReleasePrecharge's statement did not change
 (its gorm row is the production code in all three).
@@ -602,7 +602,7 @@ TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=d
 go test -run '^$' -bench HotEmit -benchmem -benchtime 2000x -count 5 ./internal/event/
 ```
 
-Recorded 2026-11-15, d6ad15ef (before) and gorm-5fix (after), same
+Recorded 2026-11-15, 94bf1a13 (before) and gorm-5fix (after), same
 machine and local server, the after run beside other test runs: ns/op is
 noise (the one-event path is the same code in both). Medians of 5; one
 transaction holds every iteration, so the statement is prepared once.
@@ -623,7 +623,7 @@ The console statements batch 5a and 5b had split are one statement again,
 with the same rows, locks and results (snapshots TestSQLAccountList,
 TestSQLAccountUsageOverview, TestSQLWriteRules, TestSQLAssetPut):
 
-| Path | pgx batch | before (d6ad15ef) | gorm-5fix |
+| Path | pgx batch | before (94bf1a13) | gorm-5fix |
 |---|---:|---:|---:|
 | `account` `listPage` | 1 | 2 | 1 (2 for a page past the end, which has no row to carry the total) |
 | `account` `usageOverview` (the list's usage cell) | 1 | 3 | 1 |
@@ -729,7 +729,7 @@ of the user's roles) and `ensureCatalog` (the same transaction around
 poll's and `committedLater`'s read. From batch 3 the statements move to
 GORM whatever the numbers (`Raw(...).Rows()` read by position, the
 version with `Row().Scan`), so the table records the cost only. Before
-is bddebe3a (pgx) with the benchmark added, after is gorm-3b:
+is 8de783f7 (pgx) with the benchmark added, after is gorm-3b:
 
 ```sh
 TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable \
@@ -760,7 +760,7 @@ store's array types no longer go through pgtype. Every hot-path benchmark
 ran on three trees, interleaved package by package so that load drift hits
 all three:
 
-- bridge: 563d5111, the batch's base after gorm-5fix and gorm-sdkfix were
+- bridge: b2d202b4, the batch's base after gorm-5fix and gorm-sdkfix were
   merged into it (GORM over the forwarding driver);
 - text: the batch with the array parameters written as PostgreSQL's array
   text ("{1,2}");
@@ -863,7 +863,7 @@ the reader's own transaction holds. runtime-contract/sqlpool (installed by
 store.open) runs a pool Exec on a sql.Conn and reads the result before
 giving it back. Queries, transactions and WithConn are unchanged.
 
-Same command as above, the "before" tree 9470873e and the "after" tree
+Same command as above, the "before" tree 6a836324 and the "after" tree
 the fix, test binaries built once and run interleaved package by package,
 two rounds of `-count 3` (medians of 6), recorded 2026-11-15 on the same
 machine. Only the GORM forms that run an Exec on the pool move:
@@ -893,8 +893,8 @@ HotAuthz/catalog 455 allocs/op before and after.
 ## 0.1.290 round 2: the builder's hot-path cost
 
 The second review of 0.1.290 measured the builder forms against
-bbb031368 (batch 6 merged, the last tree before the builder conversion)
-and the integration head 9e0350847. Round 2 changes:
+e93c1b5cd (batch 6 merged, the last tree before the builder conversion)
+and the integration head d20e00e3b. Round 2 changes:
 
 - `grants.holdsQuery` builds each branch once with the grant's conditions
   in it and no outer query, the staged-set test an uncorrelated `NOT
@@ -934,10 +934,10 @@ go test -run '^$' -bench Hot -benchmem -benchtime 2000x -count 3 ./internal/plug
 ```
 
 Recorded 2026-11-16, same machine, the server shared with other test runs
-(ns/op is noise). allocs/op, medians of 3; bbb031368 and 9e0350847 from
+(ns/op is noise). allocs/op, medians of 3; e93c1b5cd and d20e00e3b from
 the same day's runs.
 
-| Benchmark | bbb031368 | 9e0350847 | round 2 | round 2 B/op |
+| Benchmark | e93c1b5cd | d20e00e3b | round 2 | round 2 B/op |
 |---|---:|---:|---:|---:|
 | `usage` HotSettle | 1 024 | 1 145 | 1 085 | 70 700 |
 | `usage` HotSettlerInsertFree | 397 | 450 | 451 | 44 850 |
@@ -951,7 +951,7 @@ the same day's runs.
 | `event` HotEmit/2 | — | 80 | 71 | 4 868 |
 | `event` HotEmit/10 | — | 219 | 210 | 10 746 |
 
-What stays over bbb031368 is the builder's per-statement cost, not
+What stays over e93c1b5cd is the builder's per-statement cost, not
 avoidable without Raw: a settlement's event `Create` costs about 13
 allocations more than the raw INSERT and its `Updates` about 25 (HotSettle
 +61, HotPrecharge +13); `holdsQuery` builds two subqueries and a union
@@ -959,7 +959,7 @@ where the Raw bound one text (+88, and 15 KB against 4.5 KB); the quota
 observation's `Updates` of a column map +53. The settler's batch pays
 for `NextIDs` and the chunked VALUES where `unnest` bound 47 arrays: +8 700
 allocations and about 1.9 MB per 200 rows, on the settler's asynchronous
-path; the 100-row chunks cost no more than 9e0350847's one 200-row
+path; the 100-row chunks cost no more than d20e00e3b's one 200-row
 INSERT (45 800 allocations, 5.69 MB).
 
 The plugin execution and task statements have benchmarks again, through
@@ -980,7 +980,7 @@ register include their usage row's transaction):
 
 > Since core 0.3.x (migrations 0134–0137, CONTRACTS §165, §168, §170): API key lookups are cached per node with cluster-wide `apikey:changed` invalidation (reaching PostgreSQL only on cache miss), and synchronous `billing.Precharge`, `request_precharges`, and `settleTx` have been removed in favor of cached balance admission (`overdraft_limit`) plus a single auto-committed `bill_usage` CTE statement per billable request. The table below preserves the 0.1.290 baseline as measured when the GORM migration landed.
 
-Read from the code at 0.1.290 (06c2f18f before). The gateway package itself runs no
+Read from the code at 0.1.290 (cc064a24 before). The gateway package itself runs no
 statement per request; it reaches the database through the services below.
 
 | When | Function | SQL |

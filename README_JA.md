@@ -176,7 +176,7 @@
 
 Sub2API は、AI 製品のサブスクリプションから API クォータを配分・管理するために設計された AI API ゲートウェイプラットフォームです。ユーザーはプラットフォームが生成した API キーを通じて上流の AI サービスにアクセスでき、プラットフォームは認証、課金、負荷分散、リクエスト転送を処理します。
 
-現在のバージョンは `next/`、`sdk/`、`runtime-contract/` にあります。旧バージョン（リポジトリ直下の `backend/` と `frontend/`）はツリーから削除され、Git の履歴に残っています。旧 README は `git show 03008d08d:README_JA.md` で確認できます。
+現在のバージョンは `next/`、`sdk/`、`runtime-contract/` にあります。旧バージョン（リポジトリ直下の `backend/` と `frontend/`）はツリーから削除され、Git の履歴に残っています。旧 README は `git show 2855866f2:README_JA.md` で確認できます。
 
 ## 機能
 
