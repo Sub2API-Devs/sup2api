@@ -11,9 +11,9 @@ import (
 	"testing"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/mailer/internal/mailer"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest/check"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/pluginsdktest"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest/check"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/pluginsdktest"
 )
 
 // TestManifestServes starts the plugin with its embedded manifest: the SDK

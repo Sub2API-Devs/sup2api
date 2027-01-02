@@ -8,9 +8,9 @@ import (
 
 	"github.com/tidwall/gjson"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/awseventstream"
-	irv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/irv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv"
+	"github.com/Sub2API-Devs/sup2api/sdk/awseventstream"
+	irv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/irv1"
+	"github.com/Sub2API-Devs/sup2api/sdk/irconv"
 )
 
 // Events of a ConverseStream answer (the ":event-type" of a frame; AWS API

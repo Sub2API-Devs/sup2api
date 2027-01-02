@@ -23,7 +23,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/gateway/internal/proxy"
 	"github.com/Sub2API-Devs/sup2api/next/gateway/internal/release"
 	"github.com/Sub2API-Devs/sup2api/next/gateway/internal/supervisor"
-	rc "github.com/Sub2API-Devs/sup2api/next/runtime-contract"
+	rc "github.com/Sub2API-Devs/sup2api/runtime-contract"
 )
 
 func TestCleanupStoppedCoreReapsOwnedPluginGroup(t *testing.T) {

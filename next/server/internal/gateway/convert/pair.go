@@ -6,7 +6,7 @@ import (
 	"errors"
 	"sync"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/canon"
+	"github.com/Sub2API-Devs/sup2api/sdk/irconv/canon"
 )
 
 var errUnbound = errors.New("convert: response requires a prepared request")

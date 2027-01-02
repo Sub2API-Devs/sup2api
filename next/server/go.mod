@@ -2,14 +2,14 @@ module github.com/Sub2API-Devs/sup2api/next/server
 
 go 1.27.0
 
-replace github.com/Sub2API-Devs/sup2api/next/sdk => ../sdk
+replace github.com/Sub2API-Devs/sup2api/sdk => ../../sdk
 
-replace github.com/Sub2API-Devs/sup2api/next/runtime-contract => ../runtime-contract
+replace github.com/Sub2API-Devs/sup2api/runtime-contract => ../../runtime-contract
 
 require (
 	github.com/Masterminds/semver/v3 v3.5.0
-	github.com/Sub2API-Devs/sup2api/next/runtime-contract v0.3.38
-	github.com/Sub2API-Devs/sup2api/next/sdk v0.0.0-00010101000000-000000000000
+	github.com/Sub2API-Devs/sup2api/runtime-contract v0.3.38
+	github.com/Sub2API-Devs/sup2api/sdk v0.0.0-00010101000000-000000000000
 	github.com/alicebob/miniredis/v2 v2.39.0
 	github.com/boombuler/barcode v1.0.1-0.20190219062509-6c824513bacc
 	github.com/casbin/casbin/v3 v3.11.0

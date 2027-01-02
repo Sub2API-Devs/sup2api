@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	rc "github.com/Sub2API-Devs/sup2api/next/runtime-contract"
+	rc "github.com/Sub2API-Devs/sup2api/runtime-contract"
 )
 
 // Package downloads get at least rc.PluginPackageTransferTimeout while index requests

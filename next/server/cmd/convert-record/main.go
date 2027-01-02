@@ -32,10 +32,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/canon"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/platforms"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert"
+	"github.com/Sub2API-Devs/sup2api/sdk/irconv/canon"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/sdk/platforms"
 )
 
 func main() {

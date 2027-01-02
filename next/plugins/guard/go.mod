@@ -3,13 +3,13 @@ module github.com/Sub2API-Devs/sup2api/next/plugins/guard
 go 1.27
 
 require (
-	github.com/Sub2API-Devs/sup2api/next/sdk v0.0.0
+	github.com/Sub2API-Devs/sup2api/sdk v0.0.0
 	google.golang.org/grpc v1.84.0
 	gorm.io/gorm v1.31.2
 )
 
 require (
-	github.com/Sub2API-Devs/sup2api/next/runtime-contract v0.3.38 // indirect
+	github.com/Sub2API-Devs/sup2api/runtime-contract v0.3.38 // indirect
 	github.com/fatih/color v1.13.0 // indirect
 	github.com/fergusstrange/embedded-postgres v1.34.0 // indirect
 	github.com/golang/protobuf v1.5.4 // indirect
@@ -40,6 +40,6 @@ require (
 	gorm.io/driver/postgres v1.6.3 // indirect
 )
 
-replace github.com/Sub2API-Devs/sup2api/next/sdk => ../../sdk
+replace github.com/Sub2API-Devs/sup2api/sdk => ../../../sdk
 
-replace github.com/Sub2API-Devs/sup2api/next/runtime-contract => ../../runtime-contract
+replace github.com/Sub2API-Devs/sup2api/runtime-contract => ../../../runtime-contract

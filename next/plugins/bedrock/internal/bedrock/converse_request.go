@@ -12,8 +12,8 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	irv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/irv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv"
+	irv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/irv1"
+	"github.com/Sub2API-Devs/sup2api/sdk/irconv"
 )
 
 // converseBody turns a Messages body into the Converse request of model

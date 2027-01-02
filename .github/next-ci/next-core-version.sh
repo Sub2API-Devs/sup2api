@@ -19,11 +19,11 @@ tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT
 bad=0
 for f in "$main" next/Dockerfile next/deploy/docker/build-go.sh \
-  $(git grep -lE 'next/runtime-contract v[0-9]' -- 'next/**/go.mod'); do
+  $(git grep -lE 'runtime-contract v[0-9]' -- 'next/**/go.mod'); do
   sed -E -e "s/^(var Version = \")$semver/\1$version/" \
     -e "s/^(ARG VERSION=)$semver/\1$version/" \
     -e "s/^(VERSION=.*:-)$semver/\1$version/" \
-    -e "s#(next/runtime-contract v)$semver[^ ]*#\1$version#" "$f" >"$tmp"
+    -e "s#(runtime-contract v)$semver[^ ]*#\1$version#" "$f" >"$tmp"
   if ! grep -qF "$version" "$tmp"; then
     echo "::error file=$f::no core version found; update $0" >&2
     bad=1

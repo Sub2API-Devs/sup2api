@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Sub2API-Devs/sup2api/next/runtime-contract/gormpg/sqlcheck"
+	"github.com/Sub2API-Devs/sup2api/runtime-contract/gormpg/sqlcheck"
 )
 
 // Rule tags, at the start of every finding.

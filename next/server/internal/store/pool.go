@@ -3,7 +3,7 @@ package store
 import (
 	"time"
 
-	"github.com/Sub2API-Devs/sup2api/next/runtime-contract/gormpg"
+	"github.com/Sub2API-Devs/sup2api/runtime-contract/gormpg"
 )
 
 // poolDefaults are the pool settings; SUB2API_PG_MAX_CONNS sets another

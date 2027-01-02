@@ -15,7 +15,7 @@ import (
 	"strings"
 	"testing"
 
-	rc "github.com/Sub2API-Devs/sup2api/next/runtime-contract"
+	rc "github.com/Sub2API-Devs/sup2api/runtime-contract"
 )
 
 // gatewayScript is a gateway binary stand-in: it answers "version".

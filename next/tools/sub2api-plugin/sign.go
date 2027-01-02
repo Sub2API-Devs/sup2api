@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pkgsig"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/sdk/pkgsig"
 )
 
 // cmdSign signs a package in place (signature.json is replaced).

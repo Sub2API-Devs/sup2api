@@ -1,6 +1,8 @@
 go 1.27.5
 
 use (
+	../runtime-contract
+	../sdk
 	./deploy/mock-upstream
 	./e2e
 	./gateway
@@ -26,8 +28,6 @@ use (
 	./plugins/typesafe
 	./plugins/vertex
 	./protocol-codec
-	./runtime-contract
-	./sdk
 	./server
 	./subhub
 	./subhub-client

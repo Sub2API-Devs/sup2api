@@ -2,7 +2,7 @@ package core
 
 import (
 	"context"
-	"github.com/Sub2API-Devs/sup2api/next/runtime-contract/locklease"
+	"github.com/Sub2API-Devs/sup2api/runtime-contract/locklease"
 )
 
 var ErrLockLost = locklease.ErrLockLost
