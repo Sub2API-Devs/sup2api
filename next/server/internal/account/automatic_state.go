@@ -51,17 +51,10 @@ func (s *Service) getAutoDisablePolicy(c *gin.Context) {
 }
 
 // inspectedDisablePrefix is the status_reason prefix SetInspectedAccountAutoState
-// writes on an automatic disable and clears by.
+// writes on an automatic disable (kept so rolling back to an older core can
+// still recognize the disable by its reason prefix).
 func inspectedDisablePrefix(pluginKey string) string {
 	return pluginKey + ": "
-}
-
-// matchingAutoDisable reports whether an account's active automatic disable
-// matches clear_reason_prefix ("" matches any non-limit automatic disable):
-// the condition ACTION_CLEAR uses to lift an active disable, and
-// ListInspectableAccounts uses to report auto_disabled_by_caller.
-func matchingAutoDisable(status, source, reason, prefix string) bool {
-	return status == "auto_disabled" && !limitDisabled(status, source) && strings.HasPrefix(reason, prefix)
 }
 
 func (s *Service) ApplyAccountAutomaticState(ctx context.Context, id int64, state *pluginv1.AccountAutomaticState) (*pluginv1.SetAccountAutomaticStateResponse, error) {
@@ -75,11 +68,19 @@ func (s *Service) ApplyPluginAccountAutomaticState(ctx context.Context, pluginKe
 	return s.applyAutomaticState(ctx, pluginKey, id, state, false, nil)
 }
 
+func (s *Service) applyAutomaticState(ctx context.Context, owner string, id int64, state *pluginv1.AccountAutomaticState, policyAuthorized bool, cooldownSeen *string) (*pluginv1.SetAccountAutomaticStateResponse, error) {
+	return s.applyAutomaticStateWithSource(ctx, owner, "", id, state, policyAuthorized, cooldownSeen)
+}
+
 // cooldownSeen, for a clear, fences the cooldown: nil deletes it as the
 // clear says; otherwise only the very cooldown value seen before (none: "")
 // is deleted, so one written since stays (a quota query's clear, CONTRACTS
-// §159.5).
-func (s *Service) applyAutomaticState(ctx context.Context, owner string, id int64, state *pluginv1.AccountAutomaticState, policyAuthorized bool, cooldownSeen *string) (*pluginv1.SetAccountAutomaticStateResponse, error) {
+// §159.5). inspectedSource is non-empty only for SetInspectedAccountAutoState:
+// ACTION_DISABLE stamps it into auto_disabled_source (or
+// deferred_auto_disable_source while held back by a usage limit), and
+// ACTION_CLEAR lifts only an automatic disable (or deferred disable) carrying
+// that exact source, never matching status_reason text.
+func (s *Service) applyAutomaticStateWithSource(ctx context.Context, owner, inspectedSource string, id int64, state *pluginv1.AccountAutomaticState, policyAuthorized bool, cooldownSeen *string) (*pluginv1.SetAccountAutomaticStateResponse, error) {
 	if id <= 0 || state == nil || !utf8.ValidString(state.GetReason()) || len(state.GetReason()) > 1000 {
 		return nil, core.ErrInvalidArgument.WithMessage("invalid automatic account state")
 	}
@@ -99,14 +100,14 @@ func (s *Service) applyAutomaticState(ctx context.Context, owner string, id int6
 		var allowed bool
 		var until, deferredUntil *time.Time
 		var now time.Time
-		var source, deferredReason string
+		var source, deferredReason, deferredSource string
 		var deferred bool
 		// The live account, of owner's plugin (any for ""), stays locked.
 		err := store.G(ctx, tx).Model(&model.Account{}).Select(`name,plugin_key,type,status,status_reason,auto_disabled_source,auto_disable,auto_disabled_until,
-		deferred_auto_disable,deferred_auto_disable_reason,deferred_auto_disabled_until,clock_timestamp()`).
+		deferred_auto_disable,deferred_auto_disable_reason,deferred_auto_disable_source,deferred_auto_disabled_until,clock_timestamp()`).
 			Where("id = ? AND deleted_at IS NULL AND (? = '' OR plugin_key = ?)", id, owner, owner).
 			Clauses(store.ForUpdate()).Row().
-			Scan(&name, &pluginKey, &typ, &out.Status, &out.Reason, &source, &allowed, &until, &deferred, &deferredReason, &deferredUntil, &now)
+			Scan(&name, &pluginKey, &typ, &out.Status, &out.Reason, &source, &allowed, &until, &deferred, &deferredReason, &deferredSource, &deferredUntil, &now)
 		if store.IsNoRows(err) {
 			return notFound(ctx)
 		}
@@ -123,6 +124,8 @@ func (s *Service) applyAutomaticState(ctx context.Context, owner string, id int6
 		if state.GetAction() == pluginv1.AccountAutomaticState_ACTION_CLEAR {
 			switch {
 			case cooldownSeen != nil && *cooldownSeen == "":
+			case inspectedSource != "":
+				cooldownCleared, err = s.clearCooldownWithPrefix(ctx, id, inspectedDisablePrefix(inspectedSource), nil)
 			case cooldownSeen != nil || prefix != "":
 				cooldownCleared, err = s.clearCooldownWithPrefix(ctx, id, prefix, cooldownSeen)
 			default:
@@ -154,7 +157,7 @@ func (s *Service) applyAutomaticState(ctx context.Context, owner string, id int6
 			return nil
 		}
 		previous, limited := out.Status, limitDisabled(out.Status, source)
-		next, reason := "auto_disabled", state.GetReason()
+		next, reason, nextSource := "auto_disabled", state.GetReason(), inspectedSource
 		viaPlugin := map[string]any{"via_plugin": owner != ""}
 		if src := audit.Source(ctx); src != "" {
 			// A host call acting for a plugin on any account (CONTRACTS §163).
@@ -165,15 +168,23 @@ func (s *Service) applyAutomaticState(ctx context.Context, owner string, id int6
 			// administrator only (CONTRACTS §73.4); a clear drops the
 			// disable the limit held back for when it lets go.
 			if limited {
-				if !deferred || !strings.HasPrefix(deferredReason, prefix) {
+				if inspectedSource != "" {
+					if !deferred || deferredSource != inspectedSource {
+						return nil
+					}
+				} else if !deferred || deferredSource != "" || !strings.HasPrefix(deferredReason, prefix) {
 					return nil
 				}
-				return writeDeferredDisable(ctx, tx, id, false, "", nil, viaPlugin)
+				return writeDeferredDisable(ctx, tx, id, false, "", "", nil, viaPlugin)
 			}
-			if !matchingAutoDisable(out.Status, source, out.Reason, prefix) {
+			if inspectedSource != "" {
+				if out.Status != "auto_disabled" || source != inspectedSource {
+					return nil
+				}
+			} else if out.Status != "auto_disabled" || source != "" || !strings.HasPrefix(out.Reason, prefix) {
 				return nil
 			}
-			next, reason = "active", ""
+			next, reason, nextSource = "active", "", ""
 		} else {
 			globallyAllowed := policyAuthorized && owner == ""
 			if !globallyAllowed {
@@ -194,17 +205,17 @@ func (s *Service) applyAutomaticState(ctx context.Context, owner string, id int6
 				if until == nil || release != nil && !release.After(*until) {
 					running := deferred && (deferredUntil == nil || deferredUntil.After(now))
 					if running && deferredUntil == nil && release != nil ||
-						running && deferredReason == reason && sameTime(deferredUntil, release) {
+						running && deferredReason == reason && deferredSource == nextSource && sameTime(deferredUntil, release) {
 						return nil
 					}
-					return writeDeferredDisable(ctx, tx, id, true, reason, release, viaPlugin)
+					return writeDeferredDisable(ctx, tx, id, true, reason, nextSource, release, viaPlugin)
 				}
 			} else if out.Status == "auto_disabled" && until == nil && release != nil {
 				return nil
 			}
 		}
 		sameRelease := until == nil && release == nil || until != nil && release != nil && until.Equal(*release)
-		if out.Status == next && out.Reason == reason && sameRelease {
+		if out.Status == next && out.Reason == reason && source == nextSource && sameRelease {
 			return nil
 		}
 		out.Changed, out.Status, out.Reason, out.UntilUnix = true, next, reason, 0
@@ -212,7 +223,7 @@ func (s *Service) applyAutomaticState(ctx context.Context, owner string, id int6
 			out.UntilUnix = release.Unix()
 		}
 		return s.writeAutomaticStatus(ctx, tx, "account.automatic_state", automaticChange{id: id, name: name, pluginKey: pluginKey, typ: typ,
-			from: previous, to: next, reason: reason, until: release, audit: viaPlugin})
+			from: previous, to: next, reason: reason, until: release, source: nextSource, audit: viaPlugin})
 	})
 	if err != nil {
 		return nil, err
@@ -226,12 +237,13 @@ func (s *Service) applyAutomaticState(ctx context.Context, owner string, id int6
 
 // writeDeferredDisable records (set) or drops the disable of a plugin or
 // failure policy that the usage limit holds back, on an account the caller
-// locked in tx; the status stays the limit's. The 0070 trigger drops it once
-// the account is no longer the limit's.
-func writeDeferredDisable(ctx context.Context, tx *gorm.DB, id int64, set bool, reason string, until *time.Time, detail map[string]any) error {
+// locked in tx; the status stays the limit's. The 0070/0140 trigger drops it
+// once the account is no longer the limit's.
+func writeDeferredDisable(ctx context.Context, tx *gorm.DB, id int64, set bool, reason, source string, until *time.Time, detail map[string]any) error {
 	// updated_at stays.
 	if err := store.G(ctx, tx).Model(&model.Account{}).Where("id = ?", id).Updates(map[string]any{
-		"deferred_auto_disable": set, "deferred_auto_disable_reason": reason, "deferred_auto_disabled_until": until,
+		"deferred_auto_disable": set, "deferred_auto_disable_reason": reason,
+		"deferred_auto_disable_source": source, "deferred_auto_disabled_until": until,
 	}).Error; err != nil {
 		return err
 	}
@@ -249,7 +261,8 @@ type automaticChange struct {
 	to, reason string
 	until      *time.Time
 	// source is the auto_disabled_source written with the change:
-	// usageLimitSource for the usage limit's disable, '' otherwise.
+	// usageLimitSource for the usage limit's disable, the calling plugin's key
+	// for SetInspectedAccountAutoState, or '' otherwise.
 	source string
 	// eventReason is the account.status_changed reason, reason by default.
 	eventReason string

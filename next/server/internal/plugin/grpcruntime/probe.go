@@ -35,7 +35,7 @@ func (h *hostServer) ListInspectableAccounts(ctx context.Context, _ *pluginv1.Li
 	if err != nil {
 		return nil, err
 	}
-	out, err := p.ListInspectableAccounts(ctx, h.key())
+	out, err := p.ListInspectableAccounts(ctx)
 	if err != nil {
 		return nil, toStatus(err)
 	}

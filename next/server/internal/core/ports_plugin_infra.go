@@ -368,8 +368,8 @@ type PluginRequester interface {
 //
 //   - ListInspectableAccounts lists every group and every live account with
 //     the dialogue protocols of protocol.ProbeProtocols its type declares
-//     and it serves natively, and marks accounts whose active automatic
-//     disable was set by pluginKey.
+//     and it serves natively, and auto_disabled_source when status is
+//     auto_disabled (never status_reason).
 //   - ProbeAccountModel sends one prompt to an account on such a protocol
 //     through the account's own forwarding stack (model mapping, overrides,
 //     egress with proxy and transport bridge, the plugin's Execute or
@@ -380,12 +380,13 @@ type PluginRequester interface {
 //     account does not serve natively is refused (code
 //     "no_native_protocol"); a failed exchange is not an error: the answer
 //     says why.
-//   - SetInspectedAccountAutoState disables an account automatically with a
-//     reason prefixed "<pluginKey>: " (the account's and the global
-//     auto_disable switches decide, a manual disable stays), or lifts only
-//     an automatic disable with that prefix.
+//   - SetInspectedAccountAutoState disables an account automatically with
+//     auto_disabled_source set to pluginKey and a reason prefixed
+//     "<pluginKey>: " (the account's and the global auto_disable switches
+//     decide, a manual disable stays), or lifts only an automatic disable
+//     whose auto_disabled_source is pluginKey.
 type AccountProber interface {
-	ListInspectableAccounts(ctx context.Context, pluginKey string) (*pluginv1.ListInspectableAccountsResponse, error)
+	ListInspectableAccounts(ctx context.Context) (*pluginv1.ListInspectableAccountsResponse, error)
 	ProbeAccountModel(ctx context.Context, pluginKey string, in *pluginv1.ProbeAccountModelRequest) (*pluginv1.ProbeAccountModelResponse, error)
 	SetInspectedAccountAutoState(ctx context.Context, pluginKey string, in *pluginv1.SetInspectedAccountAutoStateRequest) (*pluginv1.SetAccountAutomaticStateResponse, error)
 }
