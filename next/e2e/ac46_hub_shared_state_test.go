@@ -11,8 +11,8 @@ import (
 
 // AC 46: what a plugin keeps in its KV serves every node:
 //
-//   - a conversation alternating across both nodes reaches the hub through the
-//     account's proxy with the same prompt_cache_key, the account's key and no
+//   - a conversation alternating across both nodes reaches the hub with the
+//     account's proxy, the same prompt_cache_key, the account's key and no
 //     x-sub2api-* header;
 //   - a login started on node-1 is polled to its end on node-2;
 //   - the credits read on node-1 are known to node-2 without the hub.
@@ -55,8 +55,8 @@ func TestAC46_HubSharedState(t *testing.T) {
 	r1 := send(0, "shared turn 1 "+e.RunID)
 	r2 := send(1, "shared turn 2 "+e.RunID)
 	for i, r := range []MockRequest{r1, r2} {
-		if !r.Proxied || r.Header("authorization") != "Bearer "+k || gjson.Get(r.Body, "prompt_cache_key").String() != pck {
-			t.Fatalf("turn %d upstream proxied=%v pck=%q body=%s", i+1, r.Proxied, gjson.Get(r.Body, "prompt_cache_key").String(), r.Body)
+		if r.Header(hubProxyHeader) != e.MockInternalURL || r.Header("authorization") != "Bearer "+k || gjson.Get(r.Body, "prompt_cache_key").String() != pck {
+			t.Fatalf("turn %d upstream proxy=%q pck=%q body=%s", i+1, r.Header(hubProxyHeader), gjson.Get(r.Body, "prompt_cache_key").String(), r.Body)
 		}
 		r.Headers.ForEach(func(name, _ gjson.Result) bool {
 			if strings.HasPrefix(strings.ToLower(name.String()), "x-sub2api") {

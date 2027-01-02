@@ -56,8 +56,9 @@ func (e *Env) hubLogin(admin *Session, proxy map[string]any) gjson.Result {
 // console routes (CONTRACTS §117). The proxy chosen in the account form - a
 // saved one, a pasted URL or none - reaches the plugin as a proxy ticket; a
 // pasted one leaves no proxy record. The hub is asked with the plugin's own
-// key, and the account made of the credentials forwards through its proxy, or
-// directly, and is billed. Without a ticket the route refuses.
+// key, and a request of the account made of the credentials is billed: the
+// core calls the hub directly, as the plugin's only upstream is the one of its
+// settings, and the plugin tells the hub the account's proxy. Without a ticket the route refuses.
 func TestAC38_LoginThroughFormProxy(t *testing.T) {
 	e := Setup(t)
 	admin := e.Admin()
@@ -96,7 +97,7 @@ func TestAC38_LoginThroughFormProxy(t *testing.T) {
 			if after := IDSet(admin.ListAll(t, "/proxies")); len(after) != len(proxies) {
 				t.Fatalf("proxy records %v after the login, %v before", after, proxies)
 			}
-			e.useHubAccount(admin, m, cl, creds, c.choice, c.proxied)
+			e.useHubAccount(admin, m, cl, creds, c.choice, want)
 		})
 	}
 
@@ -112,9 +113,9 @@ func TestAC38_LoginThroughFormProxy(t *testing.T) {
 }
 
 // useHubAccount creates an account with creds and sends one request through
-// the gateway: it reaches the hub with the account's key, through the proxy
-// or directly, and is billed.
-func (e *Env) useHubAccount(admin *Session, m *Mock, cl *OwnershipCleanup, creds gjson.Result, extra map[string]any, proxied bool) {
+// the gateway: it reaches the hub with the account's key, naming proxy
+// ("" = none), and is billed.
+func (e *Env) useHubAccount(admin *Session, m *Mock, cl *OwnershipCleanup, creds gjson.Result, extra map[string]any, proxy string) {
 	t := e.T
 	t.Helper()
 	key := creds.Get("account_key").String()
@@ -127,8 +128,8 @@ func (e *Env) useHubAccount(admin *Session, m *Mock, cl *OwnershipCleanup, creds
 		t.Fatalf("request with the new account: HTTP %d %s", g.Status, g.Body)
 	}
 	r := oneMockCall(t, m, mark, key, "the new account")
-	if r.Path != "/v1/responses" || r.Proxied != proxied {
-		t.Fatalf("hub request %s proxied=%v, want %v: %s", r.Path, r.Proxied, proxied, r.Headers.Raw)
+	if r.Path != "/v1/responses" || r.Proxied || r.Header(hubProxyHeader) != proxy {
+		t.Fatalf("hub request %s (proxied=%v), want it direct with proxy %q: %s", r.Path, r.Proxied, proxy, r.Headers.Raw)
 	}
 	e.expectBilled(admin, tn.User.UserID, g.RequestID, tn.Accounts[0].ID, usageOpenAI, false)
 }

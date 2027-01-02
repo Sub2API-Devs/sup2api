@@ -17,6 +17,9 @@ const RemoteHubPlugin = "remotehub"
 // RemoteHubType is the plugin's account type.
 const RemoteHubType = "hub_key"
 
+// hubProxyHeader tells the hub the proxy of a request's account.
+const hubProxyHeader = "x-hub-proxy-url"
+
 // hubAdminKey is the key the plugin calls the hub with when no account is
 // involved.
 const hubAdminKey = "hub-admin-e2e"
