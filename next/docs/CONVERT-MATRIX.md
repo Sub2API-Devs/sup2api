@@ -1,6 +1,6 @@
 # 协议转换矩阵（第 3 期技术规格）
 
-设计文档：https://claude.ai/artifact/Moff7JVEEQdkcgRAL4KK3k （“sup2api 核心通用协议层设计”，“协议转换矩阵”一节）。本文件是第 3 期的实现规格，实现完成后并入 CONTRACTS §88（§86 为第 1 期，§87 留给第 2 期），本文件保留为转换器开发说明。迁移号 0093（develop 已有 0092_usage_hourly）。代码依据：develop b9b654ac5（含 §86 声明式上游）。
+设计文档：https://claude.ai/artifact/Moff7JVEEQdkcgRAL4KK3k （“sup2api 核心通用协议层设计”，“协议转换矩阵”一节）。本文件是第 3 期的实现规格，实现完成后并入 CONTRACTS §88（§86 为第 1 期，§87 留给第 2 期），本文件保留为转换器开发说明。迁移号 0093（develop 已有 0092_usage_hourly）。代码依据：develop 0a01d730c（含 §86 声明式上游）。
 
 ## 0. 定案
 
@@ -90,7 +90,7 @@
 - 转换器不判断策略：只把每个字段归为“映射 / 有损（带类别）/ 不可能”，策略由网关按账号判断。
 - 转换留在核心（`server/internal/gateway/convert`），在交给插件之前完成：转发 V2 起平台插件的 `Execute` 拿到的是已经转换成上游协议、改写完的完整请求体，响应的转换也由核心在中继时做（CONTRACTS §112.2）。
 - 推理内容跨协议只传文本，签名和加密推理状态不跨协议携带（参考 new-api，§3.2）；例外是 Gemini 签名经 Anthropic 客户端的 gts1 往返（§9.10）。
-- 现有两个严格转换（chat/responses → anthropic）重写为宽松转换；`protocol-codec`（含 `strict`）已删除：`strict` 和 `convert/openai_anthropic.go` 在 `a853227ff` 删除，模块其余部分只有旧版 `backend/` 使用，已随它一起删除。
+- 现有两个严格转换（chat/responses → anthropic）重写为宽松转换；`protocol-codec`（含 `strict`）已删除：`strict` 和 `convert/openai_anthropic.go` 在 `88fe8264e` 删除，模块其余部分只有旧版 `backend/` 使用，已随它一起删除。
 
 ## 1. 现状
 
