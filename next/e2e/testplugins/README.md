@@ -1,6 +1,6 @@
 # e2e 测试插件
 
-给 e2e 用例和核心双节点测试用的插件。`answerlines`、`talk` 出自协议转换设计 #25 §PA.5，也是插件开发文档里两种骨架的出处。每个插件是本模块的一个 `package main`，带自己的 `manifest.json` 和测试；e2e 用例用 `Env.TestPluginPackage(name, key, platforms...)`（`../testplugins.go`）编译、打包、签名。
+给 e2e 用例和核心双节点测试用的插件。`answerlines`、`talk` 出自协议转换设计 #25 §PA.5，也是插件开发文档里两种骨架的出处。每个插件是本模块的一个 `package main`，带自己的 `manifest.json` 和测试；e2e 用例用 `Env.TestPluginPackage(name, publisher, platforms...)`（`../testplugins.go`）编译并打包（无签名）。
 
 | 目录 | 是什么 | 怎么用 |
 |---|---|---|
