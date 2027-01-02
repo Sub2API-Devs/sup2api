@@ -276,13 +276,13 @@ func TestUpstreamHTTPErrorRenderedInTheClientFormat(t *testing.T) {
 }
 
 // [S4-02] Reverse-proxy HTML error pages (Cloudflare / Nginx / Caddy in front
-// of private backend hostnames such as chagpt-backend.example.com) must never
+// of private backend hostnames such as backend.example.com) must never
 // pass through raw HTML or leak the backend hostname in JSON error envelopes.
 func TestUpstreamHTMLProxyErrorsNeverLeakBackendHostname(t *testing.T) {
-	cfPage := `<!DOCTYPE html><html><head><title>chagpt-backend.example.com | 502: Bad gateway</title></head><body><h1>Bad gateway</h1><p>Host: chagpt-backend.example.com</p></body></html>`
-	nginxPage := "<html>\r\n<head><title>504 Gateway Time-out</title></head>\r\n<body><center><h1>504 Gateway Time-out</h1></center><hr><center>nginx / chagpt-backend.example.com</center></body></html>"
-	plainCTButHTML := "<title>522 Connection timed out | chagpt-backend.example.com</title>"
-	htmlCTNoAngle := "Error 503 Service Unavailable at chagpt-backend.example.com"
+	cfPage := `<!DOCTYPE html><html><head><title>backend.example.com | 502: Bad gateway</title></head><body><h1>Bad gateway</h1><p>Host: backend.example.com</p></body></html>`
+	nginxPage := "<html>\r\n<head><title>504 Gateway Time-out</title></head>\r\n<body><center><h1>504 Gateway Time-out</h1></center><hr><center>nginx / backend.example.com</center></body></html>"
+	plainCTButHTML := "<title>522 Connection timed out | backend.example.com</title>"
+	htmlCTNoAngle := "Error 503 Service Unavailable at backend.example.com"
 
 	for _, tc := range []struct {
 		name, format, ct, raw, wantMsg string
@@ -293,7 +293,7 @@ func TestUpstreamHTMLProxyErrorsNeverLeakBackendHostname(t *testing.T) {
 		{"passthrough 504 nginx html", FormatAnthropic, "text/html", nginxPage, "upstream gateway timeout", 504, false},
 		{"passthrough 522 html body with text/plain", FormatOpenAI, "text/plain", plainCTButHTML, "upstream server error", 522, false},
 		{"passthrough 503 text/html without angle", FormatOpenAI, "text/html; charset=utf-8", htmlCTNoAngle, "upstream service unavailable", 503, false},
-		{"passthrough 403 waf html", FormatOpenAI, "text/html", "<html><body>403 Forbidden chagpt-backend.example.com</body></html>", "upstream returned HTTP 403", 403, false},
+		{"passthrough 403 waf html", FormatOpenAI, "text/html", "<html><body>403 Forbidden backend.example.com</body></html>", "upstream returned HTTP 403", 403, false},
 		{"converted 502 cf html to anthropic", FormatAnthropic, "text/html; charset=UTF-8", cfPage, "upstream bad gateway", 502, true},
 		{"converted 503 html to gemini", FormatGemini, "text/html", htmlCTNoAngle, "upstream service unavailable", 503, true},
 	} {
@@ -318,11 +318,11 @@ func TestUpstreamHTMLProxyErrorsNeverLeakBackendHostname(t *testing.T) {
 			writeError(ctx, tc.format, e)
 			require.Equal(t, tc.status, w.Code)
 			require.True(t, strings.HasPrefix(w.Header().Get("Content-Type"), "application/json"), w.Header().Get("Content-Type"))
-			require.NotContains(t, w.Body.String(), "chagpt-backend.example.com")
+			require.NotContains(t, w.Body.String(), "backend.example.com")
 			require.NotContains(t, w.Body.String(), "<html")
 			require.Equal(t, tc.wantMsg, gjson.GetBytes(w.Body.Bytes(), "error.message").String())
 			// Internal admin usage log retains diagnostic text.
-			require.Contains(t, c.rec.ErrorMessage, "chagpt-backend.example.com")
+			require.Contains(t, c.rec.ErrorMessage, "backend.example.com")
 		})
 	}
 }

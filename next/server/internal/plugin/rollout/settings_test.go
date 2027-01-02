@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/protocol"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/registry/registrytest"
+	"github.com/Sub2API-Devs/sup2api/sdk/protocol"
 )
 
 // settingsInst records the sections of SettingsChanged.

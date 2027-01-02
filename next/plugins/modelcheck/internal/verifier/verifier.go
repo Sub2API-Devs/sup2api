@@ -13,7 +13,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
 // TopCandidates is how many candidates a verdict keeps.

@@ -35,10 +35,10 @@ describe('AccountProxySummary', () => {
     copyText.mockResolvedValue(true)
     state.proxy = {
       id: 176,
-      name: 'http://proxy.example.com:10148',
+      name: 'http://proxy.example.com:8080',
       protocol: 'http',
       host: 'proxy.example.com',
-      port: 10148,
+      port: 8080,
       username: 'user_01',
       has_password: true,
       password_masked: 'pa****rd',
@@ -48,37 +48,37 @@ describe('AccountProxySummary', () => {
   })
 
   it('shows masked proxy URL, exit IP, and supports reveal/hide and copy', async () => {
-    post.mockResolvedValue({ url: 'http://user_01:password@proxy.example.com:10148' })
+    post.mockResolvedValue({ url: 'http://user_01:password@proxy.example.com:8080' })
     const w = mount(AccountProxySummary, { props: { proxyId: 176 }, global: { plugins: [i18n] } })
 
-    expect(w.get('[data-testid="proxy-display-url"]').text()).toBe('http://user_01:pa****rd@proxy.example.com:10148')
+    expect(w.get('[data-testid="proxy-display-url"]').text()).toBe('http://user_01:pa****rd@proxy.example.com:8080')
     expect(w.text()).toContain('203.0.113.30')
 
     // Reveal full URL
     await w.get('[data-testid="proxy-reveal-toggle"]').trigger('click')
     await flushPromises()
     expect(post).toHaveBeenCalledWith('/proxies/176/reveal-url')
-    expect(w.get('[data-testid="proxy-display-url"]').text()).toBe('http://user_01:password@proxy.example.com:10148')
+    expect(w.get('[data-testid="proxy-display-url"]').text()).toBe('http://user_01:password@proxy.example.com:8080')
     expect(w.get('[data-testid="proxy-reveal-toggle"]').text()).toBe('隐藏')
 
     // Copy while already revealed reuses the revealed URL without another step-up call
     await w.get('[data-testid="proxy-copy-url"]').trigger('click')
     await flushPromises()
     expect(post).toHaveBeenCalledTimes(1)
-    expect(copyText).toHaveBeenCalledWith('http://user_01:password@proxy.example.com:10148')
+    expect(copyText).toHaveBeenCalledWith('http://user_01:password@proxy.example.com:8080')
 
     // Hide restores masked URL
     await w.get('[data-testid="proxy-reveal-toggle"]').trigger('click')
-    expect(w.get('[data-testid="proxy-display-url"]').text()).toBe('http://user_01:pa****rd@proxy.example.com:10148')
+    expect(w.get('[data-testid="proxy-display-url"]').text()).toBe('http://user_01:pa****rd@proxy.example.com:8080')
   })
 
   it('shows bare URL without reveal button when no password is stored and copies directly', async () => {
     state.proxy = {
       id: 177,
-      name: 'http://proxy.example.com:10148',
+      name: 'http://proxy.example.com:8080',
       protocol: 'http',
       host: 'proxy.example.com',
-      port: 10148,
+      port: 8080,
       username: '',
       has_password: false,
       status: 'active'
@@ -86,19 +86,19 @@ describe('AccountProxySummary', () => {
     state.canManage = false
     const w = mount(AccountProxySummary, { props: { proxyId: 177 }, global: { plugins: [i18n] } })
 
-    expect(w.get('[data-testid="proxy-display-url"]').text()).toBe('http://proxy.example.com:10148')
+    expect(w.get('[data-testid="proxy-display-url"]').text()).toBe('http://proxy.example.com:8080')
     expect(w.find('[data-testid="proxy-reveal-toggle"]').exists()).toBe(false)
 
     await w.get('[data-testid="proxy-copy-url"]').trigger('click')
     await flushPromises()
     expect(post).not.toHaveBeenCalled()
-    expect(copyText).toHaveBeenCalledWith('http://proxy.example.com:10148')
+    expect(copyText).toHaveBeenCalledWith('http://proxy.example.com:8080')
   })
 
   it('hides reveal and copy on password-protected proxy when caller lacks proxy:manage', () => {
     state.canManage = false
     const w = mount(AccountProxySummary, { props: { proxyId: 176 }, global: { plugins: [i18n] } })
-    expect(w.get('[data-testid="proxy-display-url"]').text()).toBe('http://user_01:pa****rd@proxy.example.com:10148')
+    expect(w.get('[data-testid="proxy-display-url"]').text()).toBe('http://user_01:pa****rd@proxy.example.com:8080')
     expect(w.find('[data-testid="proxy-reveal-toggle"]').exists()).toBe(false)
     expect(w.find('[data-testid="proxy-copy-url"]').exists()).toBe(false)
   })

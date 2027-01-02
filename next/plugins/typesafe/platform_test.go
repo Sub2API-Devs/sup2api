@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/typesafe/internal/typesafe"
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
-	preset "github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/providers/typesafe"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
+	preset "github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/providers/typesafe"
 )
 
 // TypeSafe has no recorded golden file: these tests pin the request bytes

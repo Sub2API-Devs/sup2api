@@ -5,9 +5,9 @@
 package anthropic
 
 import (
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/fieldcheck"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/providers/anthropic"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/standard"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/fieldcheck"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/providers/anthropic"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/standard"
 )
 
 // New returns the platform of the apikey account type.

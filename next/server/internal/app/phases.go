@@ -11,9 +11,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	runtimecontract "github.com/Sub2API-Devs/sup2api/next/runtime-contract"
-	"github.com/Sub2API-Devs/sup2api/next/runtime-contract/secret"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/observation"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/account"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/cluster"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/config"
@@ -34,6 +31,9 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/sandbox"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/task"
+	runtimecontract "github.com/Sub2API-Devs/sup2api/runtime-contract"
+	"github.com/Sub2API-Devs/sup2api/runtime-contract/secret"
+	"github.com/Sub2API-Devs/sup2api/sdk/observation"
 )
 
 // openStorage connects PostgreSQL (running or verifying migrations) and the

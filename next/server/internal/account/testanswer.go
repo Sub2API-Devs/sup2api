@@ -24,14 +24,14 @@ import (
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
 
-	irv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/irv1"
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/execfetch"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/netguard"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/pluginanswer"
+	irv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/irv1"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/sdk/irconv"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
 // testMaxTokens bounds the answer a test asks for.

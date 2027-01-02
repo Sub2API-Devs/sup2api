@@ -52,9 +52,9 @@ const (
 // image model (no additional or replacement item, no primary_* figures),
 // and neither the answer's tools echo (gpt-image-2-codex) nor a model the
 // request's tool names needs a price. Over an OpenAI API key (JSON,
-// stream, a WebSocket turn) and a codex account (a client JSON request the
-// gateway sends to the Codex backend as a stream with store=false and
-// gathers back, the image in it). A request without the tool is the
+// stream, a WebSocket turn) and a remotehub account (a client JSON request
+// the gateway sends to the hub, which only streams, as a stream and gathers
+// back, the image in it). A request without the tool is the
 // conversation alone.
 func TestAC41_ResponsesImageTool(t *testing.T) {
 	e := Setup(t)
@@ -80,7 +80,8 @@ func TestAC41_ResponsesImageTool(t *testing.T) {
 
 	m := e.Mock()
 	openai, _ := e.imageTenant(admin, "tool-openai", AccountSpec{PluginKey: OpenAIPlugin, Type: APIKeyType})
-	codex, codexKey := e.imageTenant(admin, "tool-codex", AccountSpec{PluginKey: "codex", Type: "codex_oauth"})
+	e.InstallRemoteHub(admin)
+	hub, hubKey := e.imageTenant(admin, "tool-hub", AccountSpec{PluginKey: RemoteHubPlugin, Type: RemoteHubType})
 
 	for _, c := range []struct {
 		name   string
@@ -91,7 +92,7 @@ func TestAC41_ResponsesImageTool(t *testing.T) {
 		{name: "openai json", tn: openai, tool: tool("")},
 		{name: "openai stream", tn: openai, stream: true, tool: tool("")},
 		{name: "openai json, the tool names an unpriced model", tn: openai, tool: tool(toolModel)},
-		{name: "codex json gathered from the stream", tn: codex, tool: tool("")},
+		{name: "hub json gathered from the stream", tn: hub, tool: tool("")},
 		{name: "openai json without the tool", tn: openai},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -105,11 +106,11 @@ func TestAC41_ResponsesImageTool(t *testing.T) {
 			if g.Status != 200 {
 				t.Fatalf("HTTP %d %s", g.Status, g.Body)
 			}
-			if c.tn == codex {
-				r := oneMockCall(t, m, mark, codexKey, c.name)
+			if c.tn == hub {
+				r := oneMockCall(t, m, mark, hubKey, c.name)
 				if r.Path != "/v1/responses" || gjson.Get(r.Body, "stream").Raw != "true" ||
 					gjson.Get(r.Body, "tools.0.type").String() != "image_generation" {
-					t.Fatalf("codex-hub request %s: %s", r.Path, r.Body)
+					t.Fatalf("hub request %s: %s", r.Path, r.Body)
 				}
 			}
 			if c.tool != nil && !c.stream && !g.JSON().Get(`output.#(type=="image_generation_call").result`).Exists() {

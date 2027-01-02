@@ -8,9 +8,9 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/converters"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
 // What a version does to answers and conversions, as its review shows it

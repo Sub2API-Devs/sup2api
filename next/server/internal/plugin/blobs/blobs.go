@@ -17,7 +17,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	rc "github.com/Sub2API-Devs/sup2api/next/runtime-contract"
+	rc "github.com/Sub2API-Devs/sup2api/runtime-contract"
 )
 
 // ErrNotFound reports that no reachable store holds the package; under the

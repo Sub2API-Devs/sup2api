@@ -5,7 +5,7 @@ import { now, on } from './router'
 import { moderationAsset, moderationUIPlugin } from './moderation'
 import { dynweightAsset, dynweightUIPlugin } from './dynweight'
 import { modelcheckAsset, modelcheckUIPlugin } from './modelcheck'
-import { codexAsset, codexUIPlugin } from './codex'
+import { hubDemoAsset, hubDemoUIPlugin } from './hubDemo'
 import { controlsAsset, controlsUIPlugin } from './controls'
 import { mailerAsset, mailerUIPlugin } from './mailer'
 import { apiKeyFormAsset, apiKeyFormUIPlugins } from './apiKeyForms'
@@ -30,7 +30,7 @@ const uiPlugins = [
   moderationUIPlugin,
   dynweightUIPlugin,
   modelcheckUIPlugin,
-  codexUIPlugin,
+  hubDemoUIPlugin,
   controlsUIPlugin,
   mailerUIPlugin,
   ...apiKeyFormUIPlugins,
@@ -65,7 +65,7 @@ const uiPlugins = [
 
 // Like the server (plugin/api/ui.go): a plugin with no menu, page, slot,
 // account action or native entry is left out, so a plugin that only has a
-// native account form (codex) is listed here exactly when it is in production.
+// native account form is listed here exactly when it is in production.
 const hasExtension = (p: MockUIPlugin) =>
   !!(p.menus?.length || Object.keys(p.pages || {}).length || p.slots?.length || p.account_actions?.length || p.native_entry)
 /** An entry as served: the plugin id with the publisher it names and how people see it (CONTRACTS §137.2). */
@@ -182,7 +182,7 @@ export function pluginAsset(pathname: string): { type: string; body: string | Bu
   if (key === 'moderation') return moderationAsset(path)
   if (key === 'dynweight') return dynweightAsset(path)
   if (key === 'modelcheck') return modelcheckAsset(path)
-  if (key === 'codex') return codexAsset(path)
+  if (key === 'hub_demo') return hubDemoAsset(path)
   if (key === 'controls_demo') return controlsAsset(path)
   if (key === 'mailer') return mailerAsset(path)
   if (apiKeyFormUIPlugins.some((p) => p.key === key)) return apiKeyFormAsset(key, path)

@@ -13,9 +13,9 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 	"gorm.io/gorm"
 
-	sdkegress "github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/egress"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/protocol"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
+	sdkegress "github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/egress"
+	"github.com/Sub2API-Devs/sup2api/sdk/protocol"
 )
 
 // memStore is an in-memory logStore.

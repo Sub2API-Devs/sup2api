@@ -6,11 +6,11 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/canon"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/tokenizer"
+	"github.com/Sub2API-Devs/sup2api/sdk/irconv/canon"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
 // Local count_tokens estimates (CONVERT-MATRIX §8, D9): an account picked

@@ -10,9 +10,9 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/moderation/internal/model"
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pgdb"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/sdk/pgdb"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk"
 )
 
 // GET /watchlist like new-api ListModerationWatch: filters level, new_only,

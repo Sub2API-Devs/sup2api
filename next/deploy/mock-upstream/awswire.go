@@ -2,7 +2,7 @@ package main
 
 // The two AWS wire formats the Bedrock paths need, standard library only.
 // This module is built on its own (the image's build context is this
-// directory), so it cannot import next/sdk; awswire_test.go pins both
+// directory), so it cannot import sdk; awswire_test.go pins both
 // against output of the official AWS SDK.
 
 import (

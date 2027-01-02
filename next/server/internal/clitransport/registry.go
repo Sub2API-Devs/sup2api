@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"sync"
 
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
 )
 
 // Router dynamically maps plugin keys to the UpstreamTransport endpoints

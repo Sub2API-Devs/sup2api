@@ -7,8 +7,8 @@ import (
 
 	"github.com/tidwall/gjson"
 
-	irv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/irv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/converter"
+	irv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/irv1"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/converter"
 )
 
 // Outbound serves the accounts declaring talk.say: it builds their

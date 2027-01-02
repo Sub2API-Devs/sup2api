@@ -5,8 +5,8 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/permvectors"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/perm"
+	"github.com/Sub2API-Devs/sup2api/sdk/permvectors"
 )
 
 func scopesOf(t *testing.T, keys ...string) []perm.Scope {

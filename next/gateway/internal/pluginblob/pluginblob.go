@@ -21,7 +21,7 @@ import (
 	"time"
 
 	"github.com/Sub2API-Devs/sup2api/next/gateway/internal/peer"
-	rc "github.com/Sub2API-Devs/sup2api/next/runtime-contract"
+	rc "github.com/Sub2API-Devs/sup2api/runtime-contract"
 )
 
 func validSum(s string) bool {

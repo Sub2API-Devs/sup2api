@@ -2,8 +2,8 @@ name: sup2api-managed
 x-gateway: &gateway
   image: ${GATEWAY_IMAGE:-sup2api-gateway:local}
   build:
-    context: ../..
-    dockerfile: deploy/gateway/Dockerfile
+    context: ../../..
+    dockerfile: next/deploy/gateway/Dockerfile
   restart: unless-stopped
   stop_grace_period: 180s
   # The gateway and its core run as UID 1000 and need no capabilities or

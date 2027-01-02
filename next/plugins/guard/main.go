@@ -6,7 +6,7 @@ import (
 	_ "time/tzdata" // stats accept IANA time zones on any OS
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/guard/internal/guard"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk"
 )
 
 //go:embed manifest.json

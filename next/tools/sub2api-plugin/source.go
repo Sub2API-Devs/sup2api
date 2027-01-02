@@ -15,7 +15,7 @@ import (
 
 	"golang.org/x/mod/modfile"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pkgsig"
+	"github.com/Sub2API-Devs/sup2api/sdk/pkgsig"
 )
 
 // A package's source digest (CONTRACTS §135): pack writes the digest of
@@ -191,8 +191,10 @@ func sharedModuleSource(rel string, d fs.DirEntry) bool {
 }
 
 // sharedUIName is the directory of UI sources several plugins build into their
-// own ui (package @subhub/plugin-ui). It is no Go module, so no replace tells
-// of it; sharedUIPrefix starts the hashed names of its files.
+// own ui (package @subhub/plugin-ui). This repository has none; first-party
+// plugins developed elsewhere are packed with this tool, and their released
+// digests are registered with these names. It is no Go module, so no replace
+// tells of it; sharedUIPrefix starts the hashed names of its files.
 const (
 	sharedUIName   = "subhub/plugin-ui"
 	sharedUIPrefix = "_shared_ui/" + sharedUIName + "/"
@@ -288,8 +290,8 @@ func resolveSharedUI(dir, prefix string) (string, error) {
 // they are the contract with the host: like those of any dependency, their
 // changes alone do not make a plugin another one.
 var hostContractModules = map[string]bool{
-	"github.com/Sub2API-Devs/sup2api/next/sdk":              true,
-	"github.com/Sub2API-Devs/sup2api/next/runtime-contract": true,
+	"github.com/Sub2API-Devs/sup2api/sdk":              true,
+	"github.com/Sub2API-Devs/sup2api/runtime-contract": true,
 }
 
 // localReplace is a module a go.mod replaces with a directory.

@@ -6,8 +6,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/testpg"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store/modelgen"
+	"github.com/Sub2API-Devs/sup2api/sdk/testpg"
 )
 
 // The checked-in models must be exactly what the generator makes from the
