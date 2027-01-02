@@ -105,6 +105,8 @@ var (
 type Env struct {
 	*Config
 	T *testing.T
+	// remoteHub is the plugin id of InstallRemoteHub's plugin.
+	remoteHub string
 }
 
 // Setup must be the first call of every test. It fails the test (it does not
@@ -136,7 +138,7 @@ func Setup(t *testing.T) *Env {
 }
 
 // With returns a copy of e bound to a subtest.
-func (e *Env) With(t *testing.T) *Env { return &Env{Config: e.Config, T: t} }
+func (e *Env) With(t *testing.T) *Env { return &Env{Config: e.Config, T: t, remoteHub: e.remoteHub} }
 
 // RequireAdmin skips when admin credentials are not configured.
 func (e *Env) RequireAdmin() {

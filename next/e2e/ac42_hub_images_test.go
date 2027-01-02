@@ -8,23 +8,25 @@ import (
 	"testing"
 )
 
-// AC 42: a codex 0.9.0 account natively declares images_generations and
-// images_edits (answer: "passthrough") and forwards POST /v1/images/generations
-// (JSON and stream) and POST /v1/images/edits (JSON) directly to codex-hub
+// AC 42: a plugin's account type that declares images_generations and
+// images_edits of the openai platform (answer: "passthrough") beside a
+// stream-only Responses forwards POST /v1/images/generations (JSON and
+// stream) and POST /v1/images/edits (JSON) as they are,
 // through the account's proxy, billing image input and output tokens apart at
 // the model's expression price times the group rate. An unpriced image model
 // is refused with 403 model_price_not_configured before any upstream call.
-func TestAC42_CodexImages(t *testing.T) {
+func TestAC42_HubImages(t *testing.T) {
 	e := Setup(t)
 	admin := e.Admin()
 	m := e.Mock()
-	model := fmt.Sprintf("gpt-image-e2e-%s-codex", e.RunID)
-	e.CreatePrice(admin, map[string]any{"model": model, "mode": "expression", "expression": imagePrice, "note": "e2e codex image price"})
+	model := fmt.Sprintf("gpt-image-e2e-%s-hub", e.RunID)
+	e.CreatePrice(admin, map[string]any{"model": model, "mode": "expression", "expression": imagePrice, "note": "e2e hub image price"})
 	rated := func(c *big.Rat) *big.Rat { return new(big.Rat).Mul(c, new(big.Rat).SetFloat64(imageRate)) }
 
-	tn, k := e.imageTenant(admin, "codex-images", AccountSpec{
-		PluginKey: "codex",
-		Type:      "codex_oauth",
+	e.InstallRemoteHub(admin)
+	tn, k := e.imageTenant(admin, "hub-images", AccountSpec{
+		PluginKey: RemoteHubPlugin,
+		Type:      RemoteHubType,
 		Extra:     map[string]any{"proxy_url": e.MockInternalURL},
 	})
 	accountID := tn.Accounts[0].ID
@@ -63,7 +65,7 @@ func TestAC42_CodexImages(t *testing.T) {
 				t.Fatalf("image answer: %s", g.Body)
 			}
 			r := oneMockCall(t, m, mark, k, c.name)
-			if r.Path != c.path || !r.Proxied || r.Header("authorization") != "Bearer "+k || r.Header("x-codex-hub-client-protocol") != "openai.images" {
+			if r.Path != c.path || !r.Proxied || r.Header("authorization") != "Bearer "+k || r.Header("x-hub-client-protocol") != "openai.images" {
 				t.Fatalf("%s: upstream %s proxied=%v headers=%s", c.name, r.Path, r.Proxied, r.Headers.Raw)
 			}
 			u := e.UsageByRequest(admin, tn.User.UserID, g.RequestID)

@@ -13,26 +13,26 @@ import (
 	"github.com/coder/websocket"
 )
 
-type codexWSClient struct {
+type hubWSClient struct {
 	t    *testing.T
 	ctx  context.Context
 	conn *websocket.Conn
 	resp *http.Response
 }
 
-func dialCodexWS(t *testing.T, ctx context.Context, srv *httptest.Server, key string) (*codexWSClient, error) {
+func dialHubWS(t *testing.T, ctx context.Context, srv *httptest.Server, key string) (*hubWSClient, error) {
 	t.Helper()
-	url := "ws" + strings.TrimPrefix(srv.URL, "http") + codexWSPath
+	url := "ws" + strings.TrimPrefix(srv.URL, "http") + "/v1/responses"
 	conn, resp, err := websocket.Dial(ctx, url, &websocket.DialOptions{HTTPHeader: http.Header{
-		"Authorization": {"Bearer " + key}, "chatgpt-account-id": {"acc-1"}}})
+		"Authorization": {"Bearer " + key}, hubClientHeader: {"openai.responses_ws"}}})
 	if err != nil {
-		return &codexWSClient{t: t, ctx: ctx, resp: resp}, err
+		return &hubWSClient{t: t, ctx: ctx, resp: resp}, err
 	}
 	t.Cleanup(func() { conn.CloseNow() })
-	return &codexWSClient{t: t, ctx: ctx, conn: conn, resp: resp}, nil
+	return &hubWSClient{t: t, ctx: ctx, conn: conn, resp: resp}, nil
 }
 
-func (c *codexWSClient) send(msg map[string]any) {
+func (c *hubWSClient) send(msg map[string]any) {
 	c.t.Helper()
 	raw, _ := json.Marshal(msg)
 	if err := c.conn.Write(c.ctx, websocket.MessageText, raw); err != nil {
@@ -42,7 +42,7 @@ func (c *codexWSClient) send(msg map[string]any) {
 
 // read returns the events up to a terminal one (completed, error,
 // interrupt.failed) and the read error that ended the stream, if any.
-func (c *codexWSClient) read() ([]map[string]any, error) {
+func (c *hubWSClient) read() ([]map[string]any, error) {
 	var events []map[string]any
 	for {
 		_, data, err := c.conn.Read(c.ctx)
@@ -75,20 +75,18 @@ func create(model string, extra map[string]any) map[string]any {
 	return m
 }
 
-func TestCodexWebSocketTurns(t *testing.T) {
+func TestHubWebSocketTurns(t *testing.T) {
 	s := newServer()
 	srv := httptest.NewServer(s.handler())
 	defer srv.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	s.rules["k"] = &controlRule{APIKey: "k", CodexWS: &codexWSRule{MaxMessageBytes: 4096}}
-	c, err := dialCodexWS(t, ctx, srv, "k")
+	c, err := dialHubWS(t, ctx, srv, "k")
 	if err != nil {
 		t.Fatal(err)
 	}
 	h := c.resp.Header
-	if h.Get("x-codex-websocket-max-message-bytes") != "4096" || !strings.HasPrefix(h.Get("x-codex-turn-state"), "ts_mock_conn_") ||
-		h.Get("x-models-etag") == "" || h.Get("x-reasoning-included") != "true" {
+	if !strings.HasPrefix(h.Get("x-codex-turn-state"), "ts_mock_conn_") {
 		t.Fatalf("101 headers %v", h)
 	}
 	c.send(create("gpt-c", nil))
@@ -96,13 +94,13 @@ func TestCodexWebSocketTurns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "response.created,response.metadata,codex.rate_limits,response.output_item.added," +
+	want := "response.created,response.metadata,hub.rate_limits,response.output_item.added," +
 		"response.output_text.delta,response.output_text.delta,response.output_text.delta,response.output_item.done,response.completed"
 	if got := eventTypes(events); got != want {
 		t.Fatalf("events %s", got)
 	}
 	if !strings.HasPrefix(get(events[1], "headers", "x-codex-turn-state").(string), "ts_mock_") ||
-		get(events[2], "rate_limits", "primary", "window_minutes") != float64(300) ||
+		get(events[2], "primary", "window_minutes") != float64(300) ||
 		get(events[8], "response", "usage", "input_tokens") != float64(DefaultUsage.InputTokens) {
 		t.Fatalf("event contents %v", events)
 	}
@@ -122,11 +120,6 @@ func TestCodexWebSocketTurns(t *testing.T) {
 		t.Fatalf("stale continuation %v", events)
 	}
 
-	// Over the advertised size, and an unknown type.
-	c.send(create("gpt-c", map[string]any{"input": strings.Repeat("x", 5000)}))
-	if events, _ = c.read(); get(events[0], "error", "code") != "websocket_message_too_large" {
-		t.Fatalf("too large %v", events)
-	}
 	c.send(map[string]any{"type": "response.cancel"})
 	if events, _ = c.read(); events[0]["type"] != "error" {
 		t.Fatalf("unknown type %v", events)
@@ -138,14 +131,14 @@ func TestCodexWebSocketTurns(t *testing.T) {
 	}
 }
 
-func TestCodexWebSocketInterrupt(t *testing.T) {
+func TestHubWebSocketInterrupt(t *testing.T) {
 	s := newServer()
 	srv := httptest.NewServer(s.handler())
 	defer srv.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	s.rules["k"] = &controlRule{APIKey: "k", ChunkDelayMS: 200, Text: "one two three four five six seven eight"}
-	c, err := dialCodexWS(t, ctx, srv, "k")
+	c, err := dialHubWS(t, ctx, srv, "k")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,15 +170,15 @@ func TestCodexWebSocketInterrupt(t *testing.T) {
 	}
 }
 
-func TestCodexWebSocketConnectionLimit(t *testing.T) {
+func TestHubWebSocketConnectionLimit(t *testing.T) {
 	s := newServer()
 	srv := httptest.NewServer(s.handler())
 	defer srv.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	// By turns: the third request ends the connection.
-	s.rules["turns"] = &controlRule{APIKey: "turns", CodexWS: &codexWSRule{ConnLimitTurns: 2}}
-	c, err := dialCodexWS(t, ctx, srv, "turns")
+	s.rules["turns"] = &controlRule{APIKey: "turns", HubWS: &hubWSRule{ConnLimitTurns: 2}}
+	c, err := dialHubWS(t, ctx, srv, "turns")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,8 +197,8 @@ func TestCodexWebSocketConnectionLimit(t *testing.T) {
 		t.Fatalf("close after limit: %v", err)
 	}
 	// By age, while idle.
-	s.rules["age"] = &controlRule{APIKey: "age", CodexWS: &codexWSRule{ConnLimitMS: 100}}
-	c, err = dialCodexWS(t, ctx, srv, "age")
+	s.rules["age"] = &controlRule{APIKey: "age", HubWS: &hubWSRule{ConnLimitMS: 100}}
+	c, err = dialHubWS(t, ctx, srv, "age")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,32 +208,32 @@ func TestCodexWebSocketConnectionLimit(t *testing.T) {
 	}
 }
 
-func TestCodexWebSocketHandshakeAndPing(t *testing.T) {
+func TestHubWebSocketHandshakeAndPing(t *testing.T) {
 	s := newServer()
 	srv := httptest.NewServer(s.handler())
 	defer srv.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	s.rules["unauth"] = &controlRule{APIKey: "unauth", Status: 401}
-	s.rules["limited"] = &controlRule{APIKey: "limited", CodexWS: &codexWSRule{HandshakeStatus: 429}}
-	s.rules["http"] = &controlRule{APIKey: "http", CodexWS: &codexWSRule{HandshakeStatus: 426}}
+	s.rules["limited"] = &controlRule{APIKey: "limited", HubWS: &hubWSRule{HandshakeStatus: 429}}
+	s.rules["http"] = &controlRule{APIKey: "http", HubWS: &hubWSRule{HandshakeStatus: 426}}
 	for key, status := range map[string]int{"unauth": 401, "limited": 429, "http": 426} {
-		c, err := dialCodexWS(t, ctx, srv, key)
+		c, err := dialHubWS(t, ctx, srv, key)
 		if err == nil || c.resp == nil || c.resp.StatusCode != status {
 			t.Fatalf("%s: %v %v", key, c.resp, err)
 		}
 		body, _ := io.ReadAll(c.resp.Body)
-		if status == 429 && (c.resp.Header.Get("x-codex-primary-used-percent") != "100" || !strings.Contains(string(body), "usage_limit_reached")) {
+		if status == 429 && (c.resp.Header.Get("x-hub-primary-used-percent") != "100" || !strings.Contains(string(body), "account_quota_exhausted")) {
 			t.Fatalf("429 %v %s", c.resp.Header, body)
 		}
 	}
 	// Ping before the turn: the client library answers it while reading.
-	s.rules["ping"] = &controlRule{APIKey: "ping", CodexWS: &codexWSRule{Ping: true, TurnStateOff: true}}
-	c, err := dialCodexWS(t, ctx, srv, "ping")
+	s.rules["ping"] = &controlRule{APIKey: "ping", HubWS: &hubWSRule{Ping: true, TurnStateOff: true}}
+	c, err := dialHubWS(t, ctx, srv, "ping")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.resp.Header.Get("x-codex-turn-state") != "" || c.resp.Header.Get("x-codex-websocket-max-message-bytes") != "" {
+	if c.resp.Header.Get("x-codex-turn-state") != "" {
 		t.Fatalf("101 headers %v", c.resp.Header)
 	}
 	c.send(create("gpt-c", nil))
@@ -248,22 +241,10 @@ func TestCodexWebSocketHandshakeAndPing(t *testing.T) {
 	if err != nil || events[len(events)-1]["type"] != "response.completed" || strings.Contains(eventTypes(events), "response.metadata") {
 		t.Fatalf("ping turn %v %v", events, err)
 	}
-
-	resp, err := http.Get(srv.URL + "/backend-api/wham/accounts/check")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var check map[string]any
-	_ = json.NewDecoder(resp.Body).Decode(&check)
-	resp.Body.Close()
-	accounts, _ := check["accounts"].([]any)
-	if len(accounts) != 1 || get(accounts[0].(map[string]any), "account_routing_override") != "NO_CONSTRAINT" {
-		t.Fatalf("accounts/check %v", check)
-	}
 }
 
-func TestCodexToolCall(t *testing.T) {
-	req := codexCreate{Input: json.RawMessage(`[{"type":"message","content":"MOCK-TOOL-CALL"}]`)}
+func TestHubToolCall(t *testing.T) {
+	req := hubCreate{Input: json.RawMessage(`[{"type":"message","content":"MOCK-TOOL-CALL"}]`)}
 	req.Tools = append(req.Tools, struct {
 		Type string `json:"type"`
 		Name string `json:"name"`
@@ -272,13 +253,13 @@ func TestCodexToolCall(t *testing.T) {
 		Name string `json:"name"`
 	}{"function", "update_plan"})
 	data, _ := json.Marshal(req)
-	call := codexToolCall(req, data, "m1")
+	call := hubToolCall(req, data, "m1")
 	if call == nil || call["name"] != "update_plan" || call["call_id"] != "call_m1" {
 		t.Fatalf("call %v", call)
 	}
 	req.Input = json.RawMessage(`[{"type":"function_call_output","call_id":"call_m1","output":"ok"},"MOCK-TOOL-CALL"]`)
 	data, _ = json.Marshal(req)
-	if codexToolCall(req, data, "m2") != nil {
+	if hubToolCall(req, data, "m2") != nil {
 		t.Fatal("tool called again after its output")
 	}
 }

@@ -11,7 +11,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 )
 
-func TestCodexResponsesDecompressesZstdBody(t *testing.T) {
+func TestResponsesDecompressesZstdBody(t *testing.T) {
 	srv := httptest.NewServer(newServer().handler())
 	defer srv.Close()
 
@@ -19,11 +19,11 @@ func TestCodexResponsesDecompressesZstdBody(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw := []byte(`{"model":"gpt-6-sol","store":false,"stream":true,"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hello zstd"}]}]}`)
+	raw := []byte(`{"model":"gpt-x","store":false,"stream":true,"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hello zstd"}]}]}`)
 	compressed := enc.EncodeAll(raw, nil)
 	_ = enc.Close()
 
-	req, err := http.NewRequest(http.MethodPost, srv.URL+"/backend-api/codex/responses", bytes.NewReader(compressed))
+	req, err := http.NewRequest(http.MethodPost, srv.URL+"/v1/responses", bytes.NewReader(compressed))
 	if err != nil {
 		t.Fatal(err)
 	}

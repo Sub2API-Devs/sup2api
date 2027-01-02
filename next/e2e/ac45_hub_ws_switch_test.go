@@ -2,9 +2,7 @@ package e2e
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"maps"
 	"net/http"
 	"strings"
 	"testing"
@@ -14,24 +12,20 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// AC 45 (plugin settings): the codex 0.9.0 plugin's native WebSocket switch
-// (native_websocket_enabled) and codex-hub HTTP 426 / local_ws_capacity
-// failover without account cooldown.
-func TestAC45_CodexWebSocketSwitch(t *testing.T) {
+// AC 45 (plugin settings): a plugin that turns its upstream's WebSocket off
+// while it runs (UpstreamWebSocketReporter), and a handshake refused with 426,
+// which moves to another account without a cooldown.
+func TestAC45_HubWebSocketSwitch(t *testing.T) {
 	e := Setup(t)
 	admin := e.Admin()
 	m := e.Mock()
-	e.EnsurePlugin(admin, "codex", "")
-	e.ensureCodexHubSettings(admin)
-	restore := e.codexSettings(t, admin, nil)
-	defer restore()
+	e.InstallRemoteHub(admin)
 
 	t.Run("switched off: HTTP bridge", func(t *testing.T) {
 		e := e.With(t)
-		e.codexSettings(t, admin, map[string]any{"native_websocket_enabled": false})
-		e.waitCodexNative(t, admin, false)
-		k := fmt.Sprintf("cxh_ak_ws_bridge_%s_%d", e.RunID, nextSeq())
-		tn := e.codexWSBridgeTenant(admin, "codex-ws-bridge", k)
+		e.hubSettings(admin, map[string]any{"native_websocket_enabled": false})
+		k := fmt.Sprintf("hk-ws-bridge_%s_%d", e.RunID, nextSeq())
+		tn := e.hubWSTenant(admin, "hub-ws-bridge", k, false)
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
 		mark := m.Mark(t)
@@ -80,12 +74,11 @@ func TestAC45_CodexWebSocketSwitch(t *testing.T) {
 
 	t.Run("switched off: explicit protocols without WS refused", func(t *testing.T) {
 		e := e.With(t)
-		e.codexSettings(t, admin, map[string]any{"native_websocket_enabled": false})
-		e.waitCodexNative(t, admin, false)
-		k := fmt.Sprintf("cxh_ak_ws_closed_%s_%d", e.RunID, nextSeq())
-		spec := AccountSpec{PluginKey: "codex", Type: "codex_oauth", Credentials: codexCreds(k),
+		e.hubSettings(admin, map[string]any{"native_websocket_enabled": false})
+		k := fmt.Sprintf("hk-ws-closed_%s_%d", e.RunID, nextSeq())
+		spec := AccountSpec{PluginKey: RemoteHubPlugin, Type: RemoteHubType, Credentials: hubCreds(k),
 			Extra: map[string]any{"protocols": []string{"openai.responses"}}}
-		tn := e.singleAccount(admin, "codex-ws-closed", spec, k, "gpt", "codex-ws-closed")
+		tn := e.singleAccount(admin, "hub-ws-closed", spec, k, "gpt", "hub-ws-closed")
 		if got := admin.OK(t, http.MethodGet, fmt.Sprintf("/accounts/%d", tn.Accounts[0].ID), nil).Get("protocols").Raw; got != `["openai.responses"]` {
 			t.Fatalf("account protocols = %s, want the explicit list", got)
 		}
@@ -123,11 +116,10 @@ func TestAC45_CodexWebSocketSwitch(t *testing.T) {
 	} {
 		t.Run("switched off mid-session: "+c.name, func(t *testing.T) {
 			e := e.With(t)
-			e.codexSettings(t, admin, map[string]any{"native_websocket_enabled": true})
-			e.waitCodexNative(t, admin, true)
-			k := fmt.Sprintf("cxh_ak_ws_off_%s_%d", e.RunID, nextSeq())
-			tn := e.codexWSTenant(admin, "codex-ws-off", k, false)
-			codexWSRule(t, m, k, c.rule, nil)
+			e.hubSettings(admin, map[string]any{"native_websocket_enabled": true})
+			k := fmt.Sprintf("hk-ws-off_%s_%d", e.RunID, nextSeq())
+			tn := e.hubWSTenant(admin, "hub-ws-off", k, false)
+			hubWSRule(t, m, k, c.rule, nil)
 			defer m.ClearRule(t, k)
 			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 			defer cancel()
@@ -138,10 +130,9 @@ func TestAC45_CodexWebSocketSwitch(t *testing.T) {
 				t.Fatalf("native turn: %v", ev)
 			}
 
-			e.codexSettings(t, admin, map[string]any{"native_websocket_enabled": false})
-			e.waitCodexNative(t, admin, false)
+			e.hubSettings(admin, map[string]any{"native_websocket_enabled": false})
 			if c.limitTurn {
-				codexWSRule(t, m, k, map[string]any{"handshake_status": 401}, nil)
+				hubWSRule(t, m, k, map[string]any{"handshake_status": 401}, nil)
 				if ev := wsTurn(ctx, t, conn, map[string]any{"type": "response.create", "model": tn.Model, "input": "limit " + e.Name("p")}); ev[len(ev)-1].Get("error.code").String() != "websocket_connection_limit_reached" {
 					t.Fatalf("limit turn: %v", ev)
 				}
@@ -180,15 +171,14 @@ func TestAC45_CodexWebSocketSwitch(t *testing.T) {
 
 	t.Run("hub 426 local_ws_capacity fails over without cooldown", func(t *testing.T) {
 		e := e.With(t)
-		e.codexSettings(t, admin, map[string]any{"native_websocket_enabled": true})
-		e.waitCodexNative(t, admin, true)
-		kA := fmt.Sprintf("cxh_ak_ws_capa_%s_%d", e.RunID, nextSeq())
-		kB := fmt.Sprintf("cxh_ak_ws_capb_%s_%d", e.RunID, nextSeq())
-		tn := e.newTenantShell(admin, e.Name("codex-ws-cap"), 1, "20")
-		a := tn.addAccount(e, admin, AccountSpec{PluginKey: "codex", Type: "codex_oauth", Credentials: codexCreds(kA), Priority: 50, MaxConcurrency: 10}, kA)
-		b := tn.addAccount(e, admin, AccountSpec{PluginKey: "codex", Type: "codex_oauth", Credentials: codexCreds(kB), Priority: 1, MaxConcurrency: 10}, kB)
-		tn.Model = e.RunModelOf(admin, "gpt", "codex-ws-cap")
-		codexWSRule(t, m, kA, map[string]any{"handshake_status": http.StatusUpgradeRequired}, nil)
+		e.hubSettings(admin, map[string]any{"native_websocket_enabled": true})
+		kA := fmt.Sprintf("hk-ws-capa_%s_%d", e.RunID, nextSeq())
+		kB := fmt.Sprintf("hk-ws-capb_%s_%d", e.RunID, nextSeq())
+		tn := e.newTenantShell(admin, e.Name("hub-ws-cap"), 1, "20")
+		a := tn.addAccount(e, admin, AccountSpec{PluginKey: e.remoteHub, Type: RemoteHubType, Credentials: hubCreds(kA), Priority: 50, MaxConcurrency: 10}, kA)
+		b := tn.addAccount(e, admin, AccountSpec{PluginKey: e.remoteHub, Type: RemoteHubType, Credentials: hubCreds(kB), Priority: 1, MaxConcurrency: 10}, kB)
+		tn.Model = e.RunModelOf(admin, "gpt", "hub-ws-cap")
+		hubWSRule(t, m, kA, map[string]any{"handshake_status": http.StatusUpgradeRequired}, nil)
 		defer m.ClearRule(t, kA)
 
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -217,58 +207,6 @@ func TestAC45_CodexWebSocketSwitch(t *testing.T) {
 			return false
 		})
 	})
-}
-
-// codexSettings merges change into the codex plugin's stored settings (nil:
-// none) and returns a function storing the settings found before.
-func (e *Env) codexSettings(t testing.TB, admin *Session, change map[string]any) (restore func()) {
-	t.Helper()
-	e.ensureCodexHubSettings(admin)
-	values := map[string]any{}
-	if raw := admin.OK(t, http.MethodGet, "/plugins/codex/settings", nil).Get("values").Raw; raw != "" {
-		if err := json.Unmarshal([]byte(raw), &values); err != nil {
-			t.Fatalf("codex settings: %v", err)
-		}
-	}
-	before := maps.Clone(values)
-	if change != nil {
-		maps.Copy(values, change)
-		admin.OK(t, http.MethodPut, "/plugins/codex/settings", map[string]any{"values": values})
-	}
-	return func() {
-		admin.OK(t, http.MethodPut, "/plugins/codex/settings", map[string]any{"values": before})
-	}
-}
-
-// waitCodexNative waits until the codex plugin runs a native_websocket_enabled
-// setting of native (settings reach the plugin process through the event bus).
-func (e *Env) waitCodexNative(t testing.TB, admin *Session, native bool) {
-	t.Helper()
-	k := fmt.Sprintf("cxh_ak_ws_probe_%s_%d", e.RunID, nextSeq())
-	tn := e.codexWSTenant(admin, "codex-ws-probe", k, false)
-	m := e.Mock()
-	Eventually(t, 30*time.Second, 500*time.Millisecond, fmt.Sprintf("codex native_websocket_enabled=%v applied", native), func() bool {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancel()
-		mark := m.Mark(t)
-		conn := gatewayWS(ctx, t, e.BaseURL, tn.APIKey)
-		defer conn.CloseNow()
-		ev := wsTurn(ctx, t, conn, map[string]any{"type": "response.create", "model": tn.Model, "input": "probe " + e.Name("p")})
-		conn.Close(websocket.StatusNormalClosure, "")
-		handshakes, _ := wsCalls(mockCallsOf(t, m, mark, k))
-		if native {
-			return len(handshakes) > 0 && ev[len(ev)-1].Get("type").String() == "response.completed"
-		}
-		return len(handshakes) == 0
-	})
-}
-
-// codexWSBridgeTenant is codexWSTenant with a default account (protocols nil:
-// every protocol its type declares, Responses WebSocket included).
-func (e *Env) codexWSBridgeTenant(admin *Session, name, k string) *Tenant {
-	e.T.Helper()
-	spec := AccountSpec{PluginKey: "codex", Type: "codex_oauth", Credentials: codexCreds(k)}
-	return e.singleAccount(admin, name, spec, k, "gpt", name)
 }
 
 // requireNotCooled fails unless account id is active and not cooling down.

@@ -2,7 +2,6 @@ package e2e
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -14,15 +13,10 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// The codex 0.9.0 thin adapter forwards Responses WebSocket sessions natively
-// to codex-hub (GET <hub_base_url>/v1/responses) with Bearer account_api_key,
-// X-Codex-Hub-Ws-Init (base64url JSON seed carrying model, prompt_cache_key,
-// previous_response_id, client_metadata), and X-Codex-Hub-* context headers.
-
-// codexWSRule installs a mock rule with a codex_ws part for an account API key.
-func codexWSRule(t testing.TB, m *Mock, key string, rule map[string]any, extra map[string]any) {
+// hubWSRule installs a mock rule with a hub_ws part for an account's key.
+func hubWSRule(t testing.TB, m *Mock, key string, rule map[string]any, extra map[string]any) {
 	t.Helper()
-	body := map[string]any{"api_key": key, "codex_ws": rule}
+	body := map[string]any{"api_key": key, "hub_ws": rule}
 	for k, v := range extra {
 		body[k] = v
 	}
@@ -31,11 +25,11 @@ func codexWSRule(t testing.TB, m *Mock, key string, rule map[string]any, extra m
 	}
 }
 
-// codexWSTenant is a group with one codex_oauth account (account_api_key k),
-// optionally behind the mock as its HTTP proxy.
-func (e *Env) codexWSTenant(admin *Session, name, k string, proxied bool) *Tenant {
+// hubWSTenant is a group with one remotehub account of key k, optionally
+// behind the mock as its HTTP proxy.
+func (e *Env) hubWSTenant(admin *Session, name, k string, proxied bool) *Tenant {
 	e.T.Helper()
-	spec := AccountSpec{PluginKey: "codex", Type: "codex_oauth", Credentials: codexCreds(k)}
+	spec := AccountSpec{PluginKey: RemoteHubPlugin, Type: RemoteHubType, Credentials: hubCreds(k)}
 	if proxied {
 		spec.Extra = map[string]any{"proxy_url": e.MockInternalURL}
 	}
@@ -60,52 +54,41 @@ func eventOf(events []gjson.Result, typ string) (gjson.Result, bool) {
 	return gjson.Result{}, false
 }
 
-// checkCodexHandshake verifies the WebSocket upgrade headers the codex 0.9.0
-// thin plugin sends to codex-hub GET /v1/responses.
-func checkCodexHandshake(t testing.TB, r MockRequest, k, model string, proxied bool) {
+// checkHubHandshake verifies the WebSocket upgrade the plugin described.
+func checkHubHandshake(t testing.TB, r MockRequest, k, model string, proxied bool) {
 	t.Helper()
 	if r.Method != http.MethodGet || r.Path != "/v1/responses" || r.Proxied != proxied {
 		t.Fatalf("handshake %s %s proxied=%v (want %v)", r.Method, r.Path, r.Proxied, proxied)
 	}
-	if got := r.Header("authorization"); got != "Bearer "+k {
-		t.Errorf("handshake authorization = %q, want Bearer %s", got, k)
-	}
-	if got := r.Header("x-codex-hub-client-protocol"); got != "openai.responses_ws" {
-		t.Errorf("handshake x-codex-hub-client-protocol = %q", got)
-	}
-	if got := r.Header("x-codex-hub-upstream-model"); got != model {
-		t.Errorf("handshake x-codex-hub-upstream-model = %q, want %q", got, model)
-	}
-	if r.Header("x-codex-hub-request-id") == "" {
-		t.Errorf("handshake missing x-codex-hub-request-id: %s", r.Headers.Raw)
-	}
-	rawSeed, err := base64.RawURLEncoding.DecodeString(r.Header("x-codex-hub-ws-init"))
-	if err != nil || gjson.GetBytes(rawSeed, "model").String() != model {
-		t.Errorf("handshake x-codex-hub-ws-init = %q (decoded %q, err=%v)", r.Header("x-codex-hub-ws-init"), string(rawSeed), err)
+	for name, want := range map[string]string{"authorization": "Bearer " + k, "x-hub-client-protocol": "openai.responses_ws", "x-hub-upstream-model": model} {
+		if got := r.Header(name); got != want {
+			t.Errorf("handshake %s = %q, want %q", name, got, want)
+		}
 	}
 }
 
-// AC 45: codex 0.9.0 native Responses WebSocket forwarding to codex-hub.
-func TestAC45_CodexNativeWebSocket(t *testing.T) {
+// AC 45: a Responses WebSocket session forwarded to an upstream that keeps
+// state per connection: incremental turns, events the protocol does not know,
+// an interrupt, the connection limit and refused handshakes.
+func TestAC45_HubWebSocket(t *testing.T) {
 	e := Setup(t)
 	admin := e.Admin()
 	m := e.Mock()
-	e.EnsurePlugin(admin, "codex", "")
-	e.ensureCodexHubSettings(admin)
+	e.InstallRemoteHub(admin)
 
 	for _, proxied := range []bool{false, true} {
 		name := map[bool]string{false: "direct", true: "proxied"}[proxied]
 		t.Run("turns/"+name, func(t *testing.T) {
 			e := e.With(t)
-			k := fmt.Sprintf("cxh_ak_ws_%s_%d", e.RunID, nextSeq())
-			tn := e.codexWSTenant(admin, "codex-ws-"+name, k, proxied)
+			k := fmt.Sprintf("hk-ws-%s_%d", e.RunID, nextSeq())
+			tn := e.hubWSTenant(admin, "hub-ws-"+name, k, proxied)
 			ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 			defer cancel()
 			mark := m.Mark(t)
 			conn := gatewayWS(ctx, t, e.BaseURL, tn.APIKey)
 			defer conn.CloseNow()
 
-			prompt := "MOCK-TOOL-CALL codex ws " + e.Name("p")
+			prompt := "MOCK-TOOL-CALL hub ws " + e.Name("p")
 			first := wsTurn(ctx, t, conn, map[string]any{"type": "response.create", "model": tn.Model, "stream": true, "store": false,
 				"input": []any{map[string]any{"type": "message", "role": "user", "content": []any{map[string]any{"type": "input_text", "text": prompt}}}},
 				"tools": []any{map[string]any{"type": "function", "name": "update_plan", "parameters": map[string]any{"type": "object"}}}})
@@ -117,8 +100,8 @@ func TestAC45_CodexNativeWebSocket(t *testing.T) {
 			if !ok || call.Get("item.type").String() != "function_call" || call.Get("item.name").String() != "update_plan" {
 				t.Fatalf("no tool call: %v", first)
 			}
-			if _, ok := eventOf(first, "codex.rate_limits"); !ok {
-				t.Errorf("codex.rate_limits not passed to the client: %v", first)
+			if _, ok := eventOf(first, "hub.rate_limits"); !ok {
+				t.Errorf("hub.rate_limits not passed to the client: %v", first)
 			}
 			if _, ok := eventOf(first, "response.metadata"); !ok {
 				t.Errorf("response.metadata not passed to the client: %v", first)
@@ -137,7 +120,7 @@ func TestAC45_CodexNativeWebSocket(t *testing.T) {
 			if len(handshakes) != 1 || len(turns) != 2 {
 				t.Fatalf("upstream: %d handshakes, %d turns, want 1 and 2", len(handshakes), len(turns))
 			}
-			checkCodexHandshake(t, handshakes[0], k, tn.Model, proxied)
+			checkHubHandshake(t, handshakes[0], k, tn.Model, proxied)
 			for i, r := range turns {
 				b := gjson.Parse(r.Body)
 				if b.Get("type").String() != "response.create" || b.Get("model").String() != tn.Model {
@@ -152,7 +135,7 @@ func TestAC45_CodexNativeWebSocket(t *testing.T) {
 			}
 
 			var billed int
-			Eventually(t, 30*time.Second, time.Second, "two billed codex websocket turns", func() bool {
+			Eventually(t, 30*time.Second, time.Second, "two billed websocket turns", func() bool {
 				billed = 0
 				for _, u := range admin.ListAll(t, "/usage", "user_id", fmt.Sprint(tn.User.UserID)) {
 					if u.Get("account_id").Int() == tn.Accounts[0].ID && u.Get("billing_status").String() == "billed" {
@@ -166,8 +149,8 @@ func TestAC45_CodexNativeWebSocket(t *testing.T) {
 
 	t.Run("stale previous_response_id", func(t *testing.T) {
 		e := e.With(t)
-		k := fmt.Sprintf("cxh_ak_ws_stale_%s_%d", e.RunID, nextSeq())
-		tn := e.codexWSTenant(admin, "codex-ws-stale", k, false)
+		k := fmt.Sprintf("hk-ws-stale_%s_%d", e.RunID, nextSeq())
+		tn := e.hubWSTenant(admin, "hub-ws-stale", k, false)
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
 		conn := gatewayWS(ctx, t, e.BaseURL, tn.APIKey)
@@ -186,9 +169,9 @@ func TestAC45_CodexNativeWebSocket(t *testing.T) {
 
 	t.Run("interrupt", func(t *testing.T) {
 		e := e.With(t)
-		k := fmt.Sprintf("cxh_ak_ws_int_%s_%d", e.RunID, nextSeq())
-		tn := e.codexWSTenant(admin, "codex-ws-int", k, false)
-		codexWSRule(t, m, k, map[string]any{}, map[string]any{"chunk_delay_ms": 300, "text": "one two three four five six seven eight nine ten"})
+		k := fmt.Sprintf("hk-ws-int_%s_%d", e.RunID, nextSeq())
+		tn := e.hubWSTenant(admin, "hub-ws-int", k, false)
+		hubWSRule(t, m, k, map[string]any{}, map[string]any{"chunk_delay_ms": 300, "text": "one two three four five six seven eight nine ten"})
 		defer m.ClearRule(t, k)
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
@@ -235,9 +218,9 @@ func TestAC45_CodexNativeWebSocket(t *testing.T) {
 
 	t.Run("connection limit", func(t *testing.T) {
 		e := e.With(t)
-		k := fmt.Sprintf("cxh_ak_ws_limit_%s_%d", e.RunID, nextSeq())
-		tn := e.codexWSTenant(admin, "codex-ws-limit", k, false)
-		codexWSRule(t, m, k, map[string]any{"conn_limit_turns": 1}, nil)
+		k := fmt.Sprintf("hk-ws-limit_%s_%d", e.RunID, nextSeq())
+		tn := e.hubWSTenant(admin, "hub-ws-limit", k, false)
+		hubWSRule(t, m, k, map[string]any{"conn_limit_turns": 1}, nil)
 		defer m.ClearRule(t, k)
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
@@ -265,9 +248,9 @@ func TestAC45_CodexNativeWebSocket(t *testing.T) {
 	for _, status := range []int{401, 429} {
 		t.Run(fmt.Sprintf("handshake %d", status), func(t *testing.T) {
 			e := e.With(t)
-			k := fmt.Sprintf("cxh_ak_ws_%d_%s_%d", status, e.RunID, nextSeq())
-			tn := e.codexWSTenant(admin, fmt.Sprintf("codex-ws-%d", status), k, false)
-			codexWSRule(t, m, k, map[string]any{"handshake_status": status}, nil)
+			k := fmt.Sprintf("hk-ws-%d_%s_%d", status, e.RunID, nextSeq())
+			tn := e.hubWSTenant(admin, fmt.Sprintf("hub-ws-%d", status), k, false)
+			hubWSRule(t, m, k, map[string]any{"handshake_status": status}, nil)
 			defer m.ClearRule(t, k)
 			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 			defer cancel()

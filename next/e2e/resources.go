@@ -177,7 +177,7 @@ type AccountSpec struct {
 	// ExtraProtocols are the protocols the type does not declare that the
 	// account serves through a conversion (extra_protocols). A create
 	// through the API opens none by itself, so a case sending chat or image
-	// requests to a codex account, or Responses requests to an Azure
+	// requests to a Responses-only account, or Responses requests to an Azure
 	// deployment account, lists them here.
 	ExtraProtocols []string
 	Settings       map[string]any // non-secret form fields; the host splits them from credentials
