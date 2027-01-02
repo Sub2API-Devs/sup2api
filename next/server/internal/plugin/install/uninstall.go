@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"log/slog"
 	"time"
 
 	"gorm.io/gorm"
@@ -282,21 +281,4 @@ func addUninstallTargets(db *gorm.DB, key string, boots []string, dst *uninstall
 	return db.Model(dst).Clauses(clause.Returning{Columns: []clause.Column{{Name: "target_boot_ids <@ stopped_boot_ids AS stopped", Raw: true}}}).
 		Where("plugin_key = ?", key).
 		Update("target_boot_ids", gorm.Expr("ARRAY(SELECT DISTINCT unnest(target_boot_ids || ?::text[]))", store.Strings(boots)))
-}
-
-// disableRevoked disables running plugins after a revocation (best effort).
-func (s *Service) disableRevoked(ctx context.Context, keys []string, actorID int64, reason string) []string {
-	var disabled []string
-	for _, k := range keys {
-		if s.d.Rollout == nil {
-			slog.WarnContext(ctx, "cannot disable plugin after revocation: no rollout controller", "plugin", k)
-			continue
-		}
-		if _, err := s.d.Rollout.Disable(core.WithEmergencyRevocation(ctx), k, actorID, reason); err != nil {
-			slog.ErrorContext(ctx, "disable plugin after revocation", "plugin", k, "err", err)
-			continue
-		}
-		disabled = append(disabled, k)
-	}
-	return disabled
 }

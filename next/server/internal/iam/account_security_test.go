@@ -1375,7 +1375,7 @@ func TestFormerSessionOnlyPermissionsInAccessKeys(t *testing.T) {
 	root := login.User.ID
 	former := []string{"role:define", "role:assign", "settings:manage", "user:password:reset",
 		"plugin:install", "plugin:uninstall", "plugin:grant:high", "plugin:grant:critical", "plugin:grant:db_schema_unconfined",
-		"publisher:manage", "system:update:execute", "system:update:recover",
+		"system:update:execute", "system:update:recover",
 		"account:credential:view", "account:credential:view:own"}
 	// A stand-in for the plugin upload route, guarded the same way.
 	k.r.StepUp(core.StepUpPluginInstall).Perm(http.MethodPost, "/plugins/upload", "plugin:install", func(c *gin.Context) { c.Status(http.StatusNoContent) })

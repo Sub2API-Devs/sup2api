@@ -404,6 +404,22 @@ describe('plugin consent page', () => {
     expect(mocks.post.mock.calls[0][1]).toMatchObject({ grants: [{ permission: 'http.client' }], denied: ['db.core_read'] })
   })
 
+  it('does not disable the upgrade button for an already-approved version when the caller lacks grant permissions', async () => {
+    mocks.lacks = new Set(['plugin:grant:critical', 'plugin:grant:db_schema_unconfined'])
+    const w = render(review({
+      consent_status: 'approved',
+      signature_status: 'unsigned',
+      needs_db_schema_unconfined: true,
+      host_permissions: [
+        { id: 'ui.native', risk: 'critical' },
+        { id: 'db.schema', risk: 'high' }
+      ] as never,
+      diff: null
+    }))
+    await flushPromises()
+    expect((w.get('[data-testid="consent-approve"]').element as HTMLButtonElement).disabled).toBe(false)
+  })
+
   it('on an upgrade, grants a revoked permission only when ticked, low risk included', async () => {
     const w = render(review({
       host_permissions: [

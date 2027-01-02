@@ -218,15 +218,12 @@ func newRealCluster(t *testing.T, ctx context.Context, options realOptions) *rea
 	source.StartTLS()
 	t.Cleanup(source.Close)
 	if dir := os.Getenv("TEST_BUILTIN_DIR"); dir != "" {
-		if os.Getenv("TEST_BUILTIN_KEY") == "" {
-			t.Fatal("TEST_BUILTIN_KEY is required with TEST_BUILTIN_DIR")
-		}
 		paths, e := filepath.Glob(filepath.Join(dir, "*.s2plugin"))
 		if e != nil {
 			t.Fatal(e)
 		}
 		if len(paths) == 0 {
-			t.Fatal("TEST_BUILTIN_DIR contains no signed packages")
+			t.Fatal("TEST_BUILTIN_DIR contains no packages")
 		}
 		for _, path := range paths {
 			data, e := os.ReadFile(path)
@@ -367,9 +364,6 @@ func (c *realCluster) startShell(id string) *realNode {
 	rm := &release.Manager{Root: root, OS: "linux", Arch: runtime.GOARCH, RuntimeABI: "test", Client: c.artifactClient}
 	env := []string{
 		"DATABASE_URL=" + c.coreDSN, "REDIS_URL=" + c.redisURL, "SUB2API_MASTER_KEY=" + base64.StdEncoding.EncodeToString(make([]byte, 32)), "SUB2API_PLUGIN_DIR=" + filepath.Join(root, "plugins"), "SUB2API_LOG_LEVEL=error",
-	}
-	if key := os.Getenv("TEST_BUILTIN_KEY"); key != "" {
-		env = append(env, "SUB2API_BUILTIN_TRUST_KEY="+key)
 	}
 	if dev := os.Getenv("TEST_PLUGIN_DEV_MODE"); dev != "" {
 		env = append(env, "SUB2API_PLUGIN_DEV_MODE="+dev)

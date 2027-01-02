@@ -147,7 +147,7 @@ func TestInstallReviewsWithoutApprove(t *testing.T) {
 		t.Fatalf("exit %d, stdout %q, calls %v\n%s", code, out, core.calls, errs)
 	}
 	for _, want := range []string{
-		"_acme__codec 1.2.0 (trust verified, signature valid)",
+		"_acme__codec 1.2.0 (trust verified, sha256 abc123)",
 		"host permission net (high)",
 		"converter openai.chat:inbound (now provided by core; built-in: replacing it takes --confirm-builtin)",
 		"risk converter (high): converts the answers clients receive",

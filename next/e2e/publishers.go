@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,38 +25,19 @@ func (e *Env) PublisherID() string {
 	return fmt.Sprintf("e%s_%d", e.RunID, nextSeq())
 }
 
-// PluginID is the plugin id of key published by k's publisher.
-func (k *SigningKey) PluginID(key string) string {
-	return manifest.PluginID(k.Publisher, key)
-}
-
-// RegisterPublisher creates a publisher with trust level (verified|community)
-// and registers key for it. Returns the publisher id.
-func (e *Env) RegisterPublisher(admin *Session, key *SigningKey, trust string) int64 {
-	e.T.Helper()
-	d := admin.OK(e.T, http.MethodPost, "/publishers", map[string]any{"name": key.Publisher, "trust_level": trust})
-	id := d.Get("id").Int()
-	if id == 0 {
-		e.T.Fatalf("POST /publishers returned no id: %s", d.Raw)
-	}
-	admin.OK(e.T, http.MethodPost, fmt.Sprintf("/publishers/%d/keys", id),
-		map[string]any{"key_id": key.KeyID, "public_key": key.PublicB64()})
-	return id
-}
-
-// DerivedGuardPackage builds a third-party package from the official guard
-// package: new plugin key, publisher = key.Publisher (and the table prefix
-// of their plugin id),
-// signed with key. Unless keepNative, everything requiring ui.native is
-// stripped so the package is acceptable for community/verified publishers.
-// edits then change the manifest further (a version among them) before the
-// binaries are built.
-func (e *Env) DerivedGuardPackage(pluginKey string, key *SigningKey, keepNative bool, edits ...func(m map[string]any)) Package {
+// DerivedGuardPackage builds a third-party unsigned package from the official
+// guard package: new plugin key and publisher (and the table prefix of their
+// plugin id). Unless keepNative, everything requiring ui.native is stripped so
+// the package is acceptable for community/verified publishers. edits then
+// change the manifest further (a version among them) before the binaries are
+// built.
+func (e *Env) DerivedGuardPackage(pluginKey, publisher string, keepNative bool, edits ...func(m map[string]any)) Package {
 	e.T.Helper()
 	pkg := ReadPackage(e.T, e.MarketPackage("guard", e.defaultVersion("guard")))
+	delete(pkg, "signature.json")
 	m := pkg.Manifest(e.T)
 	m["key"] = pluginKey
-	m["publisher"] = key.Publisher
+	m["publisher"] = publisher
 	m["name"] = map[string]any{"en": "E2E " + pluginKey, "zh": "E2E " + pluginKey}
 	if !keepNative {
 		delete(m, "hostUICompat")
@@ -107,7 +87,7 @@ func (e *Env) DerivedGuardPackage(pluginKey string, key *SigningKey, keepNative 
 	}
 	// The tables are named after the plugin id (manifest.TablePrefix): the
 	// migrations create the new id's (buildGuardBinary renames the binary's).
-	id := key.PluginID(pluginKey)
+	id := manifest.PluginID(publisher, pluginKey)
 	for p, b := range pkg {
 		if strings.HasPrefix(p, "migrations/") {
 			pkg[p] = bytes.ReplaceAll(b, []byte(manifest.TablePrefix("guard")), []byte(manifest.TablePrefix(id)))
@@ -124,7 +104,6 @@ func (e *Env) DerivedGuardPackage(pluginKey string, key *SigningKey, keepNative 
 		}
 	}
 	pkg.SetManifest(e.T, m)
-	pkg.Sign(e.T, key)
 	return pkg
 }
 
@@ -133,24 +112,23 @@ func (e *Env) DerivedGuardPackage(pluginKey string, key *SigningKey, keepNative 
 // manifest key, ID its plugin id (CONTRACTS §137), which the API and the
 // permission keys use.
 type DerivedPlugin struct {
-	Key    string
-	ID     string
-	Signer *SigningKey
+	Key       string
+	ID        string
+	Publisher string
 }
 
-// NewDerivedPlugin registers a new verified publisher for a derived plugin
-// keyed key.
-func (e *Env) NewDerivedPlugin(admin *Session, key string) DerivedPlugin {
+// NewDerivedPlugin creates metadata for a derived plugin keyed key with a
+// unique publisher id.
+func (e *Env) NewDerivedPlugin(_ *Session, key string) DerivedPlugin {
 	e.T.Helper()
-	signer := NewSigningKey(e.T, e.PublisherID(), e.Name("e2e-"+key))
-	e.RegisterPublisher(admin, signer, "verified")
-	return DerivedPlugin{Key: key, ID: signer.PluginID(key), Signer: signer}
+	pub := e.PublisherID()
+	return DerivedPlugin{Key: key, ID: manifest.PluginID(pub, key), Publisher: pub}
 }
 
 // Package builds a version of the plugin (DerivedGuardPackage edits).
 func (d DerivedPlugin) Package(e *Env, edits ...func(m map[string]any)) Package {
 	e.T.Helper()
-	return e.DerivedGuardPackage(d.Key, d.Signer, false, edits...)
+	return e.DerivedGuardPackage(d.Key, d.Publisher, false, edits...)
 }
 
 // UploadPackage uploads pkg and returns its review.

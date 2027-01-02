@@ -1,7 +1,6 @@
 package e2e
 
 import (
-	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -117,14 +116,11 @@ func TestAC14_ResourceLimits(t *testing.T) {
 
 	t.Run("a large memory request is no limit and is accepted without a node cap", func(t *testing.T) {
 		e := e.With(t)
-		key := NewSigningKey(t, e.PublisherID(), "e2e-verified-"+e.RunID)
-		pubID := e.RegisterPublisher(admin, key, "verified")
-		defer admin.API(t, http.MethodPost, fmt.Sprintf("/publishers/%d/revoke", pubID), nil)
-		pkg := e.DerivedGuardPackage("e2e_res", key, false)
+		dp := e.NewDerivedPlugin(admin, "e2e_res")
+		pkg := dp.Package(e)
 		man := pkg.Manifest(t)
 		man["resources"] = map[string]any{"memoryMB": 64 * 1024, "cpu": 0.25, "maxProcs": 64, "maxOpenFiles": 256}
 		pkg.SetManifest(t, man)
-		pkg.Sign(t, key)
 		// An upload spends a step-up proof (CONTRACTS §80.2), refused without one.
 		if r := admin.WithoutStepUp().Upload(t, "/plugins/upload", "file", "e2e_res.s2plugin", pkg.Bytes(t)); r.Status != http.StatusForbidden || r.ErrCode() != "verification_required" {
 			t.Fatalf("upload without a step-up proof: %s", r)
