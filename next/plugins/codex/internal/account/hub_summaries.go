@@ -224,6 +224,8 @@ func applyPoolAndToggleSettingsFromJSON(st *persona.Settings, data gjson.Result)
 	if v := data.Get("require_proxy"); v.IsBool() {
 		st.RequireProxy = new(v.Bool())
 	}
+	st.Timezone = data.Get("timezone").Str
+	st.ServerTimezone = data.Get("server_timezone").Str
 }
 
 func applyAutomationSettingsFromJSON(st *persona.Settings, data gjson.Result) {
@@ -268,6 +270,7 @@ func toHubRemoteSettingsView(st *persona.Settings) HubRemoteSettingsView {
 		AutoResetDays:           cur.EffectiveAutoResetDays(),
 		AutoCreditsEnabled:      cur.EffectiveAutoCreditsEnabled(),
 		RequireProxy:            cur.RequireProxy,
+		Timezone:                cur.Timezone,
 	}
 }
 

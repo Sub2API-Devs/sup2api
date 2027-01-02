@@ -23,6 +23,7 @@ describe('settings schema, hub validators & restored 0.8.15 defaults', () => {
       telemetry_enabled: false,
       encrypted_rectify_enabled: true,
       require_proxy: false,
+      timezone: 'server',
       ...DEFAULT_AUTOMATION
     })
     expect(THRESHOLD_DIRS).toEqual(['gte', 'lte'])
@@ -69,8 +70,8 @@ describe('settings schema, hub validators & restored 0.8.15 defaults', () => {
     expect(REMOTE_SETTINGS_RULES.auto_credits_enabled).toEqual({ type: 'boolean' })
   })
 
-  it('has a default and a rule for each of the 15 settings of Codex Hub', () => {
-    expect(Object.keys(REMOTE_DEFAULTS)).toHaveLength(15)
+  it('has a default and a rule for each of the 16 settings of Codex Hub', () => {
+    expect(Object.keys(REMOTE_DEFAULTS)).toHaveLength(16)
     expect(Object.keys(REMOTE_SETTINGS_RULES).sort()).toEqual(Object.keys(REMOTE_DEFAULTS).sort())
   })
 })

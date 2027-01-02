@@ -10,6 +10,7 @@ import CodexAuthorized from './CodexAuthorized.vue'
 import CodexAuthPanel from './CodexAuthPanel.vue'
 import CodexAutomationFields from './CodexAutomationFields.vue'
 import CodexCurrentAccount from './CodexCurrentAccount.vue'
+import CodexHubFields from './CodexHubFields.vue'
 import {
   accountKeyOf,
   AGENT_FIELDS,
@@ -21,7 +22,7 @@ import {
 } from './credentials'
 import { accountIssues, hubUi, useCodexHost, type CodexCredentials } from './host'
 import { mergeCredentials, revertAuthorizedCredentials } from './mergeCredentials'
-import { UUID_V4 } from './settings'
+import { isTimezone, UUID_V4 } from './settings'
 import { subscriptionOf } from './subscription'
 import { mergeLiveSubscription, mergeRemoteAccountSummary, summarize } from './summary'
 import { useCodexRemoteAccount, type ModelPatch } from './useCodexRemoteAccount'
@@ -50,11 +51,18 @@ const autoResetDaysRule: Rule = {
     return (Number.isFinite(n) && n >= 0 && n <= 7) || t('automation.invalidDays')
   }
 }
+const timezoneRule: Rule = {
+  validator: (v) => {
+    if (v === undefined || v === 'proxy' || v === 'global' || isTimezone(v)) return true
+    return t(v === '' ? 'timezone.required' : 'timezone.invalid')
+  }
+}
 const form = useCredentialForm(props, emit, {
   rules: {
     ...Object.fromEntries(AGENT_FIELDS.map((k) => [k, { pattern: HEADER_VALUE, message: () => t('agent.invalid') } as Rule])),
     installation_id: installationRule,
-    auto_reset_days: autoResetDaysRule
+    auto_reset_days: autoResetDaysRule,
+    timezone: timezoneRule
   }
 })
 
@@ -195,6 +203,7 @@ function checkIdentity(): boolean {
 }
 
 const onPatchIdentity = (patch: ModelPatch) => publish(remote.patchIdentity(patch))
+const onPatchHubOnly = (patch: ModelPatch) => publish(patch(draft.value))
 const onPatchAutomation = (patch: ModelPatch) => publish(remote.patchAutomation(patch))
 
 function onBusy(busy: boolean) {
@@ -293,6 +302,15 @@ defineExpose({ validate })
         :local-installation-error="installationError && t(installationError)"
         @patch-model="onPatchIdentity"
         @clear-local-error="clearFieldError"
+      />
+
+      <CodexHubFields
+        :creating="mode === 'create'"
+        :model-value="draft"
+        :form="form"
+        :remote="remoteAccount"
+        :remote-failed="remote.failed.value"
+        @patch-model="onPatchHubOnly"
       />
 
       <CodexAutomationFields

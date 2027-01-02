@@ -106,6 +106,7 @@ func (ids TurnIdentity) withAgentDefaults(agent persona.Agent) TurnIdentity {
 // LineageOverride carries session-pool, turn-epoch, window-floor, and WS replay
 // overrides computed by simstate/clientsim and applied via ApplyResolvedLineage.
 type LineageOverride struct {
+	ClientCacheKey            string // names the conversation of a WebSocket handshake
 	LogicalThreadID           string
 	ThreadID                  string
 	SessionID                 string
