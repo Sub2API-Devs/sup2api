@@ -13,12 +13,12 @@ import (
 
 	"github.com/tidwall/gjson"
 
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/observation"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/usagerules"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/sdk/observation"
 )
 
 // convertError is a failure converting the upstream response to the client

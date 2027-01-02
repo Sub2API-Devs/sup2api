@@ -4,8 +4,8 @@ import (
 	"context"
 	"slices"
 
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/perm"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
 )
 
 // PluginScope is what a console user reaches with one scoped plugin action

@@ -9,9 +9,9 @@ import (
 
 	"github.com/tidwall/gjson"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/canon"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/usagerules"
+	"github.com/Sub2API-Devs/sup2api/sdk/irconv/canon"
 )
 
 // Holding a converted answer until it has content (stage 5 of the reply

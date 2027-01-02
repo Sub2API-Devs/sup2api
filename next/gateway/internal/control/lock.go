@@ -5,7 +5,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/Sub2API-Devs/sup2api/next/runtime-contract/locklease"
+	"github.com/Sub2API-Devs/sup2api/runtime-contract/locklease"
 	"github.com/go-redsync/redsync/v4"
 	"github.com/go-redsync/redsync/v4/redis/goredis/v9"
 	"github.com/redis/go-redis/v9"

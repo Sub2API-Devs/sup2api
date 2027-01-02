@@ -26,7 +26,7 @@ package main
 import (
 	_ "embed"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/converter"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/converter"
 )
 
 //go:embed manifest.json

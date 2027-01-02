@@ -3,7 +3,7 @@ package core
 import (
 	"context"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/paramoverride"
+	"github.com/Sub2API-Devs/sup2api/sdk/paramoverride"
 )
 
 // Request parameter override (CONTRACTS §84). The engine lives in

@@ -7,9 +7,9 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/permvectors"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/perm"
+	"github.com/Sub2API-Devs/sup2api/sdk/permvectors"
 )
 
 // grant is the p row of role (a subject) granting key, in any spelling.

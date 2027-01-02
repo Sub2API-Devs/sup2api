@@ -236,7 +236,7 @@ type LossReporter interface{ Losses() []Loss }
 
 ## 3. 响应侧中间表示（IR）
 
-文件（2026-12-03 #25 T3 起协议单元在 SDK 的 `next/sdk/irconv/canon`，下文没写目录的 `ir.go`、`req_*.go`、`read*.go`、`write*.go`、`normalize.go`、`builtins.go`、`unit.go`、`reply.go` 都指这里；包布局见 §4.1）：`canon/ir.go`（类型）、`canon/read.go`（reader 共用部分）与 `canon/read_{chat,responses,anthropic,gemini}.go`、`canon/write.go`（writer 共用部分）与 `canon/write_{chat,responses,anthropic,gemini}.go`；核心的 `convert/pair.go`（通用对转换器，过渡）。
+文件（2026-12-03 #25 T3 起协议单元在 SDK 的 `sdk/irconv/canon`，下文没写目录的 `ir.go`、`req_*.go`、`read*.go`、`write*.go`、`normalize.go`、`builtins.go`、`unit.go`、`reply.go` 都指这里；包布局见 §4.1）：`canon/ir.go`（类型）、`canon/read.go`（reader 共用部分）与 `canon/read_{chat,responses,anthropic,gemini}.go`、`canon/write.go`（writer 共用部分）与 `canon/write_{chat,responses,anthropic,gemini}.go`；核心的 `convert/pair.go`（通用对转换器，过渡）。
 
 ### 3.1 类型
 
@@ -343,7 +343,7 @@ type eventWriter interface {
 
 ### 3.3 线格式 `sub2api.ir.v1` 与内部形式的映射（2026-12-03，#25 T1）
 
-IR 有两层。内部形式是 `sdk/irconv/canon` 的 `Request`、`Msg`/`Block`/`Delta`，内置转换器只用它。线格式是 `next/sdk/proto/sub2api/ir/v1/`（`common.proto`、`request.proto`、`event.proto`，生成到 `sdk/gen/irv1`），是插件转换器（`ConverterService`，核心一侧见 §4.3）与核心交换的形式：请求是一个 `Request`，回答是一串 `Event`，流式和非流式相同。
+IR 有两层。内部形式是 `sdk/irconv/canon` 的 `Request`、`Msg`/`Block`/`Delta`，内置转换器只用它。线格式是 `sdk/proto/sub2api/ir/v1/`（`common.proto`、`request.proto`、`event.proto`，生成到 `sdk/gen/irv1`），是插件转换器（`ConverterService`，核心一侧见 §4.3）与核心交换的形式：请求是一个 `Request`，回答是一串 `Event`，流式和非流式相同。
 
 - **内部形式只有一份**，在 `sdk/irconv/canon`（#25 T3 把协议单元连同类型搬了过去，原来 `convert` 里未导出的 `canonReq`、`canonPart` 等现在就是 `canon.Request`、`canon.Part`，`canon_mirror_test.go` 已删）。改 IR 类型后要在 `irwire` 里补映射：`irwire` 的往返测试对每个导出字段要求有夹具值。未导出的字段（`Param.taken`、`Request.customTools`）是一次构造自己的记号，不过线。
 - **映射在 `sdk/irconv/irwire`**：`EncodeRequest` / `DecodeRequest`，`Encoder` / `Decoder`（事件，`Encoder.Msg` 把完整回答写成事件）。内部→线→内部无损，但有六条规范形式：客户端回复的选项（`Request.Reply`：chat 的 `stream_options.include_usage`、旧式 functions、没有要求看到思考内容）线格式没有字段，走 `ext`（键 `reply.include_usage`、`reply.legacy_functions`、`reply.reasoning_unrequested`，值 `true`，排在 ext 最后），解码时放回（第三方转换插件要用新 SDK 重新编译，否则会多记一条 `reply.reasoning_unrequested` 损失）；没有客户端路径的参数（Gemini 单写 `includeThoughts: true` 得到的 `reasoning_summary`）回来带 IR 路径，插件的转换器不支持它时会记 other 损失；类型化参数的数字回来是最短十进制（`0.50`→`0.5`）；线格式字段装不下的值（小数的 `top_k`、非字符串的 `service_tier`）改走 `Request.ext`，键是参数名，builder 的 `take` 仍能取到；枚举没有的 effort 写法（`High`、OpenAI 新加的档位）同样走 `ext`（键 `reasoning_effort`），解码时放回 `Reasoning.Effort`，不留在 ext 里；标量的客户端路径不带，回来是 IR 路径（`sampling.temperature`）或元素路径加成员名；工具的 `details` 回来按固定顺序。
@@ -351,7 +351,7 @@ IR 有两层。内部形式是 `sdk/irconv/canon` 的 `Request`、`Msg`/`Block`/
 - **线格式有、内部形式还没有位置的**，解码时丢掉：`search`、`facts`、`alive` 事件，`Error.class` / `client_status` 等字段，损失的 `hop`（两跳已删，内部损失没有跳数）；`Start.usage_in` 解成一条用量增量；`TYPE_SEARCH` 和未知类型的块解成 opaque 块（writer 丢弃并记损失）。
 - **`Decoder` 只查 `seq` 连续和单个事件是否完整**；块的顺序由读增量的一方查（`builder.apply`）。`DecodeRequest` 拒绝转换器不该产生的请求：没有角色的消息、没有种类的部件、不是 JSON 的成员。
 - **版本登记 `irwire/since.go`**：`Version` 现在是 `1.1`，`added` 表登记 1.0 之后加的每个字段和枚举值。1.1（讨论串 #26）加了任务类型 `Request.task`（`TASK_GENERATE` 是零值，普通对话请求线上不带）、嵌入选项 `Request.embed`、生图选项 `Request.output`、图片部件的 `Image.role`（零值 `ROLE_INPUT` 是普通输入图，`ROLE_MASK` 是蒙版）、嵌入块 `BlockStart.TYPE_EMBEDDING` 与 `BlockStart.embedding`、计数应答的 `Usage.count_only`、`ImageData.revised_prompt`。新枚举的默认含义都是零值，所以发给 1.0 插件的对话请求和回答不会多出损失。注册表按任务类型配对（§4）。协商到 1.0 的插件转换器看不到任务类型：嵌入、计数请求发给它的出站侧时，`Build` 在调用插件之前返回 `RequestError`（`convert/remote.go` `remoteOutbound.Build`），否则会被当成对话构造；对话请求照常发。`Negotiate` 取两边较小的小版本，主版本不同报错；`Strip(m, version)` 把更新的内容从消息里去掉并逐项返回损失；`UnknownLosses(m)` 给每个带未知字段的位置返回一条损失。**往 proto 里加字段或枚举值必须在 `added` 里登记**，否则 `TestEveryNameIsRegistered` 失败（1.0 的名字清单在 `irwire/testdata/ir-1.0.names`，不再改动）。
-- 重新生成：`cd next/sdk && buf generate`（CONTRACTS §2 的工具版本），只应改动 `gen/irv1`。
+- 重新生成：`cd sdk && buf generate`（CONTRACTS §2 的工具版本），只应改动 `gen/irv1`。
 
 ### 3.4 normalize 阶段（2026-12-03，#25 t76）
 
@@ -465,10 +465,10 @@ IR 有两层。内部形式是 `sdk/irconv/canon` 的 `Request`、`Msg`/`Block`/
 
 | 包 | 内容 | 稳定性 |
 |---|---|---|
-| `next/sdk/irconv` | 给插件的 API，参数是线格式类型（`irv1`）：四个接口 `Inbound`、`Outbound`、`Reader`、`Writer` 及 `Context`、`WriteOpen`、`BuildOptions`、`Built`、`ReadOpen`、`WriteHead`；`BuiltinInbound(p)`、`BuiltinOutbound(p)`（内置协议的两侧，内部经 `irwire` 换成进程内形式）；`Protocols()`；错误 `*Reject`（请求不合法）、`*UpstreamError`；`LibraryVersion` | 稳定面，只做加法 |
-| `next/sdk/irconv/irtest` | 给插件转换器与一致性套件共用的流事件校验与辅助工具（如 `CheckStream`） | 稳定面，只做加法 |
-| `next/sdk/irconv/canon` | 内部 IR 与十个内置协议（`gemini.embed` 与 `openai.images` 仅有入站侧，其余八个含两侧）、`SignatureCodec` 接口、`Builtins()` | 不稳定，随核心改；插件不要导入 |
-| `next/sdk/irconv/irwire` | 内部形式 ↔ 线格式（§3.3） | 稳定面 |
+| `sdk/irconv` | 给插件的 API，参数是线格式类型（`irv1`）：四个接口 `Inbound`、`Outbound`、`Reader`、`Writer` 及 `Context`、`WriteOpen`、`BuildOptions`、`Built`、`ReadOpen`、`WriteHead`；`BuiltinInbound(p)`、`BuiltinOutbound(p)`（内置协议的两侧，内部经 `irwire` 换成进程内形式）；`Protocols()`；错误 `*Reject`（请求不合法）、`*UpstreamError`；`LibraryVersion` | 稳定面，只做加法 |
+| `sdk/irconv/irtest` | 给插件转换器与一致性套件共用的流事件校验与辅助工具（如 `CheckStream`） | 稳定面，只做加法 |
+| `sdk/irconv/canon` | 内部 IR 与十个内置协议（`gemini.embed` 与 `openai.images` 仅有入站侧，其余八个含两侧）、`SignatureCodec` 接口、`Builtins()` | 不稳定，随核心改；插件不要导入 |
+| `sdk/irconv/irwire` | 内部形式 ↔ 线格式（§3.3） | 稳定面 |
 | `server/internal/gateway/convert` | 注册表与单元（`registry.go`、`unit.go`）、所有权与选择（`choice.go`）、实现 `Replier` 的 `pairConverter`（`pair.go`）、插件转换器客户端（`remote.go`、`remote_reply.go`）、WebSocket 单元（`responses_ws.go`）、健康/提示/边界（`health.go`、`hints.go`、`limit.go`）、gts1（`gts1/`、`gts1_codec.go`、`gts1_strip.go`）、过渡转换器（`openai_images_responses.go` 及 `legacy.go`） | 核心内部 |
 
 - **依赖白名单**：`sdk/irconv/...` 只依赖标准库、gjson、sjson、protobuf 和本模块的 `sdk/gen/*`，不依赖 `sdk/pluginsdk`、`sdk/awseventstream`。`irconv/deps_test.go` 的 `TestDependencies` 用 `go list -deps` 断言，随 SDK 模块的检查在 CI 里跑；要加依赖先改这张名单。

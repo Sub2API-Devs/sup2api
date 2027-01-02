@@ -10,7 +10,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/pluginsdktest"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/pluginsdktest"
 	"github.com/tidwall/gjson"
 	"gorm.io/gorm"
 )

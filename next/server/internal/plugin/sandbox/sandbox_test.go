@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/protocol"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
+	"github.com/Sub2API-Devs/sup2api/sdk/protocol"
 )
 
 // The test binary doubles as the core binary ("plugin-exec") and as the

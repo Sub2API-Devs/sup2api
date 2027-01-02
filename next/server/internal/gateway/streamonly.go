@@ -12,9 +12,9 @@ import (
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/canon"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/usagerules"
+	"github.com/Sub2API-Devs/sup2api/sdk/irconv/canon"
 )
 
 // Upstreams that only accept streaming requests (CONTRACTS §83; stage 3 of

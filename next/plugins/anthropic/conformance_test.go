@@ -4,9 +4,9 @@ import (
 	"testing"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/anthropic/internal/anthropic"
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/pluginsdktest/conformance"
-	provider "github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/providers/anthropic"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/pluginsdktest/conformance"
+	provider "github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/providers/anthropic"
 )
 
 // TestConformance runs the platform conformance suite against the plugin as

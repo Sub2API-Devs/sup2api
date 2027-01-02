@@ -68,8 +68,8 @@ services:
 
   app:
     build:
-      context: ../..
-      dockerfile: Dockerfile
+      context: ../../..
+      dockerfile: next/Dockerfile
       args:
         VERSION: ${SUP2API_VERSION:-0.1.0}
     image: sup2api:latest

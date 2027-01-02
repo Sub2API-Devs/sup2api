@@ -15,8 +15,8 @@ import (
 	"log"
 	"os"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/testpg"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store/modelgen"
+	"github.com/Sub2API-Devs/sup2api/sdk/testpg"
 )
 
 func main() {

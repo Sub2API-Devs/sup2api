@@ -2,7 +2,7 @@
 # next-tune-pg.sh
 #
 # Tunes a disposable CI PostgreSQL service container for test throughput,
-# matching the local embedded server in next/sdk/testpg/testpg.go (fsync off,
+# matching the local embedded server in sdk/testpg/testpg.go (fsync off,
 # synchronous_commit off, full_page_writes off). Run on the runner host before
 # database tests start.
 set -eu

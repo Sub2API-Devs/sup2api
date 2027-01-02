@@ -43,12 +43,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/providers/anthropic"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/providers/anthropic"
 )
 
 const (
 	// Version is the plugin version (manifest.json "version").
-	Version = "0.3.2"
+	Version = "0.3.3"
 
 	// Account types (manifest accountTypes[].id).
 	TypeAPIKey    = "bedrock_apikey"

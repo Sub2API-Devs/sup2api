@@ -11,9 +11,9 @@ import (
 	"strings"
 	"time"
 
-	rc "github.com/Sub2API-Devs/sup2api/next/runtime-contract"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
+	rc "github.com/Sub2API-Devs/sup2api/runtime-contract"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
 // SensitiveEnv are the variables Load reads that carry secrets (database and

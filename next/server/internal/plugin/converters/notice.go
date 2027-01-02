@@ -9,10 +9,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/notify"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
 // The core tells the plugin administrators three things about converters

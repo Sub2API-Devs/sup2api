@@ -3,9 +3,9 @@
 package openai
 
 import (
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/fieldcheck"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/providers/openai"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/standard"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/fieldcheck"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/providers/openai"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/standard"
 )
 
 // TypeAPIKey is the account type id (accountTypes[].id of manifest.json).

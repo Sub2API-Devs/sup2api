@@ -3,7 +3,7 @@ module github.com/Sub2API-Devs/sup2api/next/e2e
 go 1.27
 
 require (
-	github.com/Sub2API-Devs/sup2api/next/sdk v0.0.0
+	github.com/Sub2API-Devs/sup2api/sdk v0.0.0
 	github.com/anthropics/anthropic-sdk-go v1.84.0
 	github.com/coder/websocket v1.8.15
 	github.com/openai/openai-go/v3 v3.102.0
@@ -13,7 +13,7 @@ require (
 require (
 	cloud.google.com/go/auth/oauth2adapt v0.2.8 // indirect
 	github.com/Masterminds/semver/v3 v3.5.0 // indirect
-	github.com/Sub2API-Devs/sup2api/next/runtime-contract v0.0.0 // indirect
+	github.com/Sub2API-Devs/sup2api/runtime-contract v0.3.38 // indirect
 	github.com/bahlo/generic-list-go v0.2.0 // indirect
 	github.com/buger/jsonparser v1.1.2 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
@@ -62,6 +62,6 @@ require (
 	gorm.io/gorm v1.31.2 // indirect
 )
 
-replace github.com/Sub2API-Devs/sup2api/next/sdk => ../sdk
+replace github.com/Sub2API-Devs/sup2api/sdk => ../../sdk
 
-replace github.com/Sub2API-Devs/sup2api/next/runtime-contract => ../runtime-contract
+replace github.com/Sub2API-Devs/sup2api/runtime-contract => ../../runtime-contract

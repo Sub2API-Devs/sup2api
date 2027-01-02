@@ -229,7 +229,7 @@ jobs:
       - name: Gateway binaries
         run: |
           docker buildx build --platform linux/amd64,linux/arm64 --build-arg VERSION="$VERSION" \
-            --target binaries --output "type=local,dest=$RUNNER_TEMP/bin" -f next/deploy/gateway/Dockerfile next
+            --target binaries --output "type=local,dest=$RUNNER_TEMP/bin" -f next/deploy/gateway/Dockerfile .
       - name: Archives
         run: |
           set -eu
@@ -257,7 +257,7 @@ jobs:
             --label "org.opencontainers.image.revision=$SOURCE_COMMIT" \
             --metadata-file "$RUNNER_TEMP/image.json" \
             --output "type=image,name=$repo,push-by-digest=true,name-canonical=true,push=true" \
-            -f next/deploy/gateway/Dockerfile next
+            -f next/deploy/gateway/Dockerfile .
           docker logout ghcr.io
           digest=$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/image.json")
           printf '%s\n' "$digest" | grep -Eqx 'sha256:[0-9a-f]{64}' || { echo "::error::no image digest"; exit 1; }

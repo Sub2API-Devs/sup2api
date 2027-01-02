@@ -4,9 +4,9 @@
 package relay
 
 import (
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/fieldcheck"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/providers/anthropic"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/standard"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/fieldcheck"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/providers/anthropic"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/standard"
 )
 
 // TypeRelayKey is the account type id (manifest.json accountTypes[0].id).

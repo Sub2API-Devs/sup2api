@@ -12,14 +12,14 @@ import (
 	"testing"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/sub2api/internal/sub2api"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest/check"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/pluginsdktest"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest/check"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/pluginsdktest"
 )
 
 const (
 	key     = "sub2api"
-	version = "0.3.2"
+	version = "0.3.3"
 )
 
 // TestManifest runs manifest.json through the checks the core runs before

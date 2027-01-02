@@ -88,7 +88,7 @@ sh next/deploy/e2e/test.sh -run '^TestAC(14|15|17)'
 
 脚本只接受 `sub2api-next-e2e` 或 `sub2api-next-e2e-<后缀>` 项目名；启动 runner 前核对 6 个运行中容器的 Compose 项目、服务标签和 `edge` 网络归属。它不会启动或重建后端服务。默认读取同目录 `.env`，可用 `E2E_ENV_FILE` 指定其他独立配置；自定义项目时必须显式传入同一个名称，例如 `E2E_PROJECT=sub2api-next-e2e-ci sh next/deploy/e2e/test.sh`，脚本中的项目名优先于 `.env`。
 
-如果部署文件与源码快照分别存放，给脚本设置 `E2E_SOURCE_ROOT=/绝对路径/仓库根目录`，该目录必须包含 `next/e2e`、`next/sdk` 和 `next/plugins/guard`；默认从脚本所在目录推导仓库根目录。源码绑定仍固定落在 runner 的 `/src`，不改变测试内的定位规则。
+如果部署文件与源码快照分别存放，给脚本设置 `E2E_SOURCE_ROOT=/绝对路径/仓库根目录`，该目录必须包含 `next/e2e`、`sdk` 和 `next/plugins/guard`；默认从脚本所在目录推导仓库根目录。源码绑定仍固定落在 runner 的 `/src`，不改变测试内的定位规则。
 
 `runner` 位于 `test` profile，普通 `up` 不会运行它。它把完整仓库只读挂到 `/src`，在 `/src/next/e2e` 当场编译并执行测试，使用项目专属的 Go 模块和构建缓存；测试目标固定为 `http://caddy:3120`，Docker 操作固定走本机 socket。默认开启 `E2E_LONG=1`；`E2E_GO_IMAGE` 和 `E2E_GOPROXY` 可在 `.env` 中调整。Docker CLI 默认 `/usr/bin/docker`，可通过脚本环境变量 `E2E_DOCKER_BIN` 指定，必须是与 Linux runner 架构匹配的可执行文件。首次运行需要拉取 Go 镜像及下载模块；runner 可通过 `edge` 出网，数据库和业务节点仍仅连接内网。
 
