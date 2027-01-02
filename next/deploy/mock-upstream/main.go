@@ -34,17 +34,10 @@
 //	POST /{v1,v1beta1}/projects/{p}/locations/{l}/publishers/google/models/{m}:{action}
 //	POST /{v1,v1beta1}/publishers/google/models/{m}:{action}
 //	                                Vertex AI: the Gemini actions above
-//	POST /backend-api/codex/responses  the Codex backend: OpenAI Responses, refused (400 {"detail"}) unless
-//	                                stream is true and store is false; answers set the __cf_bm and __oailb
-//	                                cookies and x-codex-turn-state, naming the request id (codex.go)
-//	GET  /backend-api/codex/responses  its WebSocket mode as the official Codex CLI uses it: turn state,
-//	                                codex.rate_limits, response.interrupt, connection limit, handshake
-//	                                401/429/426, x-codex-websocket-max-message-bytes (codexws.go)
-//	GET  /backend-api/wham/accounts/check  workspace routing discovery of the official client (codexws.go)
-//	POST /api/accounts/deviceauth/{usercode,token}, POST /oauth/token
-//	                                the OpenAI authorization server of the codex logins (openaiauth.go)
-//	POST /api/v1/oauth/{device,codex}/*, GET/POST /api/v1/account/{info,usage,reset-credits*},
-//	POST /api/v1/accounts/summaries the codex-hub management & account endpoints for codex 0.9.0 (codex.go)
+//	POST /hub/login/{start,poll}, GET /hub/account/{usage,credits}, POST /hub/account/credits/use
+//	                                the hub of the remotehub test plugin (hub.go); its requests to /v1/responses
+//	                                carry x-hub-client-protocol, must stream and get x-codex-turn-state, and its
+//	                                WebSocket mode keeps state per connection (hubws.go)
 //	CONNECT host:port               HTTPS through the mock as a forward proxy (connect.go)
 //	GET  /v1/models                 Anthropic/OpenAI style list {"data":[{"id":...}]}
 //	GET  /v1beta/models             Gemini style list {"models":[{"name":"models/..."}]}
@@ -98,15 +91,8 @@ import (
 
 const maxLog = 100
 
-// maxRecordedBody is how much of a request body the log keeps: 64 KiB, or
-// MOCK_MAX_RECORDED_BODY bytes (golden captures keep whole requests:
-// next/tools/fpcapture/golden/capture.sh SAVE_REQUESTS=1).
-var maxRecordedBody = func() int {
-	if n, err := strconv.Atoi(os.Getenv("MOCK_MAX_RECORDED_BODY")); err == nil && n > 0 {
-		return n
-	}
-	return 64 << 10
-}()
+// maxRecordedBody is how much of a request body the log keeps.
+const maxRecordedBody = 64 << 10
 
 // Usage is the token usage reported by the mock. The same numbers are
 // reported in each API's own shape:
@@ -146,8 +132,8 @@ type controlRule struct {
 	Text string `json:"text,omitempty"`
 	// Balance replaces the answer of the balance endpoints (sites.go).
 	Balance json.RawMessage `json:"balance,omitempty"`
-	// CodexWS tunes the Codex backend's WebSocket mode (codexws.go).
-	CodexWS *codexWSRule `json:"codex_ws,omitempty"`
+	// HubWS tunes the hub's WebSocket mode (hubws.go).
+	HubWS *hubWSRule `json:"hub_ws,omitempty"`
 }
 
 // recorded is one entry of GET /__requests.
@@ -181,8 +167,8 @@ type server struct {
 	nextID int64
 	log    []recorded
 	rules  map[string]*controlRule
-	// devicePolled holds the device codes polled once (openaiauth.go).
-	devicePolled map[string]bool
+	// loginPolled holds the hub logins polled once (hub.go).
+	loginPolled map[string]bool
 	// tunnels is where CONNECT hands its connections (connect.go).
 	tunnels *tunnelListener
 	// flood is the progress of the last flood of POST /lines (lines.go).
@@ -212,7 +198,7 @@ func main() {
 }
 
 func newServer() *server {
-	return &server{rules: map[string]*controlRule{}, devicePolled: map[string]bool{}, inflight: newInflight()}
+	return &server{rules: map[string]*controlRule{}, loginPolled: map[string]bool{}, inflight: newInflight()}
 }
 
 func (s *server) handler() http.Handler {
@@ -231,10 +217,6 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("POST /v1/systemone", s.systemOne)
 	mux.HandleFunc("POST /v1beta/models/{spec}", s.gemini)
 	mux.HandleFunc("POST /v1/models/{spec}", s.gemini)
-	// The Codex backend (ChatGPT subscription accounts): the Responses API,
-	// streamed only, and its WebSocket mode.
-	mux.HandleFunc("POST /backend-api/codex/responses", s.responses)
-	mux.HandleFunc("GET "+codexWSPath, s.codexResponsesWebSocket)
 	s.cloudRoutes(mux)
 	mux.HandleFunc("GET /v1/models", s.listModels)
 	mux.HandleFunc("GET /v1beta/models", s.listGeminiModels)
@@ -247,9 +229,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("GET /__inflight", s.inflight.get)
 	mux.HandleFunc("DELETE /__inflight", s.inflight.reset)
 	mux.HandleFunc("/__webhook/", s.webhook)
-	s.openAIAuthRoutes(mux)
-	s.codexRoutes(mux)
-	s.codexWhamRoutes(mux)
+	s.hubRoutes(mux)
 	api := s.inflight.track(mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodConnect {

@@ -132,50 +132,32 @@ func TestResponsesImageTool(t *testing.T) {
 		t.Fatalf("responses without the tool = %v", m)
 	}
 	// Stream: the image call's events and item first, the message after
-	// it, then completed; the Codex backend lists no output.
-	for path, outputs := range map[string]int{"/v1/responses": 2, "/backend-api/codex/responses": 0} {
-		events, data := sseData(t, post(t, srv, path, auth, `{"model":"gpt-x","input":"draw","stream":true,"store":false,"tools":[{"type":"image_generation","output_format":"webp","action":"edit"}]}`))
+	// it, then completed; a hub lists no output.
+	hub := map[string]string{"Authorization": "Bearer hk-imgtool", "x-mock-chunk-delay-ms": "1", hubClientHeader: "openai.responses"}
+	for name, c := range map[string]struct {
+		headers map[string]string
+		outputs int
+	}{"openai": {auth, 2}, "hub": {hub, 0}} {
+		events, data := sseData(t, post(t, srv, "/v1/responses", c.headers, `{"model":"gpt-x","input":"draw","stream":true,"store":false,"tools":[{"type":"image_generation","output_format":"webp","action":"edit"}]}`))
 		want := []string{"response.created", "response.in_progress", "response.output_item.added", "response.image_generation_call.in_progress",
 			"response.image_generation_call.generating", "response.image_generation_call.completed", "response.output_item.done"}
 		if len(events) < len(want)+1 || strings.Join(events[:len(want)], ",") != strings.Join(want, ",") || events[len(events)-1] != "response.completed" {
-			t.Fatalf("%s stream events = %v", path, events)
+			t.Fatalf("%s stream events = %v", name, events)
 		}
 		var call, done map[string]any
 		_ = json.Unmarshal([]byte(data[len(want)-1]), &call)
 		_ = json.Unmarshal([]byte(data[len(data)-1]), &done)
 		if get(call, "item", "type") != "image_generation_call" || get(call, "item", "result") != mockImage || get(call, "item", "output_format") != "webp" ||
 			get(call, "item", "action") != "edit" || get(call, "item", "revised_prompt") == nil ||
-			num(get(done, "response", "tool_usage", "image_gen", "output_tokens")) != 515 || len(get(done, "response", "output").([]any)) != outputs {
-			t.Fatalf("%s stream = %v", path, data)
+			num(get(done, "response", "tool_usage", "image_gen", "output_tokens")) != 515 || len(get(done, "response", "output").([]any)) != c.outputs {
+			t.Fatalf("%s stream = %v", name, data)
 		}
 	}
 	// No image: the tool offered, the answer only a message, no tool_usage.
-	events, data := sseData(t, post(t, srv, "/backend-api/codex/responses", auth, `{"model":"gpt-x","input":"`+imageToolNoImage+`","stream":true,"store":false,"tools":[{"type":"image_generation"}]}`))
+	events, data := sseData(t, post(t, srv, "/v1/responses", hub, `{"model":"gpt-x","input":"`+imageToolNoImage+`","stream":true,"store":false,"tools":[{"type":"image_generation"}]}`))
 	var done map[string]any
 	_ = json.Unmarshal([]byte(data[len(data)-1]), &done)
 	if strings.Contains(strings.Join(events, ","), "image_generation_call") || get(done, "response", "tool_usage") != nil || get(done, "response", "tools") == nil {
 		t.Fatalf("no image stream = %v", data)
-	}
-}
-
-// The Codex backend's reset credit list answers no credits and records the
-// request.
-func TestCodexResetCredits(t *testing.T) {
-	s, srv := newTestServer(t)
-	req, _ := http.NewRequest(http.MethodGet, srv.URL+codexResetCreditsPath, nil)
-	req.Header.Set("Authorization", "Bearer tok-e2e")
-	resp, err := srv.Client().Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	m := decode(t, resp)
-	if num(get(m, "available_count")) != 0 || get(m, "credits") == nil {
-		t.Fatalf("answer = %v", m)
-	}
-	s.mu.Lock()
-	rec := s.log[len(s.log)-1]
-	s.mu.Unlock()
-	if rec.Path != codexResetCreditsPath || rec.APIKey != "tok-e2e" || rec.Status != 200 {
-		t.Fatalf("recorded = %+v", rec)
 	}
 }
