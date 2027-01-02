@@ -48,7 +48,9 @@ func TestWSRefusedFirstTurnReleasesTheHandshakeTurn(t *testing.T) {
 		}
 	}
 	const bad = `,"service_tier":"ultrafast"`
-	toolOutput := `{"type":"response.create","model":"gpt-6-sol","prompt_cache_key":"conv-b","input":[{"type":"function_call_output","call_id":"call_1","output":"ok"}]}`
+	toolOutput := func(conversation string) string {
+		return fmt.Sprintf(`{"type":"response.create","model":"gpt-6-sol","prompt_cache_key":%q,"input":[{"type":"function_call_output","call_id":"call_1","output":"ok"}]}`, conversation)
+	}
 
 	t.Run("another conversation", func(t *testing.T) {
 		for first, answer := range map[string]string{bad: "error", "": "response.completed"} {
@@ -63,8 +65,19 @@ func TestWSRefusedFirstTurnReleasesTheHandshakeTurn(t *testing.T) {
 		}
 	})
 	t.Run("tool output of another conversation", func(t *testing.T) {
-		if _, got := run(t, bad, "error", toolOutput); got.turnState != "" {
-			t.Fatalf("the refused turn's state was sent on: %+v", got)
+		for first, answer := range map[string]string{bad: "error", "": "response.completed"} {
+			hs, got := run(t, first, answer, toolOutput("conv-b"))
+			if got.thread == "" || got.thread == hs.Get("Thread-Id") || got.turnState != "" ||
+				got.turn == gjson.Get(hs.Get("X-Codex-Turn-Metadata"), "turn_id").Str {
+				t.Fatalf("first turn answered with %s: conv-b continues the handshake's turn: %+v, %v", answer, got, hs)
+			}
+		}
+	})
+	t.Run("tool output of the same conversation", func(t *testing.T) {
+		hs, got := run(t, "", "response.completed", toolOutput("conv-a"))
+		if got.thread != hs.Get("Thread-Id") || got.turnState == "" ||
+			got.turn != gjson.Get(hs.Get("X-Codex-Turn-Metadata"), "turn_id").Str {
+			t.Fatalf("conv-a left the handshake's turn: %+v, %v", got, hs)
 		}
 	})
 	t.Run("same conversation again", func(t *testing.T) {

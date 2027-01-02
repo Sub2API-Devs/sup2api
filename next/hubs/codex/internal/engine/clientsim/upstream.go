@@ -107,7 +107,7 @@ func (s *Simulator) SimulateUpstream(ctx context.Context, req UpstreamInput) (*p
 		)
 	}
 	if req.OutHandshakeLineage != nil {
-		*req.OutHandshakeLineage = captureWSHandshakeLineage(ids, env.IsPrewarm)
+		*req.OutHandshakeLineage = captureWSHandshakeLineage(ids, env)
 	}
 
 	// 6. Shape body and outbound HTTP/WS headers in a single jsonedit pass.
@@ -191,7 +191,8 @@ func precheckAndSanitizeWS(
 			forceSalted = true
 		}
 	}
-	if wsPrev != "" && (onLocalWS || (prevLin != nil && prevLin.ThreadID != "")) {
+	leaves := leavesHandshakeConversation(req, env.ClientPCK)
+	if leaves || (wsPrev != "" && (onLocalWS || (prevLin != nil && prevLin.ThreadID != ""))) {
 		cleanHeaders = wiredisguise.SanitizeStaleWSInboundHeaders(cleanHeaders, true, rawBody, true)
 		if env.ClientTurnFromHeaderTM {
 			env.ClientTurn, env.ActiveTurnIdx, env.ActiveTurnSeed = "", 0, ""
@@ -199,7 +200,7 @@ func precheckAndSanitizeWS(
 	}
 	if prevLin != nil && prevLin.ThreadID != "" {
 		restored = buildRestoredLineage(prevLin, *env)
-	} else if req.RestoredLineage != nil {
+	} else if !leaves {
 		restored = req.RestoredLineage
 	}
 	return forceSalted, restored, onLocalWS, cleanHeaders
