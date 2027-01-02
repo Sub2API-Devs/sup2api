@@ -12,17 +12,18 @@ describe('settings schema, hub validators & restored 0.8.15 defaults', () => {
       auto_credits_enabled: false
     })
     expect(REMOTE_DEFAULTS).toEqual({
-      user_agent: '',
-      originator: '',
+      user_agent: 'Codex Desktop/0.180.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)',
+      originator: 'Codex Desktop',
       session_pool_size: 4,
       session_ttl_minutes: 240,
       turn_pool_size: 5,
       turn_ttl_minutes: 10,
       native_websocket_enabled: true,
       ws_max_connections: 8,
-      telemetry_enabled: true,
+      telemetry_enabled: false,
       encrypted_rectify_enabled: true,
       require_proxy: false,
+      timezone: 'server',
       ...DEFAULT_AUTOMATION
     })
     expect(THRESHOLD_DIRS).toEqual(['gte', 'lte'])
@@ -53,7 +54,7 @@ describe('settings schema, hub validators & restored 0.8.15 defaults', () => {
   })
 
   it('declares validation rules for connection, client identity, pools, websocket, online session, rectify, and automation', () => {
-    expect(REMOTE_SETTINGS_RULES.user_agent).toEqual({ type: 'string', pattern: HEADER_VALUE })
+    expect(REMOTE_SETTINGS_RULES.user_agent).toEqual({ type: 'string', required: true, pattern: HEADER_VALUE })
     expect(REMOTE_SETTINGS_RULES.originator).toEqual({ type: 'string', pattern: HEADER_VALUE })
     expect(REMOTE_SETTINGS_RULES.session_pool_size).toEqual({ type: 'integer', min: 0, max: 64 })
     expect(REMOTE_SETTINGS_RULES.session_ttl_minutes).toEqual({ type: 'integer', min: 5, max: 1440 })
@@ -69,8 +70,8 @@ describe('settings schema, hub validators & restored 0.8.15 defaults', () => {
     expect(REMOTE_SETTINGS_RULES.auto_credits_enabled).toEqual({ type: 'boolean' })
   })
 
-  it('has a default and a rule for each of the 15 settings of Codex Hub', () => {
-    expect(Object.keys(REMOTE_DEFAULTS)).toHaveLength(15)
+  it('has a default and a rule for each of the 16 settings of Codex Hub', () => {
+    expect(Object.keys(REMOTE_DEFAULTS)).toHaveLength(16)
     expect(Object.keys(REMOTE_SETTINGS_RULES).sort()).toEqual(Object.keys(REMOTE_DEFAULTS).sort())
   })
 })

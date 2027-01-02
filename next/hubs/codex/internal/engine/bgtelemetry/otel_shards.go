@@ -20,6 +20,7 @@ type ShardBuffer struct {
 	nodeID             string
 	telemetryEnabled   *atomic.Bool
 	disabledCutoffNano *atomic.Int64
+	reporting          *reportingPolicy
 
 	flushMu sync.Mutex
 	mu      sync.Mutex
@@ -51,6 +52,30 @@ func (b *ShardBuffer) SetTelemetryCutoffRef(ref *atomic.Int64) {
 	b.disabledCutoffNano = ref
 }
 
+func (b *ShardBuffer) setReportingPolicy(p *reportingPolicy) {
+	b.reporting = p
+}
+
+func (b *ShardBuffer) isAccountEnabled(accountID int64) bool {
+	if b.telemetryEnabled != nil && !b.telemetryEnabled.Load() {
+		return false
+	}
+	if b.reporting != nil {
+		return b.reporting.IsAccountEnabled(accountID)
+	}
+	return true
+}
+
+func (b *ShardBuffer) accountCutoffNano(accountID int64) int64 {
+	if b == nil {
+		return 0
+	}
+	if b.reporting != nil {
+		return b.reporting.EffectiveCutoffNano(accountID)
+	}
+	return b.cutoffNano()
+}
+
 func (b *ShardBuffer) cutoffNano() int64 {
 	if b == nil || b.disabledCutoffNano == nil {
 		return 0
@@ -66,14 +91,34 @@ func (b *ShardBuffer) ClearAll() {
 	b.mu.Unlock()
 }
 
+// ClearMatchingAccounts discards buffered local OTLP minute shards for accounts where dropAcct(acctID) is true.
+func (b *ShardBuffer) ClearMatchingAccounts(dropAcct func(int64) bool) {
+	if b == nil || dropAcct == nil {
+		return
+	}
+	b.mu.Lock()
+	for acctID := range b.shards {
+		if dropAcct(acctID) {
+			delete(b.shards, acctID)
+			delete(b.dirty, acctID)
+		}
+	}
+	for acctID := range b.dirty {
+		if dropAcct(acctID) {
+			delete(b.dirty, acctID)
+		}
+	}
+	b.mu.Unlock()
+}
+
 // Record applies fn to the in-memory OtelMinuteShard for (accountID, now.Unix()/60).
 func (b *ShardBuffer) Record(accountID int64, now time.Time, fn func(*OtelMinuteShard)) {
-	if accountID <= 0 || fn == nil || (b.telemetryEnabled != nil && !b.telemetryEnabled.Load()) {
+	if accountID <= 0 || fn == nil || !b.isAccountEnabled(accountID) {
 		return
 	}
 	minEpoch := now.Unix() / 60
 	nowNano := now.UnixNano()
-	cutoffNano := b.cutoffNano()
+	cutoffNano := b.accountCutoffNano(accountID)
 	if cutoffNano > 0 && nowNano <= cutoffNano {
 		return
 	}
@@ -107,7 +152,8 @@ func (b *ShardBuffer) Record(accountID int64, now time.Time, fn func(*OtelMinute
 // DrainOfflineShards removes and merges local shards up to maxMin when running without Host.KV.
 func (b *ShardBuffer) DrainOfflineShards(accountID, maxMin int64) *OtelMinuteShard {
 	nowNano := b.store.Now().UnixNano()
-	cutoffNano := b.cutoffNano()
+	cutoffNano := b.accountCutoffNano(accountID)
+	enabled := b.isAccountEnabled(accountID)
 	merged := NewOtelMinuteShard(maxMin, b.nodeID, nowNano)
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -119,7 +165,7 @@ func (b *ShardBuffer) DrainOfflineShards(accountID, maxMin int64) *OtelMinuteSha
 		if m > maxMin {
 			continue
 		}
-		if sh != nil && (cutoffNano <= 0 || sh.EndNano <= 0 || sh.EndNano > cutoffNano) {
+		if enabled && sh != nil && (cutoffNano <= 0 || sh.EndNano <= 0 || sh.EndNano > cutoffNano) {
 			merged.Merge(sh)
 		}
 		delete(byMin, m)
@@ -198,10 +244,10 @@ func (b *ShardBuffer) restoreUnflushed(acctID, minEpoch int64, delta *OtelMinute
 }
 
 func (b *ShardBuffer) mergeShardDeltaToKV(ctx context.Context, acctID, minEpoch int64, delta *OtelMinuteShard) error {
-	if delta == nil || delta.IsEmpty() || b.store.Host() == nil || b.store.Host().KV() == nil {
+	if delta == nil || delta.IsEmpty() || !b.isAccountEnabled(acctID) || b.store.Host() == nil || b.store.Host().KV() == nil {
 		return nil
 	}
-	cutoffNano := b.cutoffNano()
+	cutoffNano := b.accountCutoffNano(acctID)
 	if cutoffNano > 0 && delta.EndNano > 0 && delta.EndNano <= cutoffNano {
 		return nil
 	}

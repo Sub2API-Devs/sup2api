@@ -11,7 +11,7 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// Forwarding v2 helpers (docs/DESIGN-2026-11-18-PLUGIN-FORWARDING-V2.md):
+// Forwarding v2 helpers (CONTRACTS §112):
 // every platform plugin builds the final upstream request in Execute and the
 // core sends it, so what the mock records is exactly what the plugin built,
 // after the operator's header settings.

@@ -9,7 +9,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 )
 
-// The session in docs/audits/2026-11-04-sticky-load-tier.md moved between 28
+// Under load without tier pinning (CONTRACTS §18.2, §78.5), a session could move between 28
 // accounts, rewriting its whole context each time. These are the ways it moved.
 func TestStickySessionStaysTogether(t *testing.T) {
 	const session = "session-together"

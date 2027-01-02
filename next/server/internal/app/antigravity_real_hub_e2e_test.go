@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -2454,7 +2455,11 @@ func (p *socks5Proxy) serve(conn net.Conn) {
 	p.mu.Lock()
 	p.hosts = append(p.hosts, host)
 	p.mu.Unlock()
-	up, err := net.DialTimeout("tcp", host, 5*time.Second)
+	var up net.Conn
+	err := errors.New("not on this machine")
+	if isLoopbackTarget(host) {
+		up, err = net.DialTimeout("tcp", host, 5*time.Second)
+	}
 	if err != nil {
 		_, _ = conn.Write([]byte{5, 5, 0, 1, 0, 0, 0, 0, 0, 0})
 		return

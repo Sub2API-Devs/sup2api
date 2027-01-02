@@ -21,6 +21,9 @@ const (
 	AutoModeOn      = "on"
 	AutoModeOff     = "off"
 
+	// TimezoneProxy is the timezone of a new account: that of its proxy.
+	TimezoneProxy = "proxy"
+
 	// ResourceResponses and ResourceImages are the data-plane RBAC resources of codex-hub.
 	ResourceResponses = "responses"
 	ResourceImages    = "images"
@@ -57,12 +60,21 @@ type AccountQuotaState struct {
 	CreditsBalance        string     `gorm:"column:credits_balance" json:"credits_balance"`
 }
 
-// AccountAutomationState groups per-account automatic reset and Credits fallback settings.
+// AccountAutomationState groups per-account automatic reset, Credits fallback, and telemetry override settings.
 type AccountAutomationState struct {
 	AutoResetMode         string   `gorm:"column:auto_reset_mode" json:"auto_reset_mode"`
 	AutoResetThresholdDir string   `gorm:"column:auto_reset_threshold_dir" json:"auto_reset_threshold_dir"`
 	AutoResetDays         *float64 `gorm:"column:auto_reset_days" json:"auto_reset_days,omitempty"`
 	AutoCreditsMode       string   `gorm:"column:auto_credits_mode" json:"auto_credits_mode"`
+	TelemetryMode         string   `gorm:"column:telemetry_mode" json:"telemetry_mode"`
+}
+
+// AccountTimezoneState is the chosen time zone ("proxy", "global" or an IANA name) and the one found for the proxy with
+// the fingerprint ProxyTimezoneFP, "" when unknown.
+type AccountTimezoneState struct {
+	Timezone        string `gorm:"column:timezone" json:"timezone"`
+	ProxyTimezone   string `gorm:"column:proxy_timezone" json:"proxy_timezone"`
+	ProxyTimezoneFP string `gorm:"column:proxy_timezone_fp" json:"-"`
 }
 
 // GPTAccount represents a row in gpt_accounts: the columns every Hub has and the Codex ones.
@@ -78,6 +90,7 @@ type GPTAccount struct {
 	PinUserAgentVersion     bool       `gorm:"column:pin_user_agent_version"`
 	AccountQuotaState       `gorm:"embedded"`
 	AccountAutomationState  `gorm:"embedded"`
+	AccountTimezoneState    `gorm:"embedded"`
 }
 
 func (GPTAccount) TableName() string { return "gpt_accounts" }
@@ -120,6 +133,7 @@ type AccountView struct {
 	StatusReason            string     `json:"status_reason"`
 	AccountQuotaState
 	AccountAutomationState
+	AccountTimezoneState
 	TotalRequests       int64      `json:"total_requests"`
 	LastUsedAt          *time.Time `json:"last_used_at,omitempty"`
 	LastError           string     `json:"last_error"`
@@ -176,6 +190,7 @@ type UpsertAccountInput struct {
 	AutoResetThresholdDir   string
 	AutoResetDays           *float64
 	AutoCreditsMode         string
+	TelemetryMode           string
 }
 
 // ListAccountsFilter filters and paginates ListAccounts.
@@ -205,6 +220,18 @@ type AccountPatch struct {
 	AutoResetDays         *float64
 	ClearAutoResetDays    bool
 	AutoCreditsMode       *string
+	TelemetryMode         *string
+	Timezone              *string // the caller checks it
+}
+
+// TouchesTransportOrIdentity reports whether p submits any proxy or client identity field.
+func (p AccountPatch) TouchesTransportOrIdentity() bool {
+	return p.ProxyURL != nil ||
+		p.InstallationID != nil ||
+		p.Originator != nil ||
+		p.UserAgent != nil ||
+		p.PinUserAgentVersion != nil ||
+		p.ClearClientIdentity
 }
 
 // QuotaSnapshotUpdate carries partial quota, subscription, reset-credit, and Credits updates.

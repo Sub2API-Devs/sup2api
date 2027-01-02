@@ -36,14 +36,14 @@ Hub 显示的 `active`、`rate_limited`、`auth_expired`、`error` 是最近一�
 构建上下文是 `next/`：
 
 ```sh
-docker build -f next/hubs/antigravity/Dockerfile next/ -t antigravity-hub:latest
+docker build --build-arg REVISION=$(git rev-parse HEAD) -f next/hubs/antigravity/Dockerfile next/ -t antigravity-hub:latest
 ```
 
 - **单容器**：镜像里已装官方 `/usr/local/bin/agy`，不需要另起容器，也不用从宿主机挂载程序。
 - 安装脚本总是取 `agy` 的当前版本。构建日志会打印版本和 SHA-256；要保证重复构建得到同一个版本，用它锁定，对不上时构建失败：
 
   ```sh
-  docker build -f next/hubs/antigravity/Dockerfile next/ -t antigravity-hub:latest \
+  docker build --build-arg REVISION=$(git rev-parse HEAD) -f next/hubs/antigravity/Dockerfile next/ -t antigravity-hub:latest \
     --build-arg AGY_SHA256=<构建日志里的 sha256>
   ```
 
@@ -68,7 +68,7 @@ docker build -f next/hubs/antigravity/Dockerfile next/ -t antigravity-hub:latest
 | `ANTIGRAVITY_HUB_LISTEN` | `:18920` | 监听地址 |
 | `ANTIGRAVITY_HUB_SCHEMA` | `antigravity_hub` | PostgreSQL 模式，不能用 `public` |
 | `ANTIGRAVITY_HUB_PG_MAX_CONNS` | `15` | 数据库连接数 |
-| `ANTIGRAVITY_HUB_REDIS_DB` | `1` | Valkey 库号 |
+| `ANTIGRAVITY_HUB_REDIS_DB` | `1` | Valkey 库号；`-1` 使用 `REDIS_URL` 里的库 |
 | `ANTIGRAVITY_HUB_REDIS_PREFIX` | `aghub:` | Valkey 键前缀 |
 | `ANTIGRAVITY_HUB_ADMIN_USERNAME` | `admin` | 管理台首个用户名 |
 | `ANTIGRAVITY_HUB_BOOTSTRAP_ADMIN_API_KEY` | 空 | 启动时写入的管理密钥（`agh_adm_...`）；不设就在管理台创建 |
@@ -76,10 +76,13 @@ docker build -f next/hubs/antigravity/Dockerfile next/ -t antigravity-hub:latest
 | `ANTIGRAVITY_HUB_STATE_DIR` | 镜像内 `/app/state` | 每个账号的 `agy` 状态目录，权限 `0700`，里面有明文令牌 |
 | `ANTIGRAVITY_HUB_ALLOW_PRIVATE_PROXY` | `false` | 允许账号代理使用内网 IP、`localhost` 和不带域名后缀的主机名；云元数据地址始终拒绝 |
 | `ANTIGRAVITY_HUB_ALLOW_PRIVATE` | `false` | 允许内网上游，只用于测试 |
-| `ANTIGRAVITY_HUB_TRUSTED_PROXIES` | `127.0.0.1`、`::1` | 可信反向代理的 IP 或 CIDR |
+| `ANTIGRAVITY_HUB_TRUSTED_PROXIES` | `127.0.0.1,::1` | 可信反向代理的 IP 或 CIDR；`none` 表示都不信任 |
 | `ANTIGRAVITY_HUB_MAX_BODY_MB` | `320` | 请求体上限（MiB） |
 | `ANTIGRAVITY_HUB_MAX_INFLIGHT_BODY_MB` | `0` | 全部在途请求体合计的上限（MiB），`0` 不限；超出回 `503`（CONTRACTS §179.1） |
 | `ANTIGRAVITY_HUB_LOG_LEVEL` | `info` | `debug`、`info`、`warn`、`error` |
+| `ANTIGRAVITY_HUB_IGNORE_SINGLETON_LEASE` | `false` | 跳过单实例检查，正常不要用 |
+
+兼容旧环境变量前缀 `AGY_HUB_*`：当对应的 `ANTIGRAVITY_HUB_<X>` 未设置或为空时自动回退读取 `AGY_HUB_<X>`（已废弃，计划在核心 `0.4.0` 移除）。
 
 ### 2.3 运行
 
@@ -94,7 +97,7 @@ docker run -d --name antigravity-hub --restart unless-stopped \
 - 只能运行**一个实例**，所有 `sup2api` 节点连接同一个 Hub。
 - 像密钥一样保护 `/app/state` 卷：里面有明文令牌。它不需要备份，丢失后会按数据库重新生成（见 1.1）。
 - 停止时留出时间（如 `docker stop -t 30`），让 `agy` 刚刷新的令牌写回数据库，否则可能丢失刚轮换的 `refresh_token`。
-- `GET /healthz`：数据库或 Valkey 不正常，或 `agy` 不能执行时返回 `503`。`agy_available` 表示 `agy` 能否执行，部署后要看一眼。
+- `GET /healthz`：数据库或 Valkey 不正常，或 `agy` 不能执行时返回 `503`。`agy_available` 表示 `agy` 能否执行，部署后要看一眼；`revision` 是构建时的提交号，没传时为 `unknown`。
 - 浏览器打开服务地址就是管理台。
 
 ## 3. 防封参数（15 项全局设置）
@@ -116,7 +119,7 @@ docker run -d --name antigravity-hub --restart unless-stopped \
 | 设置 | 默认 | 说明 |
 |---|---|---|
 | `session_idle_timeout_sec` | `900` | `agy` 进程空闲多久后回收：`0`（不回收）或 60–86400 秒 |
-| `max_active_sessions` | `0` | 最多同时保留的 `agy` 进程数，`0` 不限 |
+| `max_active_sessions` | `0` | 最多同时保留的 `agy` 进程数，0–10000，`0` 不限 |
 | `session_recycle_turns` | `250` | 进程处理多少轮后更换：`0`（不更换）或 20–100000 |
 | `normalize_requests` | `true` | 整理请求结构与工具定义 |
 | `strip_billing_headers` | `true` | 去掉下游带来的计费与客户端标识 |
@@ -134,11 +137,11 @@ docker run -d --name antigravity-hub --restart unless-stopped \
 | `block_same_subnet24` | `false` | `true` | 阻断与其他账号同 `/24` 网段的出口 |
 | `block_shared_egress` | `false` | `true` | 阻断多个账号共用的出口 IP 或代理；同一 Google 账号用自己的代理重新授权或导入不受影响 |
 | `block_tainted_ip` | `false` | `true` | 阻断被封账号用过的出口。记录在 `tainted_egress` 表，删号、换代理后仍有效 |
-| `high_risk_proxy_hosts` | 两个域名 | | 给出警告的代理域名 |
+| `high_risk_proxy_hosts` | `isp.decodo.com`、`accel.ipflygates.com` | | 给出警告的代理域名（匹配域名本身及其子域名） |
 
 四个 `block_*` 对正常流量同样生效，打开之前先在账号列表里确认哪些会被阻断，否则现有账号可能一下子都不能用。
 
-Hub 不再联网查询出口 IP。`block_shared_egress` 和 `block_tainted_ip` 按代理本身就能判断；**`block_datacenter_asn` 和 `block_same_subnet24` 只对已存有出口报告的账号有效**，新账号和换过代理的账号没有报告，不会被它们拦下。代理是不是住宅线路、网段是否重复，要在购买和分配代理时自己确认。
+Hub 不再联网查询出口 IP。`block_shared_egress` 和 `block_tainted_ip` 按代理本身就能判断；代理主机本身写成 IPv4 字面量时，绑号与数据面都会直接按该 IPv4 地址提取 `/24` 网段执行 `block_same_subnet24`（无需先手动点检查出口）；而域名形式的代理以及 `block_datacenter_asn` **只对已存有实测出口报告的账号有效**，新账号和换过域名代理的账号没有实测出口 IP 与 ASN 报告，不会被它们拦下。代理是不是住宅线路、域名代理的网段是否重复，要在购买和分配代理时自己确认。
 
 换代理前可以测试，不影响现有账号，也不保存任何内容。`sup2api` 的账号弹窗和 Hub 管理台的新建、重新授权、编辑弹窗都有“测试代理”按钮：填了新地址就测新地址，没填就测账号已保存的代理。两处都由 `agy` 经该代理访问 Google（Hub 接口 `POST /api/v1/proxies/test`，约定见 CONTRACTS §179.7、§181.2）：
 
@@ -242,4 +245,3 @@ Hub 不再联网查询出口 IP。`block_shared_egress` 和 `block_tainted_ip` �
 | 配好的代理被拒绝，账号显示“代理未同步”，测试账号和刷新用量也报错 | 代理地址的协议或格式不对，或主机写的是 `localhost`、不带域名后缀的名字，或回环、内网、链路本地 IP。Hub 只检查地址本身：主进程不联网（`NoEgress`），有意不在本机解析代理域名，所以解析到内网的域名不会被拦下。确实要用内网代理时设 `ANTIGRAVITY_HUB_ALLOW_PRIVATE_PROXY=true` |
 | 打开 `block_*` 后账号不能用 | 账号详情里的出口结论与警告 |
 | 用量没满，却返回 `429 account_quota_exhausted` | 家庭组里有账号被封，或同组的周配额已用完；看账号详情的“家庭组关联情况” |
-| 流式回答中途报错后，账号仍在接收请求 | 核心目前不根据 200 之后的错误停用账号，下一次请求失败时才会 |

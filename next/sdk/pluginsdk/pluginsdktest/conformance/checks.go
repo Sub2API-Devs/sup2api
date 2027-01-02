@@ -18,8 +18,8 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/pluginsdktest"
 )
 
-// check is one rule of DESIGN-2026-11-18-PLUGIN-FORWARDING-V2 §14.1: a
-// subtest of its name, made of items (usually one per case).
+// check is one rule of CONTRACTS §112: a subtest of its name, made of items
+// (usually one per case).
 type check struct {
 	name, rule string
 	items      func(*suite) []item
@@ -30,7 +30,7 @@ type item struct {
 	fn   func(testing.TB)
 }
 
-const design = "DESIGN-2026-11-18-PLUGIN-FORWARDING-V2 "
+const design = "CONTRACTS §112 "
 
 // relayChecks are the rules of a plugin's Execute.
 var relayChecks = []check{
@@ -44,7 +44,7 @@ var relayChecks = []check{
 	{"09_cancellation", "after its context is cancelled Execute returns promptly, within the suite's cancelWait (" + design + "§14.1.9, §8.4)", perCase(checkCancellation)},
 	{"10_large_body", "a large body (largeBodySize) completes with plugin-side allocation within 4x the body (" + design + "§14.1.10, §8.3, §10.1)", perCase(checkLargeBody)},
 	{"11_websocket", "a plugin declaring platform.websocket.v1 relays a turn once without waiting, with the handshake URL, handshake headers and the final message (" + design + "§14.1.11, §4.8)", webSocketItems},
-	{"12_balance", "an account type declaring manifest balance reads it (pluginsdk.BalanceReader) with requests to hosts the core sends to, and an answer it cannot read (a transport error, an empty body) is an error result; a type declaring none answers UNIMPLEMENTED (DESIGN-2026-11-18-UPSTREAM-PLUGINS-AND-BALANCE §3.1.7)", balanceItems},
+	{"12_balance", "an account type declaring manifest balance reads it (pluginsdk.BalanceReader) with requests to hosts the core sends to, and an answer it cannot read (a transport error, an empty body) is an error result; a type declaring none answers UNIMPLEMENTED (CONTRACTS §52)", balanceItems},
 }
 
 // noSockets judges the whole suite, so it runs last.

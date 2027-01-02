@@ -13,7 +13,6 @@ import (
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/account"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/codexprim"
-	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/persona"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/textutil"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/bridge"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/hubcore"
@@ -32,7 +31,6 @@ const (
 	proxyProbeHub     = "codex-hub"
 	proxyProbeHelper  = "sub2api-codex-cli"
 	proxyProbeTimeout = 15 * time.Second
-	proxyProbeSeed    = "proxy-test"
 )
 
 // ProxyProbeInput names the proxy to test: ProxyURL, or the saved proxy of AccountID when it is empty. AccountID also
@@ -76,8 +74,6 @@ func (e *Engine) TestProxy(ctx context.Context, in ProxyProbeInput) (*ProxyProbe
 		}
 		creds = acc.ResolvedCredentials()
 		raw = cmp.Or(raw, strings.TrimSpace(acc.ProxyURL))
-	} else {
-		creds.Originator, creds.UserAgent = persona.DefaultLinuxClientIdentity(proxyProbeSeed)
 	}
 
 	res := &ProxyProbeResult{Hub: proxyProbeHub, Helper: proxyProbeHelper}

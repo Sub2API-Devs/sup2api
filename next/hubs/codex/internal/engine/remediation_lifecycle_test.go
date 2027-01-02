@@ -755,6 +755,7 @@ func TestDurableTelemetryCutoffPersistsAcrossLocalHostPreloadRebuild(t *testing.
 		Clock:     clockFn,
 		NodeID:    "lh-node",
 	})
+	svc1.SetAnalyticsReporting(true)
 
 	thrID := simstate.MintUUIDv7WithMinTs(clockFn().UnixMilli())
 	turn1 := simstate.MintUUIDv7WithMinTs(clockFn().UnixMilli() + 10)
@@ -843,6 +844,7 @@ func TestDurableTelemetryCutoffPersistsAcrossLocalHostPreloadRebuild(t *testing.
 	})
 	defer func() { _ = svc2.Shutdown(context.Background()) }()
 	svc2.SetTelemetryEnabled(true)
+	svc2.SetAnalyticsReporting(true)
 	if got := svc2.TelemetryDisabledCutoffNano(); got != cutoffNano {
 		t.Fatalf("rebuilt svc2.TelemetryDisabledCutoffNano() = %d, want preloaded %d", got, cutoffNano)
 	}

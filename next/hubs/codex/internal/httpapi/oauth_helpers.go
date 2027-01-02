@@ -27,6 +27,7 @@ type oauthFlowMeta struct {
 	Name                string `json:"name,omitempty"`
 	ClearClientIdentity bool   `json:"clear_client_identity,omitempty"`
 	PinUserAgentVersion *bool  `json:"pin_user_agent_version,omitempty"`
+	TelemetryMode       string `json:"telemetry_mode,omitempty"`
 }
 
 type importedJWTIdentity struct {
@@ -52,6 +53,11 @@ func (s *Server) prepareOAuthCommonInput(ctx context.Context, c *gin.Context, in
 			return engine.OAuthStartInput{}, "", false
 		}
 		normProxy = norm
+	}
+
+	if tm := strings.ToLower(strings.TrimSpace(in.TelemetryMode)); tm != "" && tm != store.AutoModeInherit && tm != store.AutoModeOn && tm != store.AutoModeOff {
+		hubhttp.RespondError(c, http.StatusBadRequest, "invalid_telemetry_mode", "telemetry_mode must be inherit, on, or off / 会话上报模式无效")
+		return engine.OAuthStartInput{}, "", false
 	}
 
 	targetID, ok := hubhttp.ResolveReauthTarget(c, s.store, in.AccountAPIKey, in.AccountID, in.RemoteAccountID)
@@ -120,7 +126,7 @@ func (s *Server) inheritExistingReauthInput(
 
 func (s *Server) saveOAuthFlowMeta(ctx context.Context, sessionID string, meta oauthFlowMeta) {
 	sid := strings.TrimSpace(sessionID)
-	if sid == "" || (meta.Name == "" && !meta.ClearClientIdentity && meta.PinUserAgentVersion == nil) {
+	if sid == "" || (meta.Name == "" && !meta.ClearClientIdentity && meta.PinUserAgentVersion == nil && meta.TelemetryMode == "") {
 		return
 	}
 	if raw, err := json.Marshal(meta); err == nil {
@@ -166,6 +172,7 @@ func (s *Server) persistAuthorizedAccount(
 	name string,
 	clearClientIdentity bool,
 	pinOverride *bool,
+	telemetryMode string,
 ) (*store.AccountWithKey, error) {
 	existingID, prevChatGPTID := s.lookupPreviousAccountIdentity(ctx, payload.AccountID, payload.AccountAPIKey)
 	subUntil := parseOptionalRFC3339UTC(payload.SubscriptionActiveUntil)
@@ -204,8 +211,9 @@ func (s *Server) persistAuthorizedAccount(
 			ExpiresAt:    expAt,
 			IsFedRAMP:    engine.IsFedRAMP(payload.Credentials.IDToken),
 		},
-		ProxyURL:   payload.ProxyURL,
-		ClearProxy: payload.ClearProxy,
+		ProxyURL:      payload.ProxyURL,
+		ClearProxy:    payload.ClearProxy,
+		TelemetryMode: strings.TrimSpace(telemetryMode),
 	})
 	if err != nil {
 		return nil, err

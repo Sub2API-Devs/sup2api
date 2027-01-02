@@ -24,7 +24,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store/model"
 )
 
-// Console permissions (TASK-FRAMEWORK-DESIGN §10.1).
+// Console permissions (CONTRACTS §77).
 const (
 	PermRead   = "task:read"
 	PermRun    = "task:run"
@@ -64,7 +64,7 @@ type LiveNodes interface {
 	LiveNodes(ctx context.Context) ([]core.NodeStatus, error)
 }
 
-// RegisterRoutes mounts the console API (TASK-FRAMEWORK-DESIGN §10.2).
+// RegisterRoutes mounts the console API (CONTRACTS §77).
 func (s *Service) RegisterRoutes(r *httpapi.Router, nodes LiveNodes) {
 	h := &handlers{s: s, nodes: nodes}
 	r.Perm(http.MethodGet, "/system/tasks", PermRead, h.overview)

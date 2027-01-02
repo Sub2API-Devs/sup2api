@@ -29,6 +29,7 @@ type AccountOverride struct {
 	OverrideThresholdDir string
 	OverrideDays         *float64
 	AutoCreditsMode      string
+	TelemetryMode        string
 }
 
 // AccountAutomationPolicy merges an account's settings overrides with global defaults.
@@ -45,7 +46,7 @@ type AccountAutomationPolicy struct {
 
 // ParseAccountOverride leniently decodes stored account settings JSON into an AccountOverride.
 func ParseAccountOverride(raw string) AccountOverride {
-	ov := AccountOverride{AutoResetMode: AutoModeInherit, AutoCreditsMode: AutoModeInherit}
+	ov := AccountOverride{AutoResetMode: AutoModeInherit, AutoCreditsMode: AutoModeInherit, TelemetryMode: AutoModeInherit}
 	obj, err := accountform.Decode(raw)
 	if err != nil {
 		return ov
@@ -64,7 +65,22 @@ func ParseAccountOverride(raw string) AccountOverride {
 	if m := obj.Str("auto_credits_mode"); m == AutoModeOn || m == AutoModeOff {
 		ov.AutoCreditsMode = m
 	}
+	if m := obj.Str("telemetry_mode"); m == AutoModeOn || m == AutoModeOff {
+		ov.TelemetryMode = m
+	}
 	return ov
+}
+
+// ResolveAccountTelemetryEnabled resolves effective telemetry/analytics reporting for an account.
+func ResolveAccountTelemetryEnabled(globalEnabled bool, settingsJSON string) bool {
+	switch ParseAccountOverride(settingsJSON).TelemetryMode {
+	case AutoModeOn:
+		return true
+	case AutoModeOff:
+		return false
+	default:
+		return globalEnabled
+	}
 }
 
 func decodeAutoOverrideDays(rawDays any) (float64, bool) {

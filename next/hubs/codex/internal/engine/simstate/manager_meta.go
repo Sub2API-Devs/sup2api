@@ -271,6 +271,9 @@ func syncMetaWindowAndFields(in PrepareInput, out *PrepareOutput, meta *ThreadMe
 	}
 	meta.LastFinalThreadID, meta.LastSessionID = pm.FinalThreadID, pm.FinalSessionID
 	meta.LastTurnID = pm.FinalTurnID
+	if meta.IgnoresObservationsOf(pm.FinalTurnID) {
+		meta.RefusedTurnID = "" // the turn runs after all
+	}
 	meta.LastRootTurnID = out.PoolDecision.RootTurnID
 	meta.LastParentTurnID = out.PoolDecision.ParentTurnID
 	meta.LastIsPrewarm = in.IsPrewarm
@@ -310,7 +313,7 @@ func (m *Manager) PersistResponseLineageL1Fast(accountID int64, responseID strin
 
 // SyncThreadMetaTurnStateL1Fast updates an already-cached L1 ThreadMeta with turnState/responseID
 // without inventing a partial L1 entry on cache miss and without advancing Revision.
-func (m *Manager) SyncThreadMetaTurnStateL1Fast(accountID int64, logicalThreadID, turnState, responseID string, failed bool, nowMs int64) {
+func (m *Manager) SyncThreadMetaTurnStateL1Fast(accountID int64, logicalThreadID, turnID, turnState, responseID string, failed bool, nowMs int64) {
 	if accountID <= 0 || strings.TrimSpace(logicalThreadID) == "" {
 		return
 	}
@@ -320,7 +323,7 @@ func (m *Manager) SyncThreadMetaTurnStateL1Fast(accountID int64, logicalThreadID
 		return
 	}
 	var meta ThreadMeta
-	if json.Unmarshal(raw, &meta) != nil {
+	if json.Unmarshal(raw, &meta) != nil || meta.IgnoresObservationsOf(turnID) {
 		return
 	}
 	if !ApplyObsFieldsToMeta(&meta, turnState, responseID, failed, false) {

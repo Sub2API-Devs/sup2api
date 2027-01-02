@@ -173,29 +173,33 @@ type Settings struct {
 	AutoResetDays           float64 `json:"auto_reset_days"`
 	AutoCreditsEnabled      bool    `json:"auto_credits_enabled"`
 	RequireProxy            bool    `json:"require_proxy"`
+	Timezone                string  `json:"timezone"` // codexprim.TimezoneServer or an IANA name
 }
 
 // DefaultSettings returns a new Settings populated with official defaults.
 func DefaultSettings() *Settings {
 	return &Settings{
+		UserAgent:               DefaultUserAgent,
+		Originator:              DefaultOriginator,
 		SessionPoolSize:         codexprim.DefaultSessionPoolSize,
 		SessionTTLMinutes:       codexprim.DefaultSessionTTLMinutes,
 		TurnPoolSize:            codexprim.DefaultTurnPoolSize,
 		TurnTTLMinutes:          codexprim.DefaultTurnTTLMinutes,
 		NativeWebSocket:         true,
 		WSMaxConnections:        codexprim.DefaultWSMaxConnections,
-		TelemetryEnabled:        true,
+		TelemetryEnabled:        false,
 		EncryptedRectifyEnabled: true,
 		AutoResetThresholdDir:   ThresholdDirGTE,
 		AutoResetDays:           DefaultAutoResetDays,
+		Timezone:                codexprim.TimezoneServer,
 	}
 }
 
 // EffectiveNativeWebSocket reports whether native Responses WebSocket is enabled.
 func (s *Settings) EffectiveNativeWebSocket() bool { return s == nil || s.NativeWebSocket }
 
-// EffectiveTelemetryEnabled reports whether telemetry and multi-node state sync are enabled.
-func (s *Settings) EffectiveTelemetryEnabled() bool { return s == nil || s.TelemetryEnabled }
+// EffectiveTelemetryEnabled reports whether global optional analytics and OTLP telemetry reporting is enabled by default.
+func (s *Settings) EffectiveTelemetryEnabled() bool { return s != nil && s.TelemetryEnabled }
 
 // EffectiveEncryptedRectifyEnabled reports whether the transport bridge may strip
 // encrypted content the account cannot decrypt and resend the request.
@@ -255,6 +259,7 @@ var SettingsRules = fieldcheck.Fields{
 	"auto_reset_days":           fieldcheck.Number().Range(0, MaxAutoResetDays),
 	"auto_credits_enabled":      fieldcheck.Bool(),
 	"require_proxy":             fieldcheck.Bool(),
+	"timezone":                  fieldcheck.String(),
 }
 
 // ParseAndValidateSettings canonicalizes alias keys, validates rawJSON against SettingsRules, trims
@@ -291,6 +296,10 @@ func ParseAndValidateSettings(rawJSON []byte) (*Settings, json.RawMessage, error
 			return nil, nil, fieldcheck.Check(nil).Add(k, "pattern", msg).Err()
 		}
 	}
+	if tz, ok := m["timezone"].(string); ok && !codexprim.ValidHubTimezone(tz) {
+		msg := "timezone must be server or an IANA time zone name such as Asia/Shanghai / timezone 必须是 server 或 IANA 时区名，例如 Asia/Shanghai"
+		return nil, nil, fieldcheck.Check(nil).Add("timezone", "enum", msg).Err()
+	}
 	unmarshalSrc := raw
 	if aliasChanged || trimmed {
 		if canonBytes, mErr := json.Marshal(m); mErr == nil {
@@ -307,12 +316,7 @@ func ParseAndValidateSettings(rawJSON []byte) (*Settings, json.RawMessage, error
 		}
 		return nil, nil, invalidJSON()
 	}
-	if ua, ok := m["user_agent"].(string); ok {
-		s.UserAgent = ua
-	}
-	if orig, ok := m["originator"].(string); ok {
-		s.Originator = orig
-	}
+	applyIdentitySettings(s, m)
 	autoChanged, err := applyAutomationSettings(s, m)
 	if err != nil {
 		return nil, nil, err
@@ -328,8 +332,8 @@ func ParseAndValidateSettings(rawJSON []byte) (*Settings, json.RawMessage, error
 }
 
 // normalizeSettingsFieldAliases renames alias keys and drops the read-only fields that GET
-// /api/v1/settings echoes. An alias only fills in an absent canonical key, so an explicit ""
-// (reset to the built-in default) always wins over the echoed values.
+// /api/v1/settings echoes. An alias only fills in an absent canonical key, so an explicit
+// value always wins over the echoed ones.
 func normalizeSettingsFieldAliases(m map[string]any) bool {
 	changed := false
 	for _, r := range [...][2]string{
@@ -347,6 +351,10 @@ func normalizeSettingsFieldAliases(m map[string]any) bool {
 			m[r[1]] = aliasVal
 		}
 		delete(m, r[0])
+		changed = true
+	}
+	if _, echoed := m["server_timezone"]; echoed {
+		delete(m, "server_timezone")
 		changed = true
 	}
 	return changed

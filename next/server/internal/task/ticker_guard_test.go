@@ -14,8 +14,8 @@ import (
 
 // tickerAllowed lists the files under internal/ that may create a ticker
 // (time.NewTicker, time.Tick), with how many. Scheduled, independent work
-// uses core.Tasks (TASK-FRAMEWORK-DESIGN.md §14, CONTRACTS §77); a ticker is
-// only for what §14.3 keeps out of the framework. A new ticker fails this
+// uses core.Tasks (CONTRACTS §77); a ticker is only for what CONTRACTS §77
+// keeps out of the framework. A new ticker fails this
 // test: register a task instead, or add the file here with the reason.
 var tickerAllowed = map[string]struct {
 	n      int
@@ -48,7 +48,7 @@ var tickerAllowed = map[string]struct {
 	// The framework itself.
 	"task/cluster.go": {1, "River admission watch"},
 	"task/node.go":    {1, "node task state refresh"},
-	"job/job.go":      {1, "plugin job registration resync (TASK-FRAMEWORK-DESIGN §11.3)"},
+	"job/job.go":      {1, "plugin job registration resync (CONTRACTS §77.7)"},
 	// Development only: sub2api dev's in-process Redis clock (CONTRACTS §47).
 	"devenv/devenv.go": {1, "advances miniredis so keys expire"},
 }

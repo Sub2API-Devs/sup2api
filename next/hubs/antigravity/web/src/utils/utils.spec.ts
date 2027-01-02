@@ -6,13 +6,23 @@ import { ACCOUNT_STATUSES, asnMeta, planTag, statusMeta } from './format'
 describe('OAuth callback', () => {
   it.each([
     ['', 'empty'],
+    ['  "<>`  ', 'empty'],
     ['https://antigravity.google/oauth-callback?state=s&code=4/0Abc', 'ok'],
+    [' "http://localhost:51234/?code=4/0Abc&state=xyz" ', 'ok'],
+    ["'http://localhost:51234/?code=4/0Abc&amp;state=xyz'", 'ok'],
+    ['<http://localhost:51234/?code=4%2F0Abc&amp;state=xyz>', 'ok'],
+    ['`http://localhost:51234/oauth-callback#code=4/0Abc&state=xyz`', 'ok'],
+    ['#code=4/0Abc&amp;state=xyz', 'ok'],
     ['code=4/0Abc&scope=email&state=s', 'ok'],
     ['?code=4%2F0Abc&state=s#', 'ok'],
     ['https://antigravity.google/oauth-callback?code=4/0Abc', 'incomplete'],
+    ['http://localhost:51234/?code=4/0Abc%zz&state=s', 'incomplete'],
+    ['http://localhost:51234/oauth-callback#code=4/0Abc%zz&state=s', 'incomplete'],
+    ['code=4/0Abc;state=s', 'incomplete'],
     ['4/0AbC-d_e', 'incomplete'],
     ['4%2F0AbC', 'incomplete'],
     ['https://antigravity.google/oauth-callback?error=access_denied', 'denied'],
+    ['http://localhost:51234/oauth-callback#error=access_denied', 'denied'],
     ['https://antigravity.google/oauth-callback', 'incomplete'],
     ['https://antigravity.google/oauth-callback?state=s', 'incomplete'],
     ['two words', 'incomplete']

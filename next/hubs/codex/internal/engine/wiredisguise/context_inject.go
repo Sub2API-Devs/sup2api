@@ -25,20 +25,13 @@ const (
 	contextWindowReminderMarker   = "<context_window_reminder>"
 	contextWindowMarker           = "<context_window>"
 
-	systemReminderMarker    = "<system-reminder>"
-	systemReminderClose     = "</system-reminder>"
-	localCommandCaveatOpen  = "<local-command-caveat>"
-	localCommandCaveatClose = "</local-command-caveat>"
-	agentsMDHeaderMarker    = "# AGENTS.md instructions"
-	instructionsOpenMarker  = "<INSTRUCTIONS>"
+	agentsMDHeaderMarker   = "# AGENTS.md instructions"
+	instructionsOpenMarker = "<INSTRUCTIONS>"
 
 	maxPromptScanItemSample = 16 * 1024
 )
 
-var syntheticDelimitedPairs = [][2]string{
-	{systemReminderMarker, systemReminderClose},
-	{localCommandCaveatOpen, localCommandCaveatClose},
-	{contextNoteOpen, contextNoteClose},
+var officialCodexContextPairs = [][2]string{
 	{envContextMarker, "</environment_context>"},
 	{timeReminderMarker, "</time_reminder>"},
 	{currentTimeReminderMarker, "</current_time_reminder>"},
@@ -78,17 +71,9 @@ func stripDelimitedSpan(s, openTag, closeTag string) string {
 	return sb.String()
 }
 
-func stripInlineSystemReminders(raw string) string {
-	s := stripAnthropicBillingHeader(raw)
-	s = stripDelimitedSpan(s, systemReminderMarker, systemReminderClose)
-	s = stripDelimitedSpan(s, localCommandCaveatOpen, localCommandCaveatClose)
-	s = stripDelimitedSpan(s, contextNoteOpen, contextNoteClose)
-	return scrubClaudeCodeBrand(s)
-}
-
-func stripAllSyntheticContextSpans(raw string) string {
+func stripAllOfficialCodexContextSpans(raw string) string {
 	s := raw
-	for _, pair := range syntheticDelimitedPairs {
+	for _, pair := range officialCodexContextPairs {
 		s = stripDelimitedSpan(s, pair[0], pair[1])
 	}
 	for strings.Contains(s, agentsMDHeaderMarker) && strings.Contains(s, "</INSTRUCTIONS>") {
@@ -103,21 +88,20 @@ func stripAllSyntheticContextSpans(raw string) string {
 }
 
 // isSyntheticUserContextText reports whether a role=="user" message text is purely
-// an official Codex or harness synthetic context fragment with no genuine user prompt
-// text remaining after stripping closed synthetic spans.
+// an official Codex contextual fragment with no genuine user prompt text remaining.
 func isSyntheticUserContextText(raw string) bool {
 	t := strings.TrimSpace(raw)
 	if t == "" {
 		return false
 	}
-	for _, pair := range syntheticDelimitedPairs[3:] {
+	for _, pair := range officialCodexContextPairs {
 		if strings.HasPrefix(t, pair[0]) && !strings.Contains(t, pair[1]) {
 			return true
 		}
 	}
 	hasMarker := strings.Contains(t, agentsMDHeaderMarker) || strings.Contains(t, instructionsOpenMarker)
 	if !hasMarker {
-		for _, pair := range syntheticDelimitedPairs {
+		for _, pair := range officialCodexContextPairs {
 			if strings.Contains(t, pair[0]) {
 				hasMarker = true
 				break
@@ -125,12 +109,9 @@ func isSyntheticUserContextText(raw string) bool {
 		}
 	}
 	if !hasMarker {
-		if isMediaWrapperText(t) {
-			return true
-		}
-		return false
+		return isMediaWrapperText(t)
 	}
-	return strings.TrimSpace(stripAllSyntheticContextSpans(t)) == ""
+	return strings.TrimSpace(stripAllOfficialCodexContextSpans(t)) == ""
 }
 
 func isMediaWrapperText(trimmed string) bool {
@@ -152,7 +133,7 @@ func extractCleanUserContent(body []byte, content gjson.Result) string {
 		if isSyntheticUserContextText(content.Str) {
 			return ""
 		}
-		clean := strings.TrimSpace(stripAllSyntheticContextSpans(content.Str))
+		clean := strings.TrimSpace(stripAllOfficialCodexContextSpans(content.Str))
 		if len(clean) > maxPromptScanItemSample {
 			clean = clean[:maxPromptScanItemSample]
 		}
@@ -192,7 +173,7 @@ func appendCleanUserTextPart(sb *strings.Builder, rawText string) {
 	if isSyntheticUserContextText(rawText) {
 		return
 	}
-	cleanPart := strings.TrimSpace(stripAllSyntheticContextSpans(rawText))
+	cleanPart := strings.TrimSpace(stripAllOfficialCodexContextSpans(rawText))
 	if cleanPart == "" {
 		return
 	}
@@ -262,19 +243,20 @@ func sampleMessageText(content gjson.Result) string {
 		return ""
 	}
 	var sb strings.Builder
-	content.ForEach(func(_, part gjson.Result) bool {
-		if t := part.Get("text"); t.Type == gjson.String {
-			rem := maxPromptScanItemSample - sb.Len()
-			if rem <= 0 {
-				return false
-			}
-			if len(t.Str) > rem {
-				sb.WriteString(t.Str[:rem])
-				return false
-			}
-			sb.WriteString(t.Str)
+	for _, part := range content.Array() {
+		t := part.Get("text")
+		if t.Type != gjson.String {
+			continue
 		}
-		return true
-	})
+		rem := maxPromptScanItemSample - sb.Len()
+		if rem <= 0 {
+			break
+		}
+		if len(t.Str) > rem {
+			sb.WriteString(t.Str[:rem])
+			break
+		}
+		sb.WriteString(t.Str)
+	}
 	return sb.String()
 }

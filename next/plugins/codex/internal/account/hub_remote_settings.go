@@ -45,6 +45,7 @@ type HubRemoteSettingsView struct {
 	AutoResetDays           float64 `json:"auto_reset_days"`
 	AutoCreditsEnabled      bool    `json:"auto_credits_enabled"`
 	RequireProxy            *bool   `json:"require_proxy,omitempty"` // nil: codex-hub does not have it
+	Timezone                string  `json:"timezone,omitempty"`      // "": codex-hub does not have it
 }
 
 // HubSettingsRouteResponse answers GET /hub/settings and PUT /hub/settings.
@@ -53,6 +54,16 @@ type HubSettingsRouteResponse struct {
 	Reachable  bool                   `json:"reachable"`
 	Warning    string                 `json:"warning,omitempty"`
 	Settings   *HubRemoteSettingsView `json:"settings,omitempty"`
+	// ServerTimezone is the zone the time zone setting "server" stands for.
+	ServerTimezone string `json:"server_timezone,omitempty"`
+}
+
+// hubSettingsAnswer answers with the settings codex-hub has.
+func hubSettingsAnswer(st *persona.Settings) *pluginv1.HTTPResponse {
+	view := toHubRemoteSettingsView(st)
+	return pluginsdk.DataResponse(HubSettingsRouteResponse{
+		Configured: true, Reachable: true, Settings: &view, ServerTimezone: st.ServerTimezone,
+	})
 }
 
 // StoreRemoteSettings caches an authoritative remote settings snapshot in memory.
@@ -187,12 +198,7 @@ func (s *Service) HandleGetHubSettings(ctx context.Context, req *pluginv1.HTTPRe
 		return pluginsdk.DataResponse(HubSettingsRouteResponse{Configured: true, Reachable: false, Warning: err.Error()}), nil
 	}
 	s.StoreRemoteSettings(parsed)
-	view := toHubRemoteSettingsView(parsed)
-	return pluginsdk.DataResponse(HubSettingsRouteResponse{
-		Configured: true,
-		Reachable:  true,
-		Settings:   &view,
-	}), nil
+	return hubSettingsAnswer(parsed), nil
 }
 
 // HandlePutHubSettings validates and writes global runtime settings directly to PUT <hub>/api/v1/settings.
@@ -211,7 +217,7 @@ func (s *Service) HandlePutHubSettings(ctx context.Context, req *pluginv1.HTTPRe
 			"configure Codex Hub service URL and management API key in plugin settings first / 请先在 Codex 插件设置中配置 Codex Hub 服务地址与管理密钥",
 		), nil
 	}
-	st, _, err := persona.ParseAndValidateSettings(req.GetBody())
+	st, _, err := persona.ParseSubmittedSettings(req.GetBody())
 	if err != nil {
 		if fe, okFE := pluginsdk.AsFieldErrors(err); okFE {
 			return pluginsdk.FieldErrorResponse("invalid request / 请求参数不正确", fe), nil
@@ -232,12 +238,7 @@ func (s *Service) HandlePutHubSettings(ctx context.Context, req *pluginv1.HTTPRe
 		eff = parseRemoteSettingsFromHubData(data)
 	}
 	s.StoreRemoteSettings(eff)
-	view := toHubRemoteSettingsView(eff)
-	return pluginsdk.DataResponse(HubSettingsRouteResponse{
-		Configured: true,
-		Reachable:  true,
-		Settings:   &view,
-	}), nil
+	return hubSettingsAnswer(eff), nil
 }
 
 func clonePersonaSettings(st *persona.Settings) *persona.Settings {

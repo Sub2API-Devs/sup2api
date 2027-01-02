@@ -41,14 +41,26 @@ func TestDim4AP1_3EnvironmentContextChildWhitelist(t *testing.T) {
 		"  <cwd>/workspace/repo</cwd>\n" +
 		"  <shell>zsh</shell>\n" +
 		"  <current_date>2026-12-27</current_date>\n" +
-		"  <timezone>UTC</timezone>\n" +
+		"  <timezone>Etc/UTC</timezone>\n" +
 		"  <filesystem><entry access=\"write\"><path>/workspace/repo</path></entry></filesystem>\n" +
 		"  <network enabled=\"true\"><allowed>api.openai.com</allowed></network>\n" +
 		"  <subagents>\n    <agent name=\"/root/explorer\" />\n  </subagents>\n" +
 		"</environment_context>"
 
-	if got := scrubEnvironmentContextBlocks(in, nowMs); got != want {
+	if got := scrubEnvironmentContextBlocks(in, newEnvClock(nowMs, nil)); got != want {
 		t.Fatalf("scrubEnvironmentContextBlocks mismatch:\ngot:\n%s\nwant:\n%s", got, want)
+	}
+
+	for _, tzTag := range []string{
+		"<timezone>Asia/Shanghai</timezone>",
+		"<timezone>UTC</timezone>",
+		"<timezone/>",
+	} {
+		raw := "<environment_context>\n  <cwd>/repo</cwd>\n  " + tzTag + "\n</environment_context>"
+		wantNorm := "<environment_context>\n  <cwd>/repo</cwd>\n  <current_date>2026-12-27</current_date>\n  <timezone>Etc/UTC</timezone>\n</environment_context>"
+		if got := scrubEnvironmentContextBlocks(raw, newEnvClock(nowMs, nil)); got != wantNorm {
+			t.Fatalf("scrubEnvironmentContextBlocks(%s) mismatch:\ngot:\n%s\nwant:\n%s", tzTag, got, wantNorm)
+		}
 	}
 }
 

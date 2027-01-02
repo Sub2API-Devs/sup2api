@@ -1,12 +1,6 @@
 package crypto
 
-import (
-	"context"
-	"errors"
-	"net"
-	"testing"
-	"time"
-)
+import "testing"
 
 func TestProxyURLPolicyRefusesDisguisedAddresses(t *testing.T) {
 	for _, tc := range []struct {
@@ -82,58 +76,4 @@ func TestProxyURLPolicyRefusesDisguisedAddresses(t *testing.T) {
 			}
 		}
 	}
-}
-
-func TestCheckDialAddress(t *testing.T) {
-	for _, tc := range []struct {
-		addr                     string
-		blocked, blockedIfPrivOK bool
-	}{
-		{"8.8.8.8:443", false, false},
-		{"[2001:4860:4860::8888]:443", false, false},
-		{"100.128.0.1:1080", false, false},
-		{"[64:ff9b::808:808]:443", false, false},
-		{"127.0.0.1:1080", true, false},
-		{"[::1]:1080", true, false},
-		{"[::ffff:10.0.0.5]:1080", true, false},
-		{"[fe80::1%eth0]:1080", true, false},
-		{"0.0.0.0:1080", true, false},
-		{"239.1.1.1:1080", true, false},
-		{"100.64.0.1:1080", true, false},
-		{"[2002:a00:1::]:1080", true, false},
-		{"169.254.169.254:80", true, true},
-		{"[::ffff:100.100.100.200]:80", true, true},
-		{"[64:ff9b::a9fe:a9fe]:80", true, true},
-		{"[2002:a9fe:a9fe::]:80", true, true},
-		{"not-an-ip:80", true, true},
-	} {
-		if err := CheckDialAddress(tc.addr, false); (err != nil) != tc.blocked {
-			t.Errorf("%s: err=%v, want blocked=%v", tc.addr, err, tc.blocked)
-		}
-		if err := CheckDialAddress(tc.addr, true); (err != nil) != tc.blockedIfPrivOK {
-			t.Errorf("%s with private allowed: err=%v, want blocked=%v", tc.addr, err, tc.blockedIfPrivOK)
-		}
-	}
-}
-
-// localhost stands for a public-looking name whose DNS answer points into the host.
-func TestGuardedDialerChecksTheResolvedAddress(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
-	_, port, _ := net.SplitHostPort(ln.Addr().String())
-	target := net.JoinHostPort("localhost", port)
-
-	conn, err := NewGuardedDialer(5*time.Second, 0, false).DialContext(context.Background(), "tcp", target)
-	var refused *DisallowedTargetError
-	if !errors.As(err, &refused) {
-		t.Fatalf("conn=%v err=%v, want a DisallowedTargetError", conn, err)
-	}
-	conn, err = NewGuardedDialer(5*time.Second, 0, true).DialContext(context.Background(), "tcp", target)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = conn.Close()
 }

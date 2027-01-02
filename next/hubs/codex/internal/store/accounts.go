@@ -55,6 +55,10 @@ func (s *Store) createAccountTx(tx *gorm.DB, in UpsertAccountInput, proxy subhub
 	if err != nil {
 		return nil, err
 	}
+	telemetryMode, err := normalizeAutoMode(in.TelemetryMode)
+	if err != nil {
+		return nil, err
+	}
 	threshDir, err := normalizeThresholdDir(in.AutoResetThresholdDir)
 	if err != nil {
 		return nil, err
@@ -70,11 +74,6 @@ func (s *Store) createAccountTx(tx *gorm.DB, in UpsertAccountInput, proxy subhub
 	pinUA := in.PinUserAgentVersion
 	if in.ClearClientIdentity {
 		originator, userAgent, pinUA = "", "", false
-	}
-	if originator == "" && userAgent == "" && s.newIdentity != nil {
-		if originator, userAgent = s.newIdentity(installID); userAgent != "" {
-			pinUA = false
-		}
 	}
 	name := cmp.Or(strings.TrimSpace(in.Name), strings.TrimSpace(in.Email), strings.TrimSpace(in.ChatGPTAccountID), "codex-account")
 	authType := cmp.Or(strings.TrimSpace(in.AuthType), "codex")
@@ -104,7 +103,9 @@ func (s *Store) createAccountTx(tx *gorm.DB, in UpsertAccountInput, proxy subhub
 			AutoResetThresholdDir: threshDir,
 			AutoResetDays:         in.AutoResetDays,
 			AutoCreditsMode:       autoCreditsMode,
+			TelemetryMode:         telemetryMode,
 		},
+		AccountTimezoneState: AccountTimezoneState{Timezone: TimezoneProxy},
 	}
 	if err := tx.Create(&acc).Error; err != nil {
 		return nil, fmt.Errorf("store: create gpt_account: %w", err)
@@ -159,8 +160,12 @@ func (s *Store) reauthorizeAccountTx(tx *gorm.DB, targetID int64, in UpsertAccou
 		return nil, err
 	}
 	if proxy.Set {
-		if acc.ProxyEnc, acc.ProxyDisplay, err = s.SealProxy(acc.ID, proxy); err != nil {
+		columns, err := s.proxyColumns(acc.ID, proxy)
+		if err != nil {
 			return nil, err
+		}
+		if err := tx.Model(&acc).Updates(columns).Error; err != nil { // sets the fields of acc too
+			return nil, fmt.Errorf("store: update proxy of account %d: %w", targetID, err)
 		}
 	}
 	applyReauthFields(&acc, in, finalCredsEnc, switchedIdentity)
@@ -261,6 +266,11 @@ func applyReauthFields(acc *GPTAccount, in UpsertAccountInput, credsEnc []byte, 
 		acc.InstallationID = v
 	} else if acc.InstallationID == "" {
 		acc.InstallationID = uuid.NewString()
+	}
+	if v := strings.TrimSpace(in.TelemetryMode); v != "" {
+		if mode, err := normalizeAutoMode(v); err == nil {
+			acc.TelemetryMode = mode
+		}
 	}
 	applyReauthClientIdentity(acc, in)
 	acc.CredentialsEnc = credsEnc

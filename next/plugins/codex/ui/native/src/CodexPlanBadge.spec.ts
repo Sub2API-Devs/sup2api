@@ -9,7 +9,7 @@ import { setHost } from './host'
 import { expiryOf, planTone, shortPlanLabel } from './subscription'
 
 // Every row of the page shares one POST /subscription/summary; each state of
-// the design (docs/PLUGIN-CODEX.md §54) gets its text, tone and title.
+// the design (docs/PLUGIN-CODEX.md §8.3) gets its text, tone and title.
 const NOW = new Date(2026, 11, 21, 12, 0, 0).getTime()
 const HOUR = 3_600_000
 const DAY = 24 * HOUR

@@ -58,6 +58,7 @@ type mockOpenAIUpstream struct {
 
 	mu           sync.Mutex
 	requests     []recordedUpstreamReq
+	bgRequests   []recordedUpstreamReq
 	wsFrames     [][]byte
 	wsHeaders    []http.Header
 	nextAuthMail string
@@ -104,9 +105,22 @@ func newMockOpenAIUpstream(t *testing.T) *mockOpenAIUpstream {
 	mux.HandleFunc("/backend-api/wham/usage", m.handleWhamUsage)
 	mux.HandleFunc("/backend-api/wham/rate-limit-reset-credits", m.handleResetCreditsList)
 	mux.HandleFunc("/backend-api/wham/rate-limit-reset-credits/consume", m.handleResetCreditsConsume)
-	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		body, _ := readUpstreamBody(r)
+		m.mu.Lock()
+		m.bgRequests = append(m.bgRequests, recordedUpstreamReq{
+			Method:  r.Method,
+			Path:    r.URL.Path,
+			Headers: r.Header.Clone(),
+			Body:    bytes.Clone(body),
+		})
+		m.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
+		if strings.Contains(r.URL.Path, "/statsig/bootstrap") {
+			_, _ = w.Write([]byte(`{"statsigPayload":"{\"has_updates\":true,\"time\":1770500000000,\"feature_gates\":{},\"dynamic_configs\":{}}"}`))
+			return
+		}
 		_, _ = w.Write([]byte(`{}`))
 	})
 
@@ -144,6 +158,14 @@ func (m *mockOpenAIUpstream) recordRequest(r *http.Request, body []byte) {
 		Headers: r.Header.Clone(),
 		Body:    bytes.Clone(body),
 	})
+}
+
+func (m *mockOpenAIUpstream) snapshotBackgroundRequests() []recordedUpstreamReq {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]recordedUpstreamReq, len(m.bgRequests))
+	copy(out, m.bgRequests)
+	return out
 }
 
 func (m *mockOpenAIUpstream) lastRequestForPath(path string) (recordedUpstreamReq, bool) {

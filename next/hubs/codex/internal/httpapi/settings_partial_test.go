@@ -25,7 +25,7 @@ func TestPartialSettingsUpdateKeepsTheRest(t *testing.T) {
 	})
 	got := put(map[string]any{"session_pool_size": 6, "native_websocket": false, "default_originator": ""})
 	const fields = "[configured_originator,session_pool_size,turn_pool_size,ws_max_connections,telemetry_enabled,encrypted_rectify_enabled,native_websocket_enabled,auto_reset_enabled,auto_reset_threshold_dir,auto_reset_days]"
-	const want = `["",6,7,9,false,false,false,true,"lte",2.5]`
+	const want = `["Codex Desktop",6,7,9,false,false,false,true,"lte",2.5]`
 	if view := got.Get(fields).Raw; view != want {
 		t.Errorf("settings %s, want %s", view, want)
 	}

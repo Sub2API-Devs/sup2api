@@ -97,6 +97,11 @@ func (e *Engine) ValidateSettings(rawJSON []byte) (json.RawMessage, error) {
 	return norm, err
 }
 
+// CheckSubmittedIdentity refuses submitted hub settings that clear the client identity.
+func (e *Engine) CheckSubmittedIdentity(rawJSON []byte) error {
+	return persona.CheckSubmittedIdentity(rawJSON)
+}
+
 // UpdateSettings validates and applies new global persona/telemetry/automation settings live.
 func (e *Engine) UpdateSettings(ctx context.Context, rawJSON []byte) error {
 	s, _, err := persona.ParseAndValidateSettings(rawJSON)
@@ -188,19 +193,55 @@ func (e *Engine) LoadAutoHistories(ctx context.Context, ids []int64) map[int64][
 	return out
 }
 
+func (e *Engine) syncAccountTelemetryModes(ctx context.Context) {
+	if e == nil || e.accounts == nil {
+		return
+	}
+	svc := e.sim.Service()
+	if svc == nil {
+		return
+	}
+	list, err := e.accounts.ListAccounts(ctx)
+	if err != nil {
+		return
+	}
+	for _, info := range list {
+		if info.ID > 0 {
+			svc.InitAccountTelemetryMode(info.ID, info.TelemetryMode)
+		}
+	}
+}
+
 // OnAccountUpdated refreshes cached automation policy and purges stale cookies/telemetry auth on edits.
 func (e *Engine) OnAccountUpdated(ctx context.Context, accountID int64) {
+	e.onAccountUpdated(ctx, accountID, true)
+}
+
+// OnAccountPolicyUpdated refreshes per-account automation and optional telemetry reporting mode
+// without tearing down the live OwnerSupervisor residency or simstate session/turn pools.
+func (e *Engine) OnAccountPolicyUpdated(ctx context.Context, accountID int64) {
+	e.onAccountUpdated(ctx, accountID, false)
+}
+
+func (e *Engine) onAccountUpdated(ctx context.Context, accountID int64, resetRuntime bool) {
 	if e == nil || accountID <= 0 {
 		return
 	}
 	e.invalidateCachedUsage(accountID)
-	e.refresher.Forget(accountID)
+	e.wakeProxyTimezoneLoop()
+	if resetRuntime {
+		e.refresher.Forget(accountID)
+	}
+	svc := e.sim.Service()
 	if e.accounts != nil {
 		if info, err := e.accounts.GetAccount(ctx, accountID); err == nil && info != nil {
 			e.acctSvc.UpsertAccountSettingsJSON(accountID, info.SettingsJSON())
+			if svc != nil {
+				svc.SetAccountTelemetryMode(accountID, info.TelemetryMode)
+			}
 		}
 	}
-	if svc := e.sim.Service(); svc != nil {
+	if resetRuntime && svc != nil {
 		svc.NotifyAccountChanged(ctx, accountID, true)
 	}
 }
@@ -219,6 +260,7 @@ func (e *Engine) OnAccountDeleted(ctx context.Context, accountID int64) {
 		{Type: account.EventAccountDeleted, AccountID: accountID},
 	})
 	if svc := e.sim.Service(); svc != nil {
+		svc.ForgetAccountTelemetryMode(accountID)
 		svc.NotifyAccountChanged(ctx, accountID, true)
 	}
 }

@@ -16,7 +16,9 @@
 //	Platform   -> PlatformService   ("platform.adapter.v1"; Execute from
 //	              its UpstreamBuilder via ExecuteDefault, or its own Executor)
 //	TaskMonitor -> PlatformService.Monitor ("platform.monitor.v1")
+//	Answerer   -> PlatformService.ExecuteStream ("platform.answer.v1")
 //	Hook       -> HookService       ("gateway.hook.v1")
+//	Observer   -> ObservationService.OnObservations ("gateway.observe.v1")
 //	JobRunner  -> AppService.RunJob ("app.jobs.v1", see JobMux)
 //	EventHandler -> AppService.OnEvents ("app.events.v1")
 //	BroadcastHandler -> AppService.OnBroadcast ("app.broadcast.v1", see BroadcastMux)
@@ -26,12 +28,17 @@
 //	PaymentGateway -> PaymentGatewayService ("payment.gateway.v1", see PaymentGatewayMux)
 //	Migration  -> MigrationService  ("migration.data.v1")
 //
+// A plugin providing protocol converters ("platform.converter.v1",
+// ConverterService) registers them via WithConverter or serves a dedicated
+// converter binary with sdk/pluginsdk/converter.Serve.
+//
 // A Platform may also implement the optional PlatformService calls, found
 // by type assertion and answered UNIMPLEMENTED otherwise: ModelLister,
-// ModelResolver, ModelAvailabilityChecker, QuotaReader, CredentialRefresher
-// and BalanceReader. The last three only describe upstream requests and
-// read their answers; the host sends them. Package standard implements
-// ModelLister and BalanceReader for API key account types.
+// ModelResolver, ModelAvailabilityChecker, QuotaReader, CredentialRefresher,
+// BalanceReader and ProxyTester (PlatformService.TestProxy, CONTRACTS §179.7).
+// QuotaReader, CredentialRefresher and BalanceReader only describe upstream
+// requests and read their answers; the host sends them. Package standard
+// implements ModelLister and BalanceReader for API key account types.
 //
 // "platform.tasks.v1" and "platform.websocket.v1" name no interface: they say
 // what Execute does on the endpoints of the manifest and are reported when
@@ -60,13 +67,20 @@
 //     it turns into ReportClassification.
 //   - Fetch: a non-streaming exchange whose whole answer comes back to the plugin, for
 //     auxiliary requests before the relay and for the upstream query of
-//     Monitor. Hosts are limited to the manifest's externalServices and the
-//     hosts of the account's own upstream addresses (upstreamFields).
+//     Monitor. Hosts are limited to the manifest's externalServices, the
+//     hosts of the account's own upstream addresses (upstreamFields), and
+//     plugin-level upstream addresses (ui.settings.upstreamFields).
 //
 // Every request the host sends for the plugin goes to a host the manifest
-// declares in externalServices (or a subdomain of one) or that the account
-// names among its upstream addresses (upstreamFields); its Host header is
-// the URL's (manifest.Manifest.UpstreamHostAllowed, CONTRACTS §112.17).
+// declares in externalServices (or a subdomain of one), that the account
+// names among its upstream addresses (upstreamFields), or that the plugin's
+// own settings name in ui.settings.upstreamFields; its Host header is the
+// URL's (manifest.Manifest.UpstreamHostAllowed, CONTRACTS §112.17, §177).
+// Outside Execute, a plugin declaring ui.settings.upstreamFields can ask
+// the host to send a single non-redirected HTTP request to one of those
+// configured plugin upstreams via Host.SendPluginRequest, and can resolve a
+// console caller's proxy ticket in HandleHTTP via Host.ResolveProxyTicket
+// (CONTRACTS §177).
 //
 // An execution relays at most once. Usage and task facts travel only in the
 // value Execute returns; there is no reporting callback and the host does
@@ -124,8 +138,10 @@
 //     Generic Egress is a separate permission and does not inherit them.
 //   - Host.Locks gives cross-node mutual exclusion for other work. The locks
 //     are not fenced, so the guarded work must still be idempotent.
-//   - KV has no compare-and-set: two nodes doing read-modify-write on one key
-//     can lose an update. Use the database (a transaction) or a lock.
+//   - KVCompareAndSwap performs an atomic conditional write or delete on a
+//     single KV key across nodes (Host API 11, CONTRACTS §166). Plain Get/Set
+//     read-modify-write without KVCompareAndSwap can lose an update; multi-key
+//     invariants belong in the database (a transaction) or under Host.Locks.
 //   - Publish is best effort and the publishing node does not receive its
 //     own message: apply a change locally, then publish it.
 //   - OnEvents is delivered at least once (idempotent on Event.Id), and

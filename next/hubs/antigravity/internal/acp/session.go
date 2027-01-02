@@ -7,6 +7,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 )
@@ -46,6 +48,13 @@ func BinaryAvailable(agyBin string) bool {
 	st, err := os.Stat(p)
 	if err != nil || st.IsDir() {
 		return false
+	}
+	if runtime.GOOS == "windows" {
+		if strings.EqualFold(filepath.Ext(p), ".exe") {
+			return true
+		}
+		stExe, err := os.Stat(p + ".exe")
+		return err == nil && !stExe.IsDir()
 	}
 	return st.Mode()&0o111 != 0
 }

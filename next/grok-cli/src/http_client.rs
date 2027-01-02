@@ -200,8 +200,8 @@ pub(crate) fn normalize_proxy_url(
 }
 
 /// Formats `reqwest::Error` with its full `std::error::Error::source` causal chain,
-/// prefixing `"connect failed: "` when `err.is_connect()` so Go `clitransport`'s
-/// `isPreWriteBridgeError` reliably classifies pre-write connection/proxy failures.
+/// prefixing `"connect failed: "` when `err.is_connect()` so `subhub/bridge.IsProxyFailure`
+/// reliably classifies pre-write connection and proxy failures.
 pub fn format_reqwest_error(err: &reqwest::Error) -> String {
     let mut out = String::new();
     if err.is_connect() {

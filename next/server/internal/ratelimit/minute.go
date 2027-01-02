@@ -1,19 +1,20 @@
 // Package ratelimit counts requests, tokens and sessions of a kind of subject
-// (accounts, API keys) over rolling windows, shared by every node through
-// Redis (CONTRACTS §68.3, §71). A window is cut into Segments segments of
-// equal length, numbered by Redis time in milliseconds divided by that
-// length, and each count is a Redis hash of segment → amount. The window
-// ending in segment cur adds up segments cur-Segments to cur: the oldest one
-// counts until it has wholly left, so no window's length of time passes more
-// than a cap, and a check costs the same whatever the traffic. Requests and
-// tokens are counted over 60 seconds, sessions over each set's own window.
-// Tokens are reserved when a request is admitted and replaced by what it
-// really used when it finishes (§78.3). Times come from Redis TIME so nodes
-// with skewed clocks agree on them. Without a Redis client nothing is counted
-// and everything is admitted.
+// (accounts, API keys, users, the whole site) over rolling windows, shared by
+// every node through Redis (CONTRACTS §60, §68.3, §71). A window is cut into
+// Segments segments of equal length, numbered by Redis time in milliseconds
+// divided by that length, and each count is a Redis hash of segment → amount.
+// The window ending in segment cur adds up segments cur-Segments to cur: the
+// oldest one counts until it has wholly left, so no window's length of time
+// passes more than a cap, and a check costs the same whatever the traffic.
+// Requests and tokens are counted over 60 seconds, sessions over each set's
+// own window. Tokens are reserved when a request is admitted and replaced by
+// what it really used when it finishes (§78.3). Times come from Redis TIME so
+// nodes with skewed clocks agree on them. Without a Redis client nothing is
+// counted and everything is admitted.
 package ratelimit
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
 	"strconv"
@@ -49,7 +50,9 @@ const (
 
 var _ core.RateWindows = (*Minute)(nil)
 
-// Minute holds the windows of one scope ("account", "apikey").
+// Minute holds the windows of one scope ("account", "apikey", "user",
+// "global"); a set of caps naming another scope is counted there, in the same
+// script.
 type Minute struct {
 	rdb   redis.UniversalClient
 	scope string
@@ -60,10 +63,12 @@ type Minute struct {
 }
 
 // Limits are a subject's caps; 0 = unlimited. Requests and tokens are counted
-// over 60 seconds, sessions over SPMWindow seconds (0 = 60). Sub names a
+// over 60 seconds, sessions over SPMWindow seconds (0 = 60). Scope is the
+// scope the ID is of ("" = the scope of the Minute). Sub names a
 // separate set of counters of the subject ("" = its own; accounts use one per
 // model list and per model). SPM caps the distinct sessions.
 type Limits struct {
+	Scope     string
 	ID        int64
 	Sub       string
 	RPM       int
@@ -108,16 +113,15 @@ func (m *Minute) Shared() *Minute {
 	return &s
 }
 
-// counters names the counters of l, without its caps: a changed cap applies
-// to the counts already read.
-func (l Limits) counters() Limits {
-	return Limits{ID: l.ID, Sub: l.Sub, SPMWindow: l.sessionWindow()}
-}
+// scopeOf is scope, or the scope of m when that is "".
+func (m *Minute) scopeOf(scope string) string { return cmp.Or(scope, m.scope) }
 
-func countersOf(sets []Limits) []Limits {
+// countersOf names the counters of sets, without their caps: a changed cap
+// applies to the counts already read.
+func (m *Minute) countersOf(sets []Limits) []Limits {
 	out := make([]Limits, len(sets))
 	for i, l := range sets {
-		out[i] = l.counters()
+		out[i] = Limits{Scope: m.scopeOf(l.Scope), ID: l.ID, Sub: l.Sub, SPMWindow: l.sessionWindow()}
 	}
 	return out
 }
@@ -127,7 +131,7 @@ func (m *Minute) forget(sets []Limits) {
 	if m.shared == nil {
 		return
 	}
-	m.shared.Invalidate(countersOf(sets)...)
+	m.shared.Invalidate(m.countersOf(sets)...)
 }
 
 // Key is the Redis key of the kind (Requests, Tokens) counters of the
@@ -157,15 +161,16 @@ func SessionKeys(scope string, id int64, sub string, secs int) (counts, members 
 // keys are the Redis keys of the counters of l in the order the scripts take
 // them: requests, tokens, session counts, session members.
 func (m *Minute) keys(l Limits) []string {
-	counts, members := SessionKeys(m.scope, l.ID, l.Sub, l.sessionWindow())
-	return []string{SubKey(m.scope, l.ID, l.Sub, Requests), SubKey(m.scope, l.ID, l.Sub, Tokens), counts, members}
+	scope := m.scopeOf(l.Scope)
+	counts, members := SessionKeys(scope, l.ID, l.Sub, l.sessionWindow())
+	return []string{SubKey(scope, l.ID, l.Sub, Requests), SubKey(scope, l.ID, l.Sub, Tokens), counts, members}
 }
 
 // onceKey is the last key of a script that counts: the name of one call of
 // it, the same for all the tries go-redis makes, by which the script knows
 // that an earlier try already ran.
-func (m *Minute) onceKey(id int64, kind string) string {
-	return SubKey(m.scope, id, "", kind+":"+uuid.NewString())
+func (m *Minute) onceKey(scope string, id int64, kind string) string {
+	return SubKey(m.scopeOf(scope), id, "", kind+":"+uuid.NewString())
 }
 
 // clock is ARGV[1] of every script: the test clock in ms, 0 for the script's
@@ -184,11 +189,6 @@ func (m *Minute) Admit(ctx context.Context, id int64, rpm int, tpm int64) (ok bo
 	return m.AdmitAll(ctx, []Limits{{ID: id, RPM: rpm, TPM: tpm}}, Session{})
 }
 
-// Reserve is Admit that also reserves tokens against tpm until Settle.
-func (m *Minute) Reserve(ctx context.Context, id int64, rpm int, tpm, tokens int64) (core.RateHold, bool, time.Duration, error) {
-	return m.ReserveAll(ctx, []Limits{{ID: id, RPM: rpm, TPM: tpm}}, Session{}, tokens)
-}
-
 // AdmitAll is Admit for several sets of caps at once: one request is counted
 // in every set, or in none when one of them is at its cap. A session is also
 // checked against each set's SPM on its own and, when admitted, counted in
@@ -196,6 +196,15 @@ func (m *Minute) Reserve(ctx context.Context, id int64, rpm int, tpm, tokens int
 func (m *Minute) AdmitAll(ctx context.Context, sets []Limits, session Session) (ok bool, retry time.Duration, err error) {
 	_, ok, retry, err = m.ReserveAll(ctx, sets, session, 0)
 	return ok, retry, err
+}
+
+// ReserveTargets is ReserveAll of the caps of each target, without a session.
+func (m *Minute) ReserveTargets(ctx context.Context, targets []core.RateTarget, tokens int64) (core.RateHold, bool, time.Duration, error) {
+	sets := make([]Limits, len(targets))
+	for i, t := range targets {
+		sets[i] = Limits{Scope: t.Scope, ID: t.ID, RPM: t.RPM, TPM: t.TPM}
+	}
+	return m.ReserveAll(ctx, sets, Session{}, tokens)
 }
 
 // ReserveAll is AdmitAll that also reserves tokens in every set with a TPM
@@ -219,11 +228,11 @@ func (m *Minute) ReserveAll(ctx context.Context, sets []Limits, session Session,
 		if l.TPM > 0 && tokens > 0 {
 			reserve = min(tokens, l.TPM)
 		}
-		hold.Items[i] = core.RateHoldItem{Sub: l.Sub, SPMWindow: l.sessionWindow(), Tokens: reserve}
+		hold.Items[i] = core.RateHoldItem{Scope: l.Scope, ID: l.ID, Sub: l.Sub, SPMWindow: l.sessionWindow(), Tokens: reserve}
 		keys = append(keys, m.keys(l)...)
 		args = append(args, l.RPM, l.TPM, l.SPM, l.sessionMs(), reserve)
 	}
-	keys = append(keys, m.onceKey(hold.Subject, "adm"))
+	keys = append(keys, m.onceKey(sets[0].Scope, hold.Subject, "adm"))
 	res, err := admit.Run(ctx, m.rdb, keys, args...).Int64Slice()
 	if err != nil {
 		return core.RateHold{}, false, 0, err
@@ -238,39 +247,46 @@ func (m *Minute) ReserveAll(ctx context.Context, sets []Limits, session Session,
 }
 
 // Settle replaces what hold reserved by the tokens the request really used
-// (0 returns the reservation; its request stays counted).
+// (0 returns the reservation; its request stays counted), in every set it was
+// admitted to.
 func (m *Minute) Settle(ctx context.Context, hold core.RateHold, actual int64) {
 	if m.rdb == nil || len(hold.Items) == 0 {
 		return
 	}
+	sets := heldSets(hold)
 	reserved := false
-	keys := make([]string, len(hold.Items), len(hold.Items)+1)
-	for i, item := range hold.Items {
-		keys[i] = SubKey(m.scope, hold.Subject, item.Sub, Tokens)
-		reserved = reserved || item.Tokens > 0
+	keys := make([]string, len(sets), len(sets)+1)
+	for i, l := range sets {
+		keys[i] = SubKey(m.scopeOf(l.Scope), l.ID, l.Sub, Tokens)
+		reserved = reserved || hold.Items[i].Tokens > 0
 	}
 	if !reserved && actual <= 0 {
 		return
 	}
-	keys = append(keys, m.onceKey(hold.Subject, "stl"))
+	keys = append(keys, m.onceKey(sets[0].Scope, hold.Subject, "stl"))
 	args := make([]any, 0, 4+len(hold.Items))
 	args = append(args, m.clock(), rateWindow.Milliseconds(), hold.At.UnixMilli(), max(actual, 0))
 	for _, item := range hold.Items {
 		args = append(args, item.Tokens)
 	}
 	if err := settle.Run(ctx, m.rdb, keys, args...).Err(); err != nil {
-		slog.WarnContext(ctx, "ratelimit: settle tokens", "scope", m.scope, "id", hold.Subject, "err", err)
+		slog.WarnContext(ctx, "ratelimit: settle tokens", "scope", m.scopeOf(sets[0].Scope), "id", hold.Subject, "err", err)
 	}
 	if actual > 0 {
 		return
 	}
 	// Given back whole, by a failed attempt: its retry on the same subject
 	// must not be refused for the tokens it held itself.
+	m.forget(sets)
+}
+
+// heldSets names the sets of counters of hold's items.
+func heldSets(hold core.RateHold) []Limits {
 	sets := make([]Limits, len(hold.Items))
 	for i, item := range hold.Items {
-		sets[i] = Limits{ID: hold.Subject, Sub: item.Sub, SPMWindow: item.SPMWindow}
+		sets[i] = Limits{Scope: item.Scope, ID: cmp.Or(item.ID, hold.Subject), Sub: item.Sub, SPMWindow: item.SPMWindow}
 	}
-	m.forget(sets)
+	return sets
 }
 
 // AddTokens counts the tokens of a finished response admitted without a
@@ -304,9 +320,9 @@ func (m *Minute) ReleaseSession(ctx context.Context, sets []Limits, session Sess
 		keys = append(keys, m.keys(l)[2:]...)
 		args = append(args, l.sessionMs())
 	}
-	keys = append(keys, m.onceKey(sets[0].ID, "rel"))
+	keys = append(keys, m.onceKey(sets[0].Scope, sets[0].ID, "rel"))
 	if err := release.Run(ctx, m.rdb, keys, args...).Err(); err != nil {
-		slog.WarnContext(ctx, "ratelimit: release session", "scope", m.scope, "id", sets[0].ID, "err", err)
+		slog.WarnContext(ctx, "ratelimit: release session", "scope", m.scopeOf(sets[0].Scope), "id", sets[0].ID, "err", err)
 	}
 	// A retry on the same subject must not be refused for its own session.
 	m.forget(sets)

@@ -3,6 +3,7 @@ package httpapi
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -26,8 +27,9 @@ const (
 
 type accountDTO struct {
 	store.AccountView
-	TelemetryOnline   bool `json:"telemetry_online"`
-	TelemetrySessions int  `json:"telemetry_sessions"`
+	TelemetryOnline   bool   `json:"telemetry_online"`
+	TelemetrySessions int    `json:"telemetry_sessions"`
+	EffectiveTimezone string `json:"effective_timezone"`
 }
 
 type importAccountRequest struct {
@@ -49,6 +51,7 @@ func (s *Server) enrichAccountView(v store.AccountView, p *authz.Principal) acco
 		AccountView:       v,
 		TelemetryOnline:   online,
 		TelemetrySessions: ts.ActiveSessions,
+		EffectiveTimezone: s.eng.EffectiveTimezone(engine.TimezoneChoice{Setting: v.Timezone, HasProxy: v.HasProxy, ProxyZone: v.ProxyTimezone}).String(),
 	}
 }
 
@@ -157,8 +160,9 @@ func (s *Server) handleImportAccount(c *gin.Context) {
 			ExpiresAt:    expiresAt,
 			IsFedRAMP:    jwtID.FedRAMP,
 		},
-		ProxyURL:   commonIn.ProxyURL,
-		ClearProxy: commonIn.ClearProxy,
+		ProxyURL:      commonIn.ProxyURL,
+		ClearProxy:    commonIn.ClearProxy,
+		TelemetryMode: strings.TrimSpace(req.TelemetryMode),
 	})
 	if err != nil {
 		s.respondEngineError(c, err)
@@ -208,13 +212,47 @@ func (s *Server) handlePatchAccount(c *gin.Context) {
 	if !s.verifyAccountKeyHashHeader(ctx, c, id) {
 		return
 	}
-	updated, err := s.store.UpdateAccountFields(ctx, id, patch)
+	updated, err := s.applyAccountPatchAndNotify(ctx, id, patch)
 	if err != nil {
 		s.respondEngineError(c, err)
 		return
 	}
-	s.eng.OnAccountUpdated(ctx, id)
 	hubhttp.RespondData(c, http.StatusOK, s.enrichAccountView(*updated, p))
+}
+
+func sameOutboundIdentityAndProxy(a, b *engine.AccountRuntimeInfo) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	return strings.TrimSpace(a.ProxyURL) == strings.TrimSpace(b.ProxyURL) &&
+		strings.TrimSpace(a.InstallationID) == strings.TrimSpace(b.InstallationID) &&
+		strings.TrimSpace(a.Originator) == strings.TrimSpace(b.Originator) &&
+		strings.TrimSpace(a.UserAgent) == strings.TrimSpace(b.UserAgent) &&
+		a.PinUserAgentVersion == b.PinUserAgentVersion
+}
+
+func (s *Server) applyAccountPatchAndNotify(ctx context.Context, id int64, patch store.AccountPatch) (*store.AccountView, error) {
+	var prev *engine.AccountRuntimeInfo
+	touchesIdentity := patch.TouchesTransportOrIdentity()
+	if touchesIdentity && s.backend != nil {
+		prev, _ = s.backend.GetAccount(ctx, id)
+	}
+	updated, err := s.store.UpdateAccountFields(ctx, id, patch)
+	if err != nil {
+		return nil, err
+	}
+	resetRuntime := touchesIdentity
+	if touchesIdentity && prev != nil && s.backend != nil {
+		if after, aErr := s.backend.GetAccount(ctx, id); aErr == nil && sameOutboundIdentityAndProxy(prev, after) {
+			resetRuntime = false
+		}
+	}
+	if resetRuntime {
+		s.eng.OnAccountUpdated(ctx, id)
+	} else {
+		s.eng.OnAccountPolicyUpdated(ctx, id)
+	}
+	return updated, nil
 }
 
 type decodedAccountPatchPayload struct {
@@ -230,6 +268,8 @@ type decodedAccountPatchPayload struct {
 	AutoResetThresholdDir *string  `json:"auto_reset_threshold_dir"`
 	AutoResetDays         *float64 `json:"auto_reset_days"`
 	AutoCreditsMode       *string  `json:"auto_credits_mode"`
+	TelemetryMode         *string  `json:"telemetry_mode"`
+	Timezone              *string  `json:"timezone"`
 }
 
 // parseAccountPatchJSON decodes an account PATCH body. Unknown fields are ignored, among them the status
@@ -273,6 +313,8 @@ func (s *Server) parseAccountPatchJSON(c *gin.Context, rawBody []byte) (store.Ac
 		AutoResetThresholdDir: decoded.AutoResetThresholdDir,
 		AutoResetDays:         decoded.AutoResetDays,
 		AutoCreditsMode:       decoded.AutoCreditsMode,
+		TelemetryMode:         decoded.TelemetryMode,
+		Timezone:              decoded.Timezone,
 	}
 	if rawDays, hasDays := rawMap["auto_reset_days"]; hasDays && bytes.Equal(bytes.TrimSpace(rawDays), []byte("null")) {
 		patch.ClearAutoResetDays = true
@@ -306,6 +348,14 @@ func (s *Server) validateAccountPatchPayload(c *gin.Context, decoded *decodedAcc
 	if decoded.UserAgent != nil && !paramoverride.ValidHeaderValue(*decoded.UserAgent) {
 		hubhttp.RespondError(c, http.StatusBadRequest, "invalid_user_agent", "user_agent must not contain control characters / user_agent 不能包含控制字符")
 		return false
+	}
+	if decoded.Timezone != nil {
+		tz := strings.TrimSpace(*decoded.Timezone)
+		if !engine.IsAccountTimezone(tz) {
+			hubhttp.RespondError(c, http.StatusBadRequest, "invalid_timezone", "timezone must be proxy, global or an IANA time zone name such as Asia/Shanghai / timezone 必须是 proxy、global 或 IANA 时区名，例如 Asia/Shanghai")
+			return false
+		}
+		decoded.Timezone = &tz
 	}
 	if decoded.AutoResetDays != nil && (*decoded.AutoResetDays < 0 || *decoded.AutoResetDays > 7) {
 		hubhttp.RespondError(c, http.StatusBadRequest, "invalid_auto_reset_days", "auto_reset_days must be between 0 and 7 / auto_reset_days 必须在 0 到 7 之间")

@@ -978,6 +978,8 @@ register include their usage row's transaction):
 
 ## What every request runs
 
+> Since core 0.3.x (migrations 0134–0137, CONTRACTS §165, §168, §170): API key lookups are cached per node with cluster-wide `apikey:changed` invalidation (reaching PostgreSQL only on cache miss), and synchronous `billing.Precharge`, `request_precharges`, and `settleTx` have been removed in favor of cached balance admission (`overdraft_limit`) plus a single auto-committed `bill_usage` CTE statement per billable request. The table below preserves the 0.1.290 baseline as measured when the GORM migration landed.
+
 Read from the code at 0.1.290 (06c2f18f before). The gateway package itself runs no
 statement per request; it reaches the database through the services below.
 

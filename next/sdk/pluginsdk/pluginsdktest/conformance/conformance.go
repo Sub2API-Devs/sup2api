@@ -1,8 +1,8 @@
 // Package conformance is the conformance suite every platform plugin runs
-// from its own tests (DESIGN-2026-11-18-PLUGIN-FORWARDING-V2 §14.1): one
-// call, Run, with a Plugin and its sample Cases. Each rule is a named
-// subtest; a failure names the case, what was observed and the rule with
-// the section of the design that states it. See README.md.
+// from its own tests (CONTRACTS §112): one call, Run, with a Plugin and its
+// sample Cases. Each rule is a named subtest; a failure names the case, what
+// was observed and the rule with the contract section that states it. See
+// README.md.
 package conformance
 
 import (

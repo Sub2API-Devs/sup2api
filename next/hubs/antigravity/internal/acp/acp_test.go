@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -232,7 +233,7 @@ func TestACPPoolStreamingToolBridgeAndEviction(t *testing.T) {
 	// Verify 0700 directory permission and the env vars: the proxy as configured, and TZ.
 	accDir := acp.AccountDir(tmp, 1)
 	st, err := os.Stat(accDir)
-	if err != nil || st.Mode().Perm() != 0o700 {
+	if err != nil || (runtime.GOOS != "windows" && st.Mode().Perm() != 0o700) {
 		t.Fatalf("account dir mode = %o, want 0700", st.Mode().Perm())
 	}
 	seenEnv, err := os.ReadFile(filepath.Join(accDir, "seen_env.json"))

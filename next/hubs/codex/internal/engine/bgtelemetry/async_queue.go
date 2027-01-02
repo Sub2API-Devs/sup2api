@@ -19,8 +19,9 @@ const (
 )
 
 type asyncHTTPJob struct {
-	fn     func(context.Context)
-	onDrop func()
+	fn        func(context.Context)
+	onDrop    func()
+	analytics bool
 }
 
 type acctHTTPQueue struct {
@@ -51,6 +52,10 @@ func (p *asyncHTTPPool) isIdle() bool {
 }
 
 func (p *asyncHTTPPool) enqueue(accountID int64, onDrop func(), fn func(context.Context)) {
+	p.enqueueWithTag(accountID, false, onDrop, fn)
+}
+
+func (p *asyncHTTPPool) enqueueWithTag(accountID int64, analytics bool, onDrop func(), fn func(context.Context)) {
 	if fn == nil {
 		if onDrop != nil {
 			onDrop()
@@ -70,7 +75,7 @@ func (p *asyncHTTPPool) enqueue(accountID int64, onDrop func(), fn func(context.
 		}
 		return
 	}
-	q.queue = append(q.queue, asyncHTTPJob{fn: fn, onDrop: onDrop})
+	q.queue = append(q.queue, asyncHTTPJob{fn: fn, onDrop: onDrop, analytics: analytics})
 	p.totalActive++
 	p.tryScheduleLocked(accountID, q)
 	p.mu.Unlock()
@@ -156,6 +161,63 @@ func (p *asyncHTTPPool) drainAndZero() {
 		drops, dropped = drainAcctJobsLocked(q, drops)
 		p.totalActive -= dropped
 		if q.inFlight <= 0 {
+			delete(p.accounts, id)
+		}
+	}
+	if p.totalActive <= 0 {
+		p.totalActive = 0
+		waiters, p.idleWaiters = p.idleWaiters, nil
+	}
+	p.mu.Unlock()
+	for _, fn := range drops {
+		safeCallNoArg(fn)
+	}
+	for _, ch := range waiters {
+		close(ch)
+	}
+}
+
+func drainAcctAnalyticsJobsLocked(q *acctHTTPQueue, drops []func()) ([]func(), int) {
+	if len(q.queue) == 0 {
+		return drops, 0
+	}
+	kept := q.queue[:0]
+	dropped := 0
+	for i := range q.queue {
+		job := q.queue[i]
+		q.queue[i] = asyncHTTPJob{}
+		if job.analytics {
+			dropped++
+			if job.onDrop != nil {
+				drops = append(drops, job.onDrop)
+			}
+			continue
+		}
+		kept = append(kept, job)
+	}
+	if len(kept) == 0 {
+		q.queue = nil
+	} else {
+		q.queue = kept
+	}
+	return drops, dropped
+}
+
+func (p *asyncHTTPPool) drainAnalyticsMatchingAndZero(dropAcct func(int64) bool) {
+	if dropAcct == nil {
+		return
+	}
+	var drops []func()
+	var waiters []chan struct{}
+	p.mu.Lock()
+	for id, q := range p.accounts {
+		if !dropAcct(id) {
+			continue
+		}
+		var dropped int
+		drops, dropped = drainAcctAnalyticsJobsLocked(q, drops)
+		p.totalActive -= dropped
+		if len(q.queue) == 0 && q.inFlight <= 0 {
 			delete(p.accounts, id)
 		}
 	}

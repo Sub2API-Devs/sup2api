@@ -55,6 +55,17 @@ export default {
   breadcrumb: 'Breadcrumb',
   menuRetry: 'Menu failed to load. Retry',
   balance: 'Balance',
+  liveRates: {
+    label: 'Site live throughput',
+    concurrency: 'Conc',
+    rpm: 'RPM',
+    tpm: 'TPM',
+    inFlight: 'In-flight concurrency',
+    lastMinuteRpm: 'Requests / min (RPM)',
+    lastMinuteTpm: 'Tokens / min (TPM)',
+    degraded: 'Live counters unavailable',
+    hint: 'TPM counts uncached input + output tokens of requests finished in the last minute, excluding in-flight requests and cached tokens.'
+  },
   changePassword: 'Change password',
   logout: 'Sign out',
   collapse: 'Collapse sidebar',

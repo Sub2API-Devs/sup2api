@@ -19,6 +19,8 @@ func TestProcessRebuildPersistsDisabledCutoffSuppressesPreCutoffTurnsAndShards(t
 
 	svc1 := New(Config{Host: hostA, Clock: ch.clock, NodeID: "node-a"})
 	svcPeer := New(Config{Host: hostB, Clock: ch.clock, NodeID: "node-b"})
+	svc1.SetAnalyticsReporting(true)
+	svcPeer.SetAnalyticsReporting(true)
 	ch.subscribe(svc1.BroadcastHandler())
 	ch.subscribe(svcPeer.BroadcastHandler())
 
@@ -180,6 +182,7 @@ func TestProcessRebuildPersistsDisabledCutoffSuppressesPreCutoffTurnsAndShards(t
 	svc2 := New(Config{Host: hostA, Clock: ch.clock, NodeID: "node-a"})
 	defer func() { _ = svc2.Shutdown(context.Background()) }()
 	svc2.SetTelemetryEnabled(true)
+	svc2.SetAnalyticsReporting(true)
 
 	if got := svc2.TelemetryDisabledCutoffNano(); got != cutoffNano1 {
 		t.Fatalf("rebuilt svc2.TelemetryDisabledCutoffNano() = %d, want persisted %d", got, cutoffNano1)
@@ -344,6 +347,8 @@ func TestNotifyAccountChangedPurgesResponseLineageAndWSLeasesAcrossPeers(t *test
 
 	svcA := New(Config{Host: hostA, Clock: ch.clock, NodeID: "node-a"})
 	svcB := New(Config{Host: hostB, Clock: ch.clock, NodeID: "node-b"})
+	svcA.SetAnalyticsReporting(true)
+	svcB.SetAnalyticsReporting(true)
 	defer func() {
 		_ = svcA.Shutdown(context.Background())
 		_ = svcB.Shutdown(context.Background())
@@ -435,6 +440,8 @@ func TestNotifyAccountChangedResetsTokenMetadataBumpsRebindGenAndPurgesPeerForce
 
 	svcA := New(Config{Host: hostA, Clock: ch.clock, NodeID: "node-a"})
 	svcB := New(Config{Host: hostB, Clock: ch.clock, NodeID: "node-b"})
+	svcA.SetAnalyticsReporting(true)
+	svcB.SetAnalyticsReporting(true)
 	defer func() {
 		_ = svcA.Shutdown(context.Background())
 		_ = svcB.Shutdown(context.Background())

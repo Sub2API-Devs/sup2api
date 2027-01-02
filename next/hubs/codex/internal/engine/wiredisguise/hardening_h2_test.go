@@ -88,21 +88,21 @@ func TestH2ConcurrentLogicalThreadIDAntiCollision(t *testing.T) {
 	}
 
 	// 4. Collision C1: InspectOptions.UserID > 0 isolates identical prompts when ApiKeyID == 0 or shared,
-	// while keeping Claude Code explicit session parent/subagent correlation intact.
+	// while keeping official x-codex-parent-thread-id subagent correlation intact.
 	samePrompt := []byte(`{"model":"gpt-6.3-astra","input":"Hello"}`)
 	_, idsU1001 := deriveLogicalThreadForTest(t, 10, 0, samePrompt, nil, InspectOptions{UserID: 1001, NowMs: nowMs})
 	_, idsU1002 := deriveLogicalThreadForTest(t, 10, 0, samePrompt, nil, InspectOptions{UserID: 1002, NowMs: nowMs})
 	if idsU1001.LogicalThreadID == idsU1002.LogicalThreadID {
 		t.Fatalf("Collision C1: distinct UserIDs with ApiKeyID=0 collided on %s", idsU1001.LogicalThreadID)
 	}
-	ccUUID := "550e8400-e29b-41d4-a716-446655440000"
-	ccMain := []byte(`{"model":"gpt-6-sol","tools":[{"type":"function","name":"Bash"},{"type":"function","name":"Task"}],"input":[{"role":"user","content":"main"}]}`)
-	ccSub := []byte(`{"model":"gpt-6-sol","instructions":"You are a file search specialist for Claude Code.","tools":[{"type":"function","name":"Grep"}],"input":[{"role":"user","content":"sub"}]}`)
-	_, idsCCMain := deriveLogicalThreadForTest(t, 10, 0, ccMain, map[string]string{"x-claude-code-session-id": ccUUID}, InspectOptions{UserID: 1001, NowMs: nowMs})
-	_, idsCCSub := deriveLogicalThreadForTest(t, 10, 0, ccSub, map[string]string{"x-claude-code-session-id": ccUUID}, InspectOptions{UserID: 1001, NowMs: nowMs})
-	if idsCCSub.SaltedParentThread != idsCCMain.ThreadID {
-		t.Fatalf("Claude explicit parent-subagent correlation broke with UserID>0: subParent=%s mainThr=%s",
-			idsCCSub.SaltedParentThread, idsCCMain.ThreadID)
+	parentV7 := makeUUIDv7At(nowMs-5000, 0x123)
+	mainReq := []byte(`{"model":"gpt-6-sol","input":[{"role":"user","content":"main"}]}`)
+	subReq := []byte(`{"model":"gpt-6-sol","input":[{"role":"user","content":"sub"}]}`)
+	_, idsMain := deriveLogicalThreadForTest(t, 10, 0, mainReq, map[string]string{"thread-id": parentV7}, InspectOptions{UserID: 1001, NowMs: nowMs})
+	_, idsSub := deriveLogicalThreadForTest(t, 10, 0, subReq, map[string]string{"x-codex-parent-thread-id": parentV7, "x-openai-subagent": "collab_spawn"}, InspectOptions{UserID: 1001, NowMs: nowMs})
+	if idsSub.SaltedParentThread != idsMain.ThreadID {
+		t.Fatalf("parent-subagent correlation broke with UserID>0: subParent=%s mainThr=%s",
+			idsSub.SaltedParentThread, idsMain.ThreadID)
 	}
 }
 

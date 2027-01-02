@@ -57,6 +57,22 @@ export const en: typeof zh = {
     invalid: 'Must not contain control characters other than tab',
     invalidUuid: 'Must be a valid UUID v4 (e.g. 550e8400-e29b-41d4-a716-446655440000)'
   },
+  timezone: {
+    label: 'Timezone',
+    placeholder: 'Search a timezone, e.g. Asia/Shanghai',
+    current: 'In effect: {zone}',
+    proxy: 'Follow Proxy IP',
+    fixed: 'Choose Timezone',
+    proxyHint: 'Uses the local timezone of the proxy IP once its location is found. Without a proxy, or if the location cannot be found, it is always UTC (Etc/UTC), never the global timezone.',
+    pending: 'The timezone of this proxy IP has not been found yet. The lookup is retried automatically and applies once it succeeds.',
+    globalHint: 'Uses the global timezone from the plugin settings and follows its changes.',
+    required: 'Choose a timezone, or pick another option',
+    invalid: 'Not a valid timezone name; use one like Asia/Shanghai'
+  },
+  session: {
+    hint: 'When on, the account keeps its client session online between requests and reports client activity to the upstream in the background. "Follow Global" uses the switch in the plugin settings.',
+    unsetHint: 'Both can be left unset: a new account then follows its proxy IP and the global session setting, and an account Codex Hub already has keeps its settings.'
+  },
   settings: {
     hubGroup: 'External Codex Service Connection',
     hubGroupHint: 'Configure the external Codex Hub service URL and management API key. Traffic flows: Client → Sup2API → Codex Hub → per-account proxy → OpenAI.',
@@ -80,12 +96,11 @@ export const en: typeof zh = {
     lockedUrlChanged: 'The service URL was changed: saving it loads the settings of the new service. The values below cannot be edited until then, and unsaved changes to them are not written to the new service.',
     remoteSaveFailedTitle: 'The connection was saved, but the Codex Hub settings were not',
     clientGroup: 'Client Sessions & Connections',
-    clientGroupHint: 'The default client identity, sessions and turns, WebSocket connections, online session and encrypted content rectification of Codex Hub; saving writes them to Codex Hub.',
+    clientGroupHint: 'The default client identity, timezone, sessions and turns, WebSocket connections, online session and encrypted content rectification of Codex Hub; saving writes them to Codex Hub.',
     upstreamIdentity: 'Default Client Identity',
     upstreamIdentityHint: 'Accounts without an identity of their own use this one (User-Agent and Originator) for authorization, forwarded requests, account tests, token refresh and usage resets.',
-    modeHost: 'Follow Default',
-    modePreset: 'Client preset',
-    hostModeHint: 'No custom identity: uses the built-in default and follows it when the default version is upgraded. Currently Codex Desktop/{version} (Mac OS 15.7.1; arm64) unknown (Codex Desktop; {desktopVersion}), Originator: {originator}.',
+    timezoneHint: 'Applies only to accounts whose timezone is set to "Follow Global", and only changes the timezone and date in requests from OpenAI’s own Codex clients.',
+    timezoneServer: 'Server timezone ({zone})',
     sessionPoolSize: 'Sessions per account',
     sessionPoolSizeHint: 'How many sessions an account keeps at the same time (default 4, range 0-64, 0 for no limit). Further conversations share the least recently used session; the context of each conversation stays separate.',
     sessionTtlMinutes: 'Session idle time (minutes)',
@@ -99,7 +114,7 @@ export const en: typeof zh = {
     wsMaxConnections: 'Max concurrent upstream WebSocket connections per account',
     wsMaxConnectionsHint: 'WebSocket connections an account may keep open to the upstream at the same time (default 8, range 1-1024).',
     telemetryEnabled: 'Keep Client Session Online',
-    telemetryEnabledHint: 'On (the default), each account keeps its client session online between requests and reports client activity (usage events and metrics) to the upstream in the background. Off, the session is no longer kept online and background reporting stops; essential requests such as token renewal and normal forwarding are not affected.',
+    telemetryEnabledHint: 'Off by default. When on, each account keeps its client session online between requests and reports client activity (usage events and metrics) to the upstream in the background. When off, the session is not kept online and background reporting stops; essential requests such as token renewal and normal forwarding are not affected. Can be overridden per account.',
     encryptedRectifyEnabled: 'Encrypted Content Rectification',
     encryptedRectifyEnabledHint: 'After a conversation moves to another account, upstream may return 400 because it cannot decrypt earlier encrypted content. When on, the undecryptable content is removed and the request is retried on the same account; removed content cannot be recovered, and the model may forget some earlier content. When off, content is forwarded unchanged and the error is returned to the caller.',
     requireProxy: 'Require a Proxy',

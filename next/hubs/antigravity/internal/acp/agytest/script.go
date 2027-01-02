@@ -31,7 +31,7 @@ def store(refresh, access, expiry, email):
     doc = {"token": {"access_token": access, "token_type": "Bearer", "refresh_token": refresh, "expiry": expiry}, "auth_method": "consumer", "id_token_email": email}
     with open(tok_path + ".new", "w") as f:
         json.dump(doc, f)
-    os.rename(tok_path + ".new", tok_path)
+    os.replace(tok_path + ".new", tok_path)
 
 def note(kind, **more):
     entry = dict({"kind": kind, "pid": os.getpid(), "args": sys.argv[1:], "home": home, "proxy": proxy, "refresh": token().get("refresh_token", "")}, **more)
@@ -112,7 +112,7 @@ def usage():
 def login():
     note("login")
     b = behavior()
-    if not sys.stdin.isatty():
+    if sys.platform.startswith("linux") and not sys.stdin.isatty():
         sys.exit("agy login needs a terminal")
     if b["login_error"] or network_error():
         sys.exit(b["login_error"] or network_error())

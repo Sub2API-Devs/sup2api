@@ -72,12 +72,25 @@ func TestBuiltinPlatforms(t *testing.T) {
 				// user onto a single upstream Codex thread-id and turn_state.
 				wantSources := []manifest.StickyKeySource{
 					{Type: "body", Path: "prompt_cache_key"},
+					{Type: "header", Name: "session-id"},
 					{Type: "header", Name: "session_id"},
 					{Type: "header", Name: "conversation_id"},
 					{Type: "header", Name: "x-session-id"},
 				}
 				if !slices.Equal(r.KeySources, wantSources) {
 					t.Errorf("openai-prompt-cache-key keySources = %+v, want %+v", r.KeySources, wantSources)
+				}
+			}
+			if r.Name == "claude-code-session" {
+				// Keep body:metadata.user_id first so requests carrying it retain their
+				// existing sticky hash, and fall back to header:x-claude-code-session-id
+				// when metadata.user_id is absent (CONTRACTS §169).
+				wantSources := []manifest.StickyKeySource{
+					{Type: "body", Path: "metadata.user_id"},
+					{Type: "header", Name: "x-claude-code-session-id"},
+				}
+				if !slices.Equal(r.KeySources, wantSources) {
+					t.Errorf("claude-code-session keySources = %+v, want %+v", r.KeySources, wantSources)
 				}
 			}
 		}

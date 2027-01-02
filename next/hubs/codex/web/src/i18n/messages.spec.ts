@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { listShippedSources, readWebFile } from '@/testing/sources'
 import { codexMessages, messages } from './messages'
 
-const MESSAGES_PATH = 'src/i18n/messages.ts'
+const MESSAGES_DIR = 'src/i18n/'
 
 // Han characters plus CJK and full-width punctuation.
 const CJK_TEXT = /[\p{Script=Han}\u3000-\u303f\uff00-\uffef]/u
@@ -67,7 +67,7 @@ describe('i18n/messages', () => {
     const shared = new Set(flatten(baseMessages.zh).map(([key]) => key))
     const own = flatten(codexMessages.zh).map(([key]) => key)
     const code = listShippedSources()
-      .filter((file) => file.path !== MESSAGES_PATH)
+      .filter((file) => !file.path.startsWith(MESSAGES_DIR))
       .map((file) => file.code)
       .join('\n')
     expect(own.filter((key) => !shared.has(key) && !code.includes(`'${key}'`))).toEqual([])
@@ -75,7 +75,7 @@ describe('i18n/messages', () => {
 
   it('leaves no hard-coded Chinese outside the message catalog', () => {
     const offenders = listShippedSources()
-      .filter((file) => file.path !== MESSAGES_PATH)
+      .filter((file) => !file.path.startsWith(MESSAGES_DIR))
       .flatMap((file) =>
         file.code
           .split('\n')

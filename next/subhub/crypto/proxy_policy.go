@@ -16,7 +16,7 @@ import (
 // link-local, RFC1918, CGNAT, ULA, multicast, and unspecified IPs are also rejected.
 // An IPv6 address that delivers to an IPv4 one (mapped, NAT64, 6to4) is judged by that one too.
 //
-// Only the text is checked here. What a name resolves to is checked when dialing, see NewGuardedDialer.
+// Only the URL text is checked here; resolved target addresses are checked when dialing by the outbound transport.
 func ValidateProxyURLPolicy(raw string, allowPrivateProxy bool) error {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {

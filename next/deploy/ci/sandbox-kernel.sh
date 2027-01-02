@@ -2,7 +2,7 @@
 # Runs the plugin sandbox tests (next/server/internal/plugin/sandbox) on the
 # kernels of distribution packages, in QEMU (software emulation, no KVM
 # needed), so the Landlock layers of newer kernels are executed rather than
-# skipped (CONTRACTS §43.8, docs/DESIGN-2026-11-18-PLUGIN-SANDBOX-FS.md).
+# skipped (CONTRACTS §43.8).
 #
 # Usage (from the repository root, on a Docker host):
 #   sh next/deploy/ci/sandbox-kernel.sh <kernel .deb URL>... [-- <go test flags>]

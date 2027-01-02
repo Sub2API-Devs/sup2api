@@ -310,6 +310,7 @@ func TestF06ZeroHotPathOwnerLockAndAsyncColdBoot(t *testing.T) {
 func TestF02EndToEndAuxHelpersNeverEmitThreadInitTurnEventOrTouchThreadMeta(t *testing.T) {
 	ch := newClusterHarness(t)
 	svc := New(Config{Host: ch.baseHost, Clock: ch.clock, NodeID: "node-a"})
+	svc.SetAnalyticsReporting(true)
 	defer func() { _ = svc.Shutdown(context.Background()) }()
 	ctx := context.Background()
 	tok := makeJWT(1700000100, 1900000100)
@@ -650,6 +651,8 @@ func TestF07AndF13NotifyAccountChangedPeerBroadcastLeaseCancelAndShardCAS(t *tes
 
 	nodeA := New(Config{Host: ch.baseHost, Clock: ch.clock, NodeID: "node-a"})
 	nodeB := New(Config{Host: hostB, Clock: ch.clock, NodeID: "node-b"})
+	nodeA.SetAnalyticsReporting(true)
+	nodeB.SetAnalyticsReporting(true)
 	defer func() {
 		_ = nodeA.Shutdown(context.Background())
 		_ = nodeB.Shutdown(context.Background())

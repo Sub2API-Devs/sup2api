@@ -1,6 +1,6 @@
 # 插件开发：平台插件
 
-本文写给开发平台插件（声明账号类型、为网关请求服务的插件）的人：一次网关请求怎样经过插件、插件怎么写和怎么测，以及控制台“系统设置”和账号编辑器里的每一项设置在插件的请求上由谁生效、插件要配合什么。规则本身以 [CONTRACTS.md](CONTRACTS.md) 为准（转发的契约在 §112），本文只做说明、索引和对照；两者不一致时以 CONTRACTS 为准，并把本文改对。插件的打包、签名、权限、迁移、界面写法见 CONTRACTS §2、§23.4、§26、§36 和 [ARCHITECTURE.md](ARCHITECTURE.md) §5；设计的来龙去脉见 [DESIGN-2026-11-18-PLUGIN-FORWARDING-V2.md](DESIGN-2026-11-18-PLUGIN-FORWARDING-V2.md)。
+本文写给开发平台插件（声明账号类型、为网关请求服务的插件）的人：一次网关请求怎样经过插件、插件怎么写和怎么测，以及控制台“系统设置”和账号编辑器里的每一项设置在插件的请求上由谁生效、插件要配合什么。规则本身以 [CONTRACTS.md](CONTRACTS.md) 为准（转发的契约在 §112），本文只做说明、索引和对照；两者不一致时以 CONTRACTS 为准，并把本文改对。插件的打包、签名、权限、迁移、界面写法见 CONTRACTS §2、§23.4、§26、§36、§112 和 [ARCHITECTURE.md](ARCHITECTURE.md) §5。
 
 插件协议 3（核心 0.2.0 起）把协议转换从账号插件里拿了出去：**账号插件只管它声明的原生协议，转换由独立的"协议 ↔ IR"转换器做，账号对外多开放哪些协议由管理员在账号上勾选**。由此有两种插件骨架：黑盒账号插件（第 11 节）和转换器插件（第 12 节）；从旧协议升级的步骤在第 13 节。插件协议 4（核心 0.3.0 起，CONTRACTS §156）让一个协议有多个端点（`openai.images` 的生图与改图，`gemini.generate` 的非流式、流式和两个 API 版本），由核心选定上游端点、写在 `meta.upstream_endpoint` 里，插件按它选上游路径（2.10 节）。第 1 到第 10 节讲的转发规则对两种骨架里的账号插件都适用。
 
@@ -14,13 +14,13 @@
 
 | 步 | 谁 | 做什么 |
 |---|---|---|
-| 1 | 核心 | 鉴权、限额、请求级钩子、价格、余额、预扣（可调插件的 `EstimateUsage`）、调度选号、并发与限流 |
+| 1 | 核心 | 鉴权、限额、请求级钩子、价格、缓存余额与透支上限准入估算（可调插件的 `EstimateUsage`，不锁库预扣，CONTRACTS §165）、调度选号、并发与限流 |
 | 2 | 核心 | 协议转换（客户端协议不是账号类型声明的协议时：入站转换器解析成 IR，出站转换器构造声明协议的请求，第 12 节）、账号模型映射、引用模型映射、强制流式、`claude_max_tokens`、账号参数覆盖的请求体部分；模型可用性预检 |
 | 3 | 核心 → 插件 | `Execute`：元信息、账号（含凭证）、**完整请求体**（上游协议，核心的改写都已做完）、白名单内的客户端请求头、尝试序号，以及两个标志 `extract_usage`、`task_submission` |
 | 4 | 插件 | 构造最终的上游请求：方法、URL、请求头、请求体字节；需要时自己签名。可以先用 `Fetch` 发辅助请求（换令牌、上传、预检） |
 | 5 | 插件 → 核心 | `Relay`（不等待）或 `RelayAndWait`（等待），把请求交给核心的 HTTP 客户端 |
 | 6 | 插件 → 核心 | `Execute` 返回事实：`host_usage`、`usage`、`task` 或 `classification` |
-| 7 | 核心 | 发送（账号代理、SSRF、请求头分层、超时、断开处理）、中继、读用量、结算；上游出错时调 `ClassifyError` 并按故障策略裁决 |
+| 7 | 核心 | 发送（账号代理、SSRF、请求头分层、超时、断开处理）、中继、读用量、单语句结算（`bill_usage`，CONTRACTS §63.7）；上游出错时调 `ClassifyError` 并按故障策略裁决 |
 
 上表是回答直通的账号类型（清单 `answer: "passthrough"`）。账号类型声明 `answer: "plugin"` 时第 5 到 7 步换成 `ExecuteStream`：核心发送插件构造的请求，把上游回答原样交给插件的 `Answer`，插件写出声明协议的回答（第 11 节，CONTRACTS §151）。
 
@@ -32,9 +32,9 @@
 | 端点声明 `usageSource: "plugin"` | `extract_usage` | `RelayAndWait` | `usage`；读不出时 `host_usage`（核心记 `usage_extract=fallback`）；上游出错时 `classification` | 中继调用里立即发送；调用返回观察（2xx）或错误事实 |
 | 任务提交（`endpoint.task.action: "submit"`） | `task_submission` | `RelayAndWait` | `task`；上游出错时 `classification` | 同上 |
 
-- 等待形式下什么都没返回（或 `Execute` 报错、插件崩溃，或返回了 `host_usage` 而核心的读数完全为空）：同步请求记一条零费用的“未上报”记录（`error_type=usage_unreported`，预扣释放，ERROR 日志），已缓冲的非流式回答不发出、回 503，已开始的流异常结束；任务提交没有 `task` 时任务不登记、客户端报错、预扣释放（任务失败的路径，不是“未上报”）。等待期间插件崩溃或放弃调用，核心切断上游、这个请求不计费。核心不替插件补记用量。不等待形式下插件返回 `host_usage` 而核心的读数完全为空时，客户端已经拿到回答，记录同样是零费用的“未上报”（CONTRACTS §112.2）。
+- 等待形式下什么都没返回（或 `Execute` 报错、插件崩溃，或返回了 `host_usage` 而核心的读数完全为空）：同步请求记一条零费用的“未上报”记录（`error_type=usage_unreported`，不计费，ERROR 日志），已缓冲的非流式回答不发出、回 503，已开始的流异常结束；任务提交没有 `task` 时任务不登记、客户端报错、不计费（任务失败的路径，不是“未上报”）。等待期间插件崩溃或放弃调用，核心切断上游、这个请求不计费。核心不替插件补记用量。不等待形式下插件返回 `host_usage` 而核心的读数完全为空时，客户端已经拿到回答，记录同样是零费用的“未上报”（CONTRACTS §112.2）。
 - WebSocket（`platform.websocket.v1`）：会话的每一轮消息调一次 `Execute`，请求体是这一轮的消息。插件照常 `Relay` + `host_usage`，给出握手地址（`ws(s)://` 或 `http(s)://`）、握手头和最终消息；核心在会话还没有上游连接时用这一轮的 URL 和握手头建连（首轮，或上游连接结束后的下一轮，CONTRACTS §142），以后每轮只发消息。WebSocket 端点没有等待形式（CONTRACTS §83.6、[OPENAI-RESPONSES-WEBSOCKET.md](OPENAI-RESPONSES-WEBSOCKET.md)）。端点声明的 `controlMessages`（openai：`response.interrupt`、`response.cancel`）不是一轮，核心不调 `Execute`，原样写进上游连接；一轮里上游回 401 错误事件后核心丢掉上游连接，下一轮重新握手（CONTRACTS §157.6、§157.7）。经随包辅助进程出站的插件（`UpstreamTransport`）要在 SDK 里打开 `clibridge.Config.WithWebSocket()`（运行时开关在 `Configure` 里调 `Bridge.SetWebSocket(on)`）并让辅助进程实现 `GET /ws`，否则它的 WebSocket 端点按运行时判断不算原生（CONTRACTS §157）；无本地传输桥的插件若需在 `Configure` 中按插件设置动态开关原生 WebSocket（关闭时回退至核心 HTTP SSE 桥），实现 `pluginsdk.UpstreamWebSocketReporter`（`UpstreamWebSocket() bool`，核心 0.3.31 起，CONTRACTS §177.2）。
-- **推荐默认做法**：常规平台插件不申请 `net.direct` 或 `exec`（平台插件不得申请普通 `net`，清单检查报 `platform_net`；普通 `net` 受内核 `seccomp` 禁死直连外部套接字，仅走核心 `EgressService` 隧道），插件只描述请求、不开套接字；上游请求、辅助请求都经核心内置 HTTP 客户端发出，核心套上账号的代理、SSRF 规则、超时和运营方的请求头设置。仅当上游严格校验官方客户端原生 TLS 指纹 / HTTP2 帧行为且由插件本机直连时（如 `grok_build`；`codex` 自 0.9.0 起已将传输桥迁入独立外部服务 `codex-hub`），插件才声明极高风险宿主权限 `exec`（随包辅助二进制）与 `net.direct`（无 `scope`；两项均由持有 `plugin:grant:critical` 权限的用户批准），通过 `sdk/pluginsdk/clibridge` 与 `UpstreamTransportProvider` 向核心注册本地 Unix socket 传输桥，放开内核 `seccomp` 外部套接字封锁以由随包辅助 CLI 直接建立外部连接并自动应用核心随请求下发的账号代理（CONTRACTS §143.1）。插件不重试、不换号，一次执行最多一个中继。
+- **推荐默认做法**：常规平台插件不申请 `net.direct` 或 `exec`（平台插件不得申请普通 `net`，清单检查报 `platform_net`；普通 `net` 受内核 `seccomp` 禁死直连外部套接字，仅走核心 `EgressService` 隧道），插件只描述请求、不开套接字；上游请求、辅助请求都经核心内置 HTTP 客户端发出，核心套上账号的代理、SSRF 规则、超时和运营方的请求头设置。第一方需要官方客户端传输栈或子进程隔离的平台（`codex` 0.9.x、`grok_build` 0.4.x、`antigravity` 0.1.x）均已改为薄适配插件加外部独立 Hub（`codex-hub`、`grok-hub`、`antigravity-hub`，CONTRACTS §179–§181）。仅当自定义插件确需在核心本机直连并严格复刻原生 TLS 指纹 / HTTP2 帧行为时，才声明极高风险宿主权限 `exec`（随包辅助二进制）与 `net.direct`（无 `scope`；两项均由持有 `plugin:grant:critical` 权限的用户批准），通过 `sdk/pluginsdk/clibridge` 与 `UpstreamTransportProvider` 向核心注册本地 Unix socket 传输桥，放开内核 `seccomp` 外部套接字封锁以由随包辅助 CLI 直接建立外部连接并自动应用核心随请求下发的账号代理（CONTRACTS §143.1）。插件不重试、不换号，一次执行最多一个中继。
 - `Execute` 不计时：插件在 `Execute` 里自己的工作没有时限，等待形式的交换也没有总时限（所有者决定“超时、限制都去掉”，CONTRACTS §112.16）。挂住的插件由客户端离开、上游超时（管理员配置）或它的进程结束收场：客户端离开会取消 `Execute` 调用，但等待形式下只到中继开始发送为止，之后上游交换按断开策略处理，插件读观察之后的工作不再随客户端取消（它的事实还要入账）；期间这次尝试占着账号和 API Key 的槽位，所以插件要自己保证每一步都会结束、把 `ctx` 传到底。平台调用超时（网关设置 `platform_call_timeout_ms`）只管不等待形式下的 `ClassifyError` 和读断开策略（CONTRACTS §111.4）。
 
 ## 2. 写一个平台插件
@@ -74,7 +74,7 @@ func (p *Plugin) BuildUpstream(ctx context.Context, in *pluginv1.ExecuteRequest)
 - **目标主机**：URL 的主机必须是清单 `externalServices` 之一（含子域）、这次调用的账号自己的上游地址的主机（账号类型 `upstreamFields` 声明的字段，只比主机名、不含子域），或清单 `ui.settings.upstreamFields`（`manifest.Form.UpstreamFields`）声明的插件全局设置上游地址的主机（核心 0.3.31 起，支持完整 URL 与裸 `host[:port]` / `[IPv6]:port`，同样只比主机名、不含子域；清单校验要求每项非空去空白顶层键、不重复、**不与 `ui.settings.secrets` 重叠**，且非空时强制 `hostCompat >= 0.3.31`，CONTRACTS §177.1）。别的主机核心拒绝（`INVALID_ARGUMENT`，这次尝试按插件不可用换号）。代码里写死的默认地址（如 `api.openai.com`、各区域的 `bedrock-runtime.<region>.amazonaws.com`）要写进 `externalServices`，让运营方按账号填地址的字段写进 `accountTypes[].upstreamFields`，全插件共用的外部服务地址字段写进 `ui.settings.upstreamFields`。每个账号类型都必须写 `upstreamFields`，没有按账号填的地址（OAuth、云厂商按区域拼地址、或统一走插件设置 `ui.settings.upstreamFields` 的类型）写 `[]`，没写的清单装不上（CONTRACTS §21.3）。规则是 `manifest.Manifest.UpstreamHostAllowedWithSettings`，取回、`SendAccountRequest` 和假宿主用同一个（CONTRACTS §112.17、§177.1）。声明过的主机也可能被管理员在“系统设置 → 插件联网”里屏蔽（或在“屏蔽所有域名”下没列进允许列表，CONTRACTS §113.3）：核心同样什么都不发，这次尝试换号，信息是 `plugin <key>: <host> is on the blocked list of plugin network access`（或 `is not on the allowed list`）。假宿主不模拟这项设置。
 - `Body(b)` 是最终发出的字节，核心不再改；`Model(m)` 是记进使用记录的上游模型（类型声明了模型可用性时，核心核对它与自己算的上游模型一致，不一致按插件不可用换号）。超时、代理、TLS、重定向、重试不归插件（超时由管理员配置，SDK 不提供收紧它们的方法）。
 - `pluginsdk.RequestModel(in)`：请求体的 `model`，没有则 `meta.model`（都已经过账号的模型映射）。`pluginsdk.RequestStream(in)`：`meta.stream` 或请求体的 `"stream": true` 任一为真。
-- 请求体上限（网关设置 `max_request_body_mb`，CONTRACTS §111）只管网关读客户端的请求。核心交给插件的请求体可能因为自己的改写比它大，插件交回的中继请求体、取回的请求体也都不检查大小（CONTRACTS §112.16）。插件不设自己的大小上限。
+- 请求体上限（网关设置 `max_request_body_mb`，CONTRACTS §111）与节点在途请求体总预算（`max_inflight_body_mb`，CONTRACTS §111.6）只管网关读客户端的请求。核心交给插件的请求体可能因为自己的改写比它大，插件交回的中继请求体、取回的请求体也都不检查大小（CONTRACTS §112.16）。插件不设自己的大小上限。非 GET 的 HTTP `proxy` 端点若需原样接收 `multipart/form-data`（如 `grok_build` 的 `/grok/v1/stt` 音频文件上传），在清单端点声明 `"request": { "modelSource": "plugin", "multipart": true }`（核心不按 JSON 解析请求体，因此不得与 `modelPath`、`streamPath`、`promptTextPaths`、`modelReferences` 同用，且要求 `hostCompat >= 0.3.33`，CONTRACTS §180）。
 
 核心不检查插件交回的请求体（不再比对模型、流式标志），这是插件的责任，由一致性套件（第 4 节）检查：模型引用与交入的一致，交入时流式为真交回仍为真，合法 JSON，没有重复键。
 
@@ -85,7 +85,7 @@ func (p *Plugin) BuildUpstream(ctx context.Context, in *pluginv1.ExecuteRequest)
 | 写入时机 | 运营方的透传和覆盖**之后**，运营方改不掉 | 运营方设置**之前** |
 | 运营方能做什么 | 不能改 | 客户端头透传**只补没有的**（不替换默认头）；请求头覆盖（`header_override`）和参数覆盖的请求头部分可以设值或删除 |
 
-核心交给插件的客户端请求头（`inbound_headers`）已经按清单过滤过：账号类型在这个平台上写了 `passHeaders` 就用它，写成 `[]` 就一个都不交，没写才用平台的列表（`AccountPlatform.ClientHeaders`）。交来的头插件要作为默认头转发（或由权威头改写/清空，一致性第 4 条），不想转发任何客户端头的类型在清单里写 `"passHeaders": []`（`grok_build` 在 `openai` 平台上就这样）。
+核心交给插件的客户端请求头（`inbound_headers`）已经按清单过滤过：账号类型在这个平台上写了 `passHeaders` 就用它，写成 `[]` 就一个都不交，没写才用平台的列表（`AccountPlatform.ClientHeaders`）。交来的头插件要作为默认头转发（或由权威头改写/清空，一致性第 4 条），不想转发任何客户端头的类型在清单里写 `"passHeaders": []`（例如测试插件 `e2e/testplugins/answerlines` 在 `openai` 平台上就这样写）。
 
 只对第一次尝试的账号有意义的客户端头（上游发给那个账号的路由令牌，例如 codex 的 `x-codex-turn-state`）在同一条目里写进 `accountBoundHeaders`：请求换到另一个账号后，核心交来的 `inbound_headers` 里就没有它们，同一账号上的重试照常有（CONTRACTS §141.4）。每个名字必须在这个类型在该平台上生效的 `passHeaders` 里（自己写了用自己的，没写用平台的），清单检查报 `not_passed`、`duplicate`、`required`。插件什么都不用改：每次尝试仍按同样输入构建。
 
@@ -93,7 +93,7 @@ func (p *Plugin) BuildUpstream(ctx context.Context, in *pluginv1.ExecuteRequest)
 "platforms": [{ "platform": "openai", "passHeaders": ["x-codex-turn-state", "..."], "accountBoundHeaders": ["x-codex-turn-state"] }]
 ```
 
-发送时自下而上：插件的默认头 → 透传（账号 `header_passthrough`、`header_override` 的透传键、粘性规则，只补没有的）→ `header_override` 与 `param_override` 的设值和删除 → 插件的权威头 → 没有 Content-Type 时补 `application/json`（CONTRACTS §86.5）。WebSocket 握手同样分层（`websocket.go` `dial` 调同一个 `layerHeaders`）：插件的默认头 → `header_override` 与 `param_override` 的设值和删除（来自第一轮消息的改写）→ 插件的权威头（空值删除），**不套透传**，也不补 Content-Type；插件给的传输层的头（`upgrade`、`sec-websocket-*`、`content-type`、`content-length` 等，`handshakeOwned`）被跳过。
+发送时自下而上：插件的默认头 → 透传（账号 `header_passthrough`、`header_override` 的透传键、粘性规则，只补没有的）→ `header_override` 与 `param_override` 的设值和删除 → 插件的权威头 → 没有 Content-Type 时补 `application/json`（CONTRACTS §86.5）。WebSocket 握手同样分层（`websocket_upstream.go` `dial` 调同一个 `layerHeaders`）：插件的默认头 → `header_override` 与 `param_override` 的设值和删除（来自第一轮消息的改写）→ 插件的权威头（空值删除），**不套透传**，也不补 Content-Type；插件给的传输层的头（`upgrade`、`sec-websocket-*`、`content-type`、`content-length` 等，`handshakeOwned`）被跳过。
 
 放哪一类：
 
@@ -172,7 +172,7 @@ return pluginsdk.NewUpstream(req.Method, req.URL.String()). // the URL as signed
 - **建账号之前的授权**（设备码、OAuth 换令牌等，账号还不存在）也用 `Fetch`，在插件自己的管理路由里发，带上账号表单的代理票据（CONTRACTS §117）：
   - 原生账号表单收到 prop `proxyTicket`（`@sub2api/host` 的 `ProxyTicketSource`，UI 3.20 起），**每次**调用插件的授权路由（开始、每次轮询、换令牌、粘贴回调）之前都调用它现取一张票据，放进请求体（约定字段 `proxy_ticket`）；
   - 插件用 `pluginsdk.RouteProxyTicket(req)` 读这次调用的票据（缺了回 400），这次调用里的请求都 `Fetch(ctx, &pluginv1.ExecutionHTTPRequest{..., ProxyTicket: ticket})`，核心从表单**此刻**选的代理发出（没选就直连），插件看不到代理（建账号之前；账号建好以后代理随 `Account` 下发，2.8a）。票据不要存进授权会话沿用：授权开始后管理员改了代理，下一次调用就该走新代理；
-  - 路由调用里的取回若带 `proxy_ticket`，可访问 `externalServices`（含子域）或 `ui.settings.upstreamFields`（精确主机），按表单此刻选的代理发出；核心 0.3.31 起，已登录路由调用里的取回若**不带 `proxy_ticket`**，**仅允许访问 `ui.settings.upstreamFields` 解析出的主机**（不放行 `externalServices`；访问 `externalServices` 仍必须携带 `proxy_ticket`），由核心按无票据直连发出（`core.PluginRouteFetcher.FetchDirectPluginRoute`，强制校验已登录控制台用户 `core.UserID(ctx) > 0`、`CheckPluginUpstreamWithSettings`、`CheckPluginNetwork` 与直连 SSRF，CONTRACTS §177.2），适用于插件在管理路由中直接访问 `ui.settings.upstreamFields` 声明的自建后端服务（如 `codex` 0.9.0 访问 `codex-hub`）。票据只对发它的那个用户、这个插件有效，核心每次按该用户当时的权限复查。传输失败是 `transport_error`（可以重试），RPC 错误是核心拒绝发送（票据或代理不可用）：请求没有发出，不要因此结束授权会话，管理员把表单的代理改好后，下一次调用带着新票据就能发出；
+  - 路由调用里的取回若带 `proxy_ticket`，可访问 `externalServices`（含子域）或 `ui.settings.upstreamFields`（精确主机），按表单此刻选的代理发出；核心 0.3.31 起，已登录路由调用里的取回若**不带 `proxy_ticket`**，**仅允许访问 `ui.settings.upstreamFields` 解析出的主机**（不放行 `externalServices`；访问 `externalServices` 仍必须携带 `proxy_ticket`），由核心按无票据直连发出（`core.PluginRouteFetcher.FetchDirectPluginRoute`，强制校验已登录控制台用户 `core.UserID(ctx) > 0`、`CheckPluginUpstreamWithSettings`、`CheckPluginNetwork` 与直连 SSRF，CONTRACTS §177.2）。核心 0.3.34 起另提供 `pluginsdk.SendPluginRequest`（`HostService.SendPluginRequest`，CONTRACTS §179.6）：直接向插件自身 `ui.settings.upstreamFields` 声明的外部服务发请求（同样过 `netguard` 与插件联网规则、不跟随重定向），同时支持管理路由与后台事件同步（`OnEvents`，设 `Background: true`）；第一方薄插件（`codex`、`grok_build`、`antigravity`）统一通过 `next/subhub-client` 调用 `pluginsdk.SendPluginRequest` 访问各自的 Hub。票据只对发它的那个用户、这个插件有效，核心每次按该用户当时的权限复查。传输失败是 `transport_error`（可以重试），RPC 错误是核心拒绝发送（票据或代理不可用）：请求没有发出，不要因此结束授权会话，管理员把表单的代理改好后，下一次调用带着新票据就能发出；
   - 不需要 `net`。测试里 `Harness.DoAs` 会给路由调用发执行令牌，假宿主同样按 `UpstreamHostAllowedWithSettings` 校验路由取回的目标主机。
 - 插件自己的其他对外连接（Webhook、SMTP 等，不是转发、不是取回、也不是建账号前的授权）走核心 `EgressService` 出口隧道（内核 `seccomp` 禁死直连外部套接字），需要 `net` 授权（`RiskHigh`，平台插件不得申请普通 `net`，清单检查报 `platform_net`），还要通过管理员在“系统设置 → 插件联网”里的域名设置（默认放行，可以屏蔽某些域名，或改为只允许列出的域名，CONTRACTS §113）。被拒的拨号返回错误、在插件的外部访问日志里写明原因；插件要把这类错误当成配置问题报告，不要重试。这项设置同样管核心替插件发出的请求：中继、取回、`SendAccountRequest` 被它拒绝时与主机规则拒绝时一样（`Relay` 换号，取回和 `SendAccountRequest` 回 `PERMISSION_DENIED`，信息写明是插件联网的屏蔽或允许列表）；配额查询、凭证续期的请求被拒时插件拿到 `transport_error`（`status` 0），按传输失败处理；账号测试和拉取模型列表的失败显示给管理员。这类拒绝不要重试，也记在插件的外部访问日志里。
 
@@ -220,7 +220,7 @@ func (p *Plugin) Monitor(ctx context.Context, in *pluginv1.PollRequest) (*plugin
 }
 ```
 
-- 提交：`ExecuteDefault` 做 `RelayAndWait` → `ParseTaskSubmission` → `ReportTask(task)`。解析失败时返回错误：任务不登记，客户端报错，预扣释放。`task.usage.reserve` 是更准的第二次预估，核心登记任务时原子地替换请求前的预扣。插件拿不到任务 ID 和回执。
+- 提交：`ExecuteDefault` 做 `RelayAndWait` → `ParseTaskSubmission` → `ReportTask(task)`。解析失败时返回错误：任务不登记，客户端报错，不计费。`task.usage.reserve` 是任务提交阶段的初始用量估算，核心登记任务时按它入账，后续由 `Monitor` 终态对账修正（CONTRACTS §25.4）。插件拿不到任务 ID 和回执。
 - 观察：核心认领到期任务后调 `Monitor`（租约、调度、原账号都归核心）。`Monitor` 只能 `Fetch`、不能中继；结果在返回值里，返回 `nil` 或报错算一次查询失败。终态只在这次调用里有一次完整、成功的 `Fetch`（拿到 HTTP 状态、没有传输错误）时才被接受。结果不限大小。`PollFailure`、`TaskNotFound` 构造对应的结果。
 
 ### 2.8a 账号的全部信息与代理（CONTRACTS §124）
@@ -233,7 +233,7 @@ func (p *Plugin) Monitor(ctx context.Context, in *pluginv1.PollRequest) (*plugin
 
 ### 2.9 不要做的事
 
-- 不开套接字、不用 `http.DefaultClient` 或厂商 SDK 客户端；对外只有 `Relay`、`RelayAndWait`、`Fetch`（请求之外是 `SendAccountRequest`）。`Account.proxy` 不用来自己联网（2.8a）。
+- 不开套接字、不用 `http.DefaultClient` 或厂商 SDK 客户端；对外只有 `Relay`、`RelayAndWait`、`Fetch`（请求之外是 `SendAccountRequest`、`SendPluginRequest`）。`Account.proxy` 不用来自己联网（2.8a）。
 - 不重试、不换号、不按请求缓存构造结果（`attempt > 0` 时从头构造）；按账号缓存令牌可以。
 - 构造里不直接 `time.Now()`、不遍历 map 拼字符串（确定性）；把 `ctx` 传给 `Fetch`、`Relay`，不要用 `context.Background()`（取消）。
 - 不在插件里实现限流、并发、粘性、价格、断开计费、自动禁用这类核心统一处理的逻辑；要让账号禁用到某个时刻，实现 `ClassifyError`。
@@ -297,7 +297,7 @@ if relay.Wait || !proto.Equal(ex.Response, pluginsdk.ReportHostUsage()) { ... }
 - 只测构造时直接调 `p.BuildUpstream(ctx, in)` 比较结果。
 - `h.Balance(ctx, account, answer)` 像核心一样做一次余额查询：`BuildBalanceRequest` 的每个请求先按清单的主机规则判断（有一个不行就都不发，`PERMISSION_DENIED`），再逐个交给 `answer`（不跟随重定向，nil 算传输错误），回答按顺序交给 `ParseBalanceResponse`，返回结果（单位照插件给的原样，可以为空，与核心相同）。
 
-**一致性套件**（`sdk/pluginsdk/pluginsdktest/conformance`）：平台插件在自己的测试里调一次 `conformance.Run(t, plugin, cases...)`，逐条检查 20 条规则。转发的 12 条：恰好一次中继、形式与返回种类、交回的请求体、请求头（声明的集合）、不重试、确定性、换号、不开套接字、取消、大请求体（额外分配不超过请求体的 4 倍）、WebSocket、余额（清单声明 `balance` 的类型要读得出余额，请求的主机过主机规则，传输错误和空回答给出错误结果；没声明的回 `UNIMPLEMENTED`）。回答的 8 条（第 13 到 20 条）：第 13 条对每个插件都跑，清单里每个账号平台条目都声明了 `answer`，有条目声明 `plugin` 时插件必须实现 `pluginsdk.Answerer`、没有时不许实现；第 14 到 20 条只对"插件负责回答"的用例跑，用例在 `Case.Answer` 里给出按上游自己分帧录制的回答（`OK`、`Error`，上游会有"200 但一开始就是错误"时再给 `ErrorFirst`），套件经 `Harness.ExecuteStream` 喂给插件，检查写出的回答能被声明协议的内置 reader 读成合法事件流、清单的用量规则能从中读出非零用量、上游非 2xx 和首帧错误都在提交之前带分类失败、上游中途断开时已提交的流以协议的错误事件收尾、取消后 2 秒内返回、同一段上游字节任意切分写出的字节相同。声明协议不是内置协议时套件读不了回答，相应的项只打日志。账号类型服务别的插件声明的平台时（New API 服务 TypeSafe 平台），把那个平台放进 `Plugin.Platforms`（`typesafe.Platform()`），套件就认得它的协议和客户端请求头。输入表、例外的写法和套件证明不了的事见 [它的 README](../sdk/pluginsdk/pluginsdktest/conformance/README.md)。十二个平台插件和 e2e 的测试插件 `answerlines` 都调用它（`Plugin.Manifest` 必填，交给插件的客户端请求头从清单读）。大请求体的大小（8 MiB）和取消的等待时限（2 秒）是套件内部的常量，`Plugin` 没有对应字段。每个 HTTP 协议要在核心会发的每种形式下都有用例，形式由套件从协议的端点读出，插件不能声明自己不服务某种形式；WebSocket 协议不列在 `Protocols` 里，它的轮次只归第 11 条。只有 bedrock 声明了例外，都是 InvokeModel 本身的性质：流式用例的 `03_body`（InvokeModel 按 URL `invoke-with-response-stream` 选流式，请求体里带 `stream` 会被拒绝）和全部用例的 `04_headers`（客户端的 `anthropic-beta` 放进请求体的 `anthropic_beta`，Bedrock 不收这个请求头）。
+**一致性套件**（`sdk/pluginsdk/pluginsdktest/conformance`）：平台插件在自己的测试里调一次 `conformance.Run(t, plugin, cases...)`，逐条检查 20 条规则。转发的 12 条：恰好一次中继、形式与返回种类、交回的请求体、请求头（声明的集合）、不重试、确定性、换号、不开套接字、取消、大请求体（额外分配不超过请求体的 4 倍）、WebSocket、余额（清单声明 `balance` 的类型要读得出余额，请求的主机过主机规则，传输错误和空回答给出错误结果；没声明的回 `UNIMPLEMENTED`）。回答的 8 条（第 13 到 20 条）：第 13 条对每个插件都跑，清单里每个账号平台条目都声明了 `answer`，有条目声明 `plugin` 时插件必须实现 `pluginsdk.Answerer`、没有时不许实现；第 14 到 20 条只对"插件负责回答"的用例跑，用例在 `Case.Answer` 里给出按上游自己分帧录制的回答（`OK`、`Error`，上游会有"200 但一开始就是错误"时再给 `ErrorFirst`），套件经 `Harness.ExecuteStream` 喂给插件，检查写出的回答能被声明协议的内置 reader 读成合法事件流、清单的用量规则能从中读出非零用量、上游非 2xx 和首帧错误都在提交之前带分类失败、上游中途断开时已提交的流以协议的错误事件收尾、取消后 2 秒内返回、同一段上游字节任意切分写出的字节相同。声明协议不是内置协议时套件读不了回答，相应的项只打日志。账号类型服务别的插件声明的平台时（New API 服务 TypeSafe 平台），把那个平台放进 `Plugin.Platforms`（`typesafe.Platform()`），套件就认得它的协议和客户端请求头。输入表、例外的写法和套件证明不了的事见 [它的 README](../sdk/pluginsdk/pluginsdktest/conformance/README.md)。十三个平台插件和 e2e 的测试插件 `answerlines` 都调用它（`Plugin.Manifest` 必填，交给插件的客户端请求头从清单读）。大请求体的大小（8 MiB）和取消的等待时限（2 秒）是套件内部的常量，`Plugin` 没有对应字段。每个 HTTP 协议要在核心会发的每种形式下都有用例，形式由套件从协议的端点读出，插件不能声明自己不服务某种形式；WebSocket 协议不列在 `Protocols` 里，它的轮次只归第 11 条。只有 bedrock 声明了例外，都是 InvokeModel 本身的性质：流式用例的 `03_body`（InvokeModel 按 URL `invoke-with-response-stream` 选流式，请求体里带 `stream` 会被拒绝）和全部用例的 `04_headers`（客户端的 `anthropic-beta` 放进请求体的 `anthropic_beta`，Bedrock 不收这个请求头）。
 
 **只测回答**时直接用假宿主：`h.ExecuteStream(ctx, in, pluginsdktest.Upstream{Status: 200, Chunks: [][]byte{…}})` 返回 `*StreamExecution`（插件构造的请求、是否提交、回答头、写出的字节、失败时的分类），断言插件交回的声明协议字节。
 
@@ -322,9 +322,9 @@ if relay.Wait || !proto.Equal(ex.Response, pluginsdk.ReportHostUsage()) { ... }
 
 | 设置 | 归属 | HTTP / WebSocket | 说明与位置 |
 |---|---|---|---|
-| 最低余额、高额费用警告（没有价格的模型一律拒绝，不是设置，CONTRACTS §17.3） | 核心统一 | 一致 / 每轮检查 | `pipeline_billing.go` `prepareBilling` |
-| 请求预扣 Token 数、输出预留 | 核心统一；**插件配合**：可实现 `EstimateUsage` 给出更准的估算，返回 `Unimplemented` 时核心用本地 tokenizer（`task.submit` 端点必须实现） | 一致 / 每轮 | `precharge.go`，CONTRACTS §25.8 |
-| 客户端中途断开时（读完再计费 / 按预扣计费 / 不计费） | 核心统一 | 一致（等待形式同样） / 不续读，按预扣（契约规定） | `disconnect.go`；CONTRACTS §25.8。终止用量事件送达客户端之后才断开的请求按成功计费（三种策略都一样）；等待形式下插件放弃中继调用（被终止、进程退出）记为上游中断，不算客户端断开 |
+| 最低余额、用户透支上限（`max_overdraft_per_user`）、高额费用警告（没有价格的模型一律拒绝，不是设置，CONTRACTS §17.3） | 核心统一 | 一致 / 每轮检查 | `pipeline_billing.go` `prepareBilling`、`billing/precharge.go` `admit`；CONTRACTS §165 |
+| 准入估算 Token 数（`pre_consume_tokens`）、输出预留（`output_reserve_tokens`） | 核心统一；**插件配合**：可实现 `EstimateUsage` 给出更准的估算，返回 `Unimplemented` 时核心用本地 tokenizer（`task.submit` 端点必须实现）。仅作缓存余额准入比较与断开 `"precharge"` 策略依据，不锁库预扣 | 一致 / 每轮 | `precharge.go`；CONTRACTS §25.8、§165、§170 |
+| 客户端中途断开时（读完再计费 `"continue"` / 按准入估算计费 `"precharge"` / 不计费 `"free"`） | 核心统一 | 一致（等待形式同样） / 不续读，按准入估算计费（契约规定） | `disconnect.go`；CONTRACTS §25.8、§165。终止用量事件送达客户端之后才断开的请求按成功计费（三种策略都一样）；等待形式下插件放弃中继调用（被终止、进程退出）记为上游中断，不算客户端断开 |
 | 用量来源 | **插件配合**：在端点或账号类型上声明 `usage` 规则；规则表达不了时声明 `usageSource: "plugin"` 并实现 `UsageExtractor`（第 2.7 节） | 一致 / WebSocket 不支持 `usageSource: "plugin"`（清单检查拒绝） | `forward.go`、`waited.go`、`sdk/manifest/check/websocket.go` |
 
 流式用量规则的写法会影响断开判定：**输出 token 数要映射在一个指名的终止事件上**（例如 Anthropic 的 `message_delta`、Responses 的 `response.completed`），核心据此判断“最终用量已经送达客户端”（`usagerules.Acc.Final`）。映射在任意事件（`"event": ""`）上的规则不会被当成终止，只能以读到流结束为准。
@@ -337,11 +337,12 @@ if relay.Wait || !proto.Equal(ex.Response, pluginsdk.ReportHostUsage()) { ... }
 | 设置 | 归属 | HTTP / WebSocket | 说明与位置 |
 |---|---|---|---|
 | 协议转换、账号参数覆盖（请求体）、Claude 默认 max_tokens 内置覆盖、强制流式 | 核心统一，在交给插件**之前**执行；插件拿到的是改写完的请求体 | 一致 / 每轮 | `upstreamBody`、`rewriteBody`；CONTRACTS §84、§84.1、§88。插件在其后的改写（过滤字段、厂商清洗）可以改掉覆盖的结果，见第 3 节的顺序变化 |
-| 账号参数覆盖（请求头）、请求头覆盖 `header_override`、请求头透传 | 核心统一；**插件配合**：按 2.3 把头分成权威头和默认头 | 默认头可被覆盖设值或删除，透传只补没有的；权威头不受影响，空值的权威头删掉同名头 / 握手按同样的层次套默认头、`header_override` 与 `param_override` 的请求头部分、权威头（空值删除），透传不生效（有意如此，`websocket.go` `dial`）；请求头覆盖是参数覆盖的初始请求头状态，和第一轮消息的改写一起执行：改写失败（或已存的请求头覆盖编译不过）时这次尝试结束、不握手，`return_error` 按它的设置回给客户端或换号，其余换号，都不罚账号 | `upstreamRequest`；CONTRACTS §84、§86.5、§108 |
+| 账号参数覆盖（请求头）、请求头覆盖 `header_override`、请求头透传 | 核心统一；**插件配合**：按 2.3 把头分成权威头和默认头 | 默认头可被覆盖设值或删除，透传只补没有的；权威头不受影响，空值的权威头删掉同名头 / 握手按同样的层次套默认头、`header_override` 与 `param_override` 的请求头部分、权威头（空值删除），透传不生效（有意如此，`websocket_upstream.go` `dial`）；请求头覆盖是参数覆盖的初始请求头状态，和第一轮消息的改写一起执行：改写失败（或已存的请求头覆盖编译不过）时这次尝试结束、不握手，`return_error` 按它的设置回给客户端或换号，其余换号，都不罚账号 | `upstreamRequest`；CONTRACTS §84、§86.5、§108 |
 | 上游只接受流式（`streamOnly`） | **插件配合**：在账号类型路由上声明；核心在交给插件前把流式写进请求体（端点的 `request.streamPath`），插件交回时保持。只对靠请求体字段决定流式的端点生效；Gemini 的 `streamGenerateContent` 由路径决定流式、没有 `streamPath`，写了也不改变行为——只声明这个端点就够了，非流式的 `generateContent` 客户端由核心的形式转换服务（下一行） | 一致 / 不适用 | `streamonly.go`，CONTRACTS §83 |
 | 同一请求的另一种回答形式（形式转换） | 核心统一，插件不用做什么：Gemini 类型只声明 `generate_content` 或 `stream_generate_content` 其中一个端点时（两者清单 `formOf` 配对，同属 `gemini.generate`），另一个端点的请求原样发到声明的那个端点，`meta.upstream_endpoint` 是声明的端点，回答由核心收集成 JSON 或展开成 SSE / 数组分帧，用量照读照计费；账号开了 `gemini.generate` 就两个端点都服务 | 一致 / 不适用 | `core.ServesEndpoint`、`formfit.go`，CONTRACTS §155、§156.5 |
 | 流开头扣住（上游协议 `openai.responses` 的流式回答） | 核心统一，插件不用做什么：扣住到回答开始（第一个 `response.` 开头、又不是 `created` / `in_progress` / `queued` / `metadata` 的事件；`keepalive` 等其他事件一起扣住）再转发，之前的 `error` / `response.failed` 按 HTTP 500 交给插件的 `ClassifyError` 和故障策略 | 只管 HTTP / WebSocket 轮次不扣（照旧在轮次里结束），流内错误事件同样记 WARN | `streamhead.go`，CONTRACTS §138 |
-| 请求体上限（网关设置 `max_request_body_mb`，默认 256 MB） | 核心统一，是单个请求唯一的大小上限，只管网关读客户端的请求；插件和清单都不能另设，核心与插件之间也不由它推出任何上限 | 一致 / 作为单条消息上限 | `bodyLimit`、`readBody`；CONTRACTS §111 |
+| 请求体上限（网关设置 `max_request_body_mb`，默认 256 MB） | 核心统一，是单个请求的大小上限，只管网关读客户端的请求；插件和清单都不能另设，核心与插件之间也不由它推出任何上限 | 一致 / 作为单条消息上限 | `bodyLimit`、`readBody`；CONTRACTS §111 |
+| 节点在途请求体总预算（网关设置 `max_inflight_body_mb`，默认 `0` 不限） | 核心统一，统计本节点同时持有的在途客户端请求体合计字节数，超出预算立即回 `503`（带 `Retry-After: 1`）；核心与插件之间的交换不计入 | 一致 / 按当前轮消息占用，轮次结束释放 | `body_budget.go`；CONTRACTS §111.6 |
 | 平台调用超时（网关设置 `platform_call_timeout_ms`） | 核心统一，只管不等待形式的 `ClassifyError` 和读断开策略；`Execute` 不计时 | 一致 / 每轮的 `Execute` 同样不计时 | `gateway/settings.go` `platformTimeout`；CONTRACTS §111.4 |
 | 上游整体超时、响应头超时、流式空闲超时（环境变量） | 核心统一，插件不能设超时；`Fetch` 在 `Execute` 里用同样的响应头超时和整体超时 | 一致（`Execute` 没有另外的总时限）/ 握手没有固定时限（随客户端离开结束），每轮受流式空闲超时约束，不读的一方由心跳 ping 结束 | `upstreamTimeouts`、`newIdleBody`；CONTRACTS §112.16 |
 
@@ -349,10 +350,10 @@ if relay.Wait || !proto.Equal(ex.Response, pluginsdk.ReportHostUsage()) { ... }
 
 | 设置 | 归属 | HTTP / WebSocket | 说明与位置 |
 |---|---|---|---|
-| 优先级、权重、调度策略、均衡负载 | 核心统一；插件可选实现 `RankAccounts` | 一致 / 首轮调度，后续轮复用连接 | `dispatch.go` |
+| 优先级、权重、调度策略、均衡负载 | 核心统一；插件可选实现 `RankAccounts` | 一致 / 首轮调度，后续轮复用连接 | `dispatch_pick.go` |
 | 账号的协议绑定：声明协议（`protocols`）、额外开放协议（`extra_protocols`）、模型的协议限定（`model_protocols`） | 核心统一，在调度时过滤账号，早于转换和插件的 `Execute`；插件什么都不用做，清单里也没有对应的声明 | 一致 / 首轮调度时判断；后续轮换成该账号在这个协议下不提供的模型返回 400，要新建连接 | `sched_trace.go` `ineligibleReason`；CONTRACTS §110。账号能配哪些协议来自账号类型的 `platforms[].endpoints`：类型声明的协议默认开放；没声明的协议（不分是否同平台）要经转换、默认关闭，由账号的“额外开放协议”或模型的协议限定开放 |
 | 粘性会话 | 核心统一（规则按协议匹配，内置规则不设模型和 UA） | 一致 / 首轮 | `stampSticky`；CONTRACTS §15.5 |
-| 最大并发、RPM、TPM、会话数限制、Key 限额、用量限制 | 核心统一；`Fetch` 算在同一次执行里，不另占 | 一致 / 每轮重新准入和占槽 | `acquireAccount`、`admitRate`、`admitKey` |
+| 最大并发、RPM、TPM、会话数限制、Key 限额、用量限制 | 核心统一；`Fetch` 算在同一次执行里，不另占 | 一致 / 每轮重新准入和占槽 | `acquireAccount`、`admitAccountRate`、`admitCaller` |
 | 账号代理、SSRF | 核心统一：中继和取回都经账号代理，插件不能选也不能关；经代理的账号由代理解析上游域名，核心不在本机解析，只拒绝字面量的私网地址和 localhost | 一致 / 握手经账号代理，检查相同 | `send`、`fetch.go`、`ssrf.go`、`netguard.CheckHostVia` |
 | CPU 保护 | 核心之前，由节点网关处理 | 与传输无关 | `next/gateway` |
 | 提示词审核 | 审核插件以钩子实现，平台插件不用做什么 | 一致 / 每轮 | `runHooks`、`runAttemptHooks` |
@@ -453,7 +454,7 @@ if !sticky.Enabled { ... }
 
 ## 7. 现有平台插件
 
-全部十二个平台插件都是 gRPC 代码插件，按插件协议 4 构建，清单 `hostCompat` 是 `>=0.3.0 <0.4.0`（用到更新核心能力的下限更高，如声明 `protocolSwitches` 的四个 `>=0.3.28`、使用 `ui.settings.upstreamFields` 的 `codex` 0.9.0 `>=0.3.31`）（CONTRACTS §156.4、§177.1）。除 bedrock 外每个账号平台条目都是 `answer: "passthrough"`。
+全部十三个平台插件都是 gRPC 代码插件，按插件协议 4 构建，清单 `hostCompat` 是 `>=0.3.0 <0.4.0`（用到更新核心能力的下限更高，如声明 `protocolSwitches` 的 `newapi`、`sub2api`、`anthropic`、`relay` 为 `>=0.3.28 <0.4.0`，使用 `next/subhub-client`、`SendPluginRequest` 与 `ProxyTester` 的三个薄插件 `codex`、`grok_build`、`antigravity` 为 `>=0.3.34 <0.4.0`）（CONTRACTS §156.4、§177.1、§179）。除 bedrock 外每个账号平台条目都是 `answer: "passthrough"`。
 
 | 插件 | 怎么构造请求 | 插件配合的部分 |
 |---|---|---|
@@ -461,9 +462,10 @@ if !sticky.Enabled { ... }
 | newapi、sub2api、typesafe（只安装的内置插件，CONTRACTS §119） | `standard` 库与 `standard.Merge`（newapi、sub2api 合并多家协议预设；typesafe 声明 `/v1/systemone` 平台） | newapi、sub2api 实现 `BalanceReader`（CONTRACTS §52）；各协议保留各自官方鉴权头与错误分类 |
 | azure_openai（目录 `plugins/azure-openai`，市场） | `standard` 库，两个类型（v1 与按部署） | 同上；错误分类用 openai 预设的策略 |
 | vertex（市场） | 自己的 `BuildUpstream`；把核心交来的 `user-agent`、`x-goog-api-client` 作为默认头转发；`externalServices` 是 `googleapis.com`（全局与各区域的 Vertex AI 主机都在它下面；不取回） | `ClassifyError`；凭证续期 `BuildRefreshRequest` / `ParseRefreshResponse`（CONTRACTS §48），第一枚令牌靠保存后续期（§48.3 第 5 条）；服务账号断言用 `golang-jwt/jwt/v5` 签名，密钥文件由插件自己解析（§109.6） |
-| bedrock（市场；只声明 anthropic 平台的 messages；其他协议的客户端要管理员在账号的"额外开放协议"里勾选，由核心转换成 Messages 后走同一条路，11.5 节） | 自己的 `BuildUpstream`：把 Messages 请求装进 InvokeModel 信封，清洗 Bedrock 不接受的字段（顶层的 `model`、`stream`、`metadata`、`service_tier`、`inference_geo`、`speed`、`provider` 总是删除，以及 `tools[].custom`、`cache_control.scope`；`cache_control.ttl` 只在认出模型版本且它不支持缓存 TTL 时删除，认不出的保留），客户端点名的 beta 和工具需要的 beta（computer use、tool search、tool examples）写进请求体的 `anthropic_beta`，AK/SK 与临时凭证类型自己做 SigV4 签名，鉴权头里没有会话令牌（Access Key 与 API Key 类型）时 `RemoveHeader("x-amz-security-token")`；是否流式只看 `meta.stream`（不看请求体的 `stream`，运营方参数覆盖加的 `stream:true` 不会把非流式请求变成流式）；清单声明 `answer: "plugin"`，自己的 `Answer` 把流式回答的 AWS event stream 解成 Anthropic SSE（2.5 节）；`externalServices` 是 `amazonaws.com`（各区域的运行时主机） | `ClassifyError`；账号测试请求同样自己签；一致性套件的两处例外见第 4 节 |
-| codex | 自己的 `BuildUpstream`（HTTP 与原生 WebSocket `/v1/responses`、原生 `/v1/images/{generations,edits}`）；无 `exec` / `net.direct`，通过插件全局设置 `ui.settings.upstreamFields: ["hub_base_url"]` 直连外部独立单实例反代服务 `codex-hub`（上游 OAuth 令牌、住宅代理、单飞续期与 `sub2api-codex-cli` 双栈传输桥均隔离在 `codex-hub` 内） | 实现 `UpstreamWebSocketReporter`（按 `native_websocket_enabled` 动态切换原生 WebSocket 与核心 HTTP 桥）、`ClassifyError`（含 `426` / `local_ws_capacity` 零冷却换号、`server_is_overloaded` → 529）、`QuotaReader` 与额度头/流事件、`ModelAvailabilityChecker`、`streamOnly`；`suggestedProtocols` 建议开放 `anthropic.messages`、`gemini.generate`、`openai.chat`，`suggestedModelProtocols` 为 `gpt-image-2` 建议 `openai.images`；管理路由通过无票据 `FetchDirectPluginRoute` 访问 `codex-hub`（[PLUGIN-CODEX.md](PLUGIN-CODEX.md) §65、CONTRACTS §177） |
-| grok-build（目录 `plugins/grok-build`，清单键 `grok_build`） | 自己的 `BuildUpstream`（内置 `openai` 平台的 responses / chat / 生图与自有 `grok_media` 平台的 `/grok/v1/videos/*`、`/grok/v1/tts`、`/grok/v1/stt`）；声明 `exec` + `net.direct`，经 `sdk/pluginsdk/clibridge` 自托管随包 `sub2api-grok-cli` 注册本地 Unix socket 传输桥（纯 `rustls` HTTP/2、`cli-chat-proxy.grok.com` >=64 KiB JSON Zstd 压缩，以及每账号惰性过期的 `x-grok-conv-id` 对话槽位池与 `x-grok-session-id` 滑动轮换） | `ClassifyError`（403 区分账号封禁与内容安全/ZDR 拒绝，426 冷却换号，429 区分消费上限耗尽与 `Retry-After` 限流）、`ModelResolver`、凭证续期、OAuth PKCE / 设备码 / Web SSO 一次性转换与 `/billing/probe` 额度探针；`openai` 平台 `passHeaders: []`，按目标主机精确区分 `cli-chat-proxy.grok.com` 专属认证头与全端点 `x-grok-*` 头（[PLUGIN-GROK-BUILD.md](PLUGIN-GROK-BUILD.md)、CONTRACTS §144） |
+| bedrock（市场；只声明 anthropic 平台的 messages；其他协议的客户端要管理员在账号的"额外开放协议"里勾选，由核心转换成 Messages 后走同一条路，11.5 节） | 自己的 `BuildUpstream` 按上游模型 ID 分两支（CONTRACTS §152）：Claude（ID 含 `anthropic.`）和所有 ARN 装进 InvokeModel 信封，清洗 Bedrock 不接受的字段（顶层的 `model`、`stream`、`metadata`、`service_tier`、`inference_geo`、`speed`、`provider`、`fallbacks` 总是删除，`fallback_credit_token` 仅在带 `fallback-credit-2026-07-01` beta 时保留，以及 `tools[].custom`、`cache_control.scope`；`cache_control.ttl` 只在认出模型版本且它不支持缓存 TTL 时删除，认不出的保留），客户端点名的 beta 和工具需要的 beta（computer use、tool search、tool examples）写进请求体的 `anthropic_beta`；其余非 Claude 模型（Amazon Nova、Mistral 等）走 Converse / ConverseStream，经 `irconv` 内置 `anthropic.messages` 入站侧在 Messages 与 Converse 之间双向改写。AK/SK 与临时凭证类型自己做 SigV4 签名，鉴权头里没有会话令牌（Access Key 与 API Key 类型）时 `RemoveHeader("x-amz-security-token")`；是否流式只看 `meta.stream`；清单声明 `answer: "plugin"`，自己的 `Answer` 把 InvokeModel 的 AWS event stream 或 Converse 回答写成 Anthropic SSE / JSON（2.5、12.4 节）；`externalServices` 是 `amazonaws.com` | `ClassifyError`；账号测试请求同样自己签；一致性套件的两处例外见第 4 节 |
+| codex（`0.9.12`） | 薄适配插件（无 `exec` / `net.direct`）：自己的 `BuildUpstream`（HTTP 与原生 WebSocket `/v1/responses`、原生 `/v1/images/{generations,edits}`），通过 `ui.settings.upstreamFields: ["hub_base_url"]` 与网关签名头转发至独立单实例反代服务 `codex-hub`（上游 OAuth 令牌、住宅代理、单飞续期与 `sub2api-codex-cli` 双栈传输桥均隔离在 `codex-hub` 内） | 实现 `UpstreamWebSocketReporter`（按 `native_websocket_enabled` 动态切换原生 WebSocket 与核心 HTTP 桥）、`ProxyTester`、`ClassifyError`（经 `next/subhub-client` 按标准 HTTP 错误裁决，含 `426` / `local_ws_capacity` 零冷却换号、`server_is_overloaded` → 529）、`QuotaReader` 与额度头/流事件、`ModelAvailabilityChecker`、`streamOnly`；`suggestedProtocols` 建议开放 `anthropic.messages`、`gemini.generate`、`openai.chat`；管理路由与 `OnEvents` 同步经 `next/subhub-client`（`pluginsdk.SendPluginRequest`）访问 `codex-hub`（[PLUGIN-CODEX.md](PLUGIN-CODEX.md) §1、§3，CONTRACTS §177、§179） |
+| grok_build（目录 `plugins/grok-build`，`0.4.2`） | 薄适配插件（无 `exec` / `net.direct`）：自己的 `BuildUpstream`（内置 `openai` 平台的 responses / chat / 生图与自有 `grok_media` 平台的 `/grok/v1/videos/*`、`/grok/v1/tts`、`/grok/v1/stt`，其中 `stt` 声明 `request.multipart: true`），通过 `ui.settings.upstreamFields: ["hub_base_url"]` 转发至独立服务 `grok-hub`（令牌保管与续期、对话槽位与内嵌 `sub2api-grok-cli` 均在 `grok-hub` 内） | 复用 `next/subhub-client`：实现 `ProxyTester`、`ClassifyError`（按 `grok-hub` 归一化的标准 HTTP 错误裁决账号与单模型冷却）、`QuotaReader`、`ModelAvailabilityChecker`、`ModelResolver`；`openai` 平台 `passHeaders: ["session-id", "x-claude-code-session-id", "x-client-request-id"]`；管理路由（OAuth PKCE / 设备码 / Web SSO 转换 / 存量导入 / 额度探针）与 `OnEvents` 同步经 `pluginsdk.SendPluginRequest` 访问 `grok-hub`（[PLUGIN-GROK-BUILD.md](PLUGIN-GROK-BUILD.md)、CONTRACTS §179、§180） |
+| antigravity（`0.1.2`） | 薄适配插件（无 `exec` / `net.direct`）：自己的 `BuildUpstream`（内置 `gemini` 平台 `v1beta` 与 `v1` 的 `generateContent`、`streamGenerateContent`、`countTokens` 共 6 个端点），通过 `ui.settings.upstreamFields: ["hub_base_url"]` 转发至独立服务 `antigravity-hub`（Google OAuth 令牌、出口策略、家庭组保护与官方 `agy` 子进程均隔离在 `antigravity-hub` 内） | 复用 `next/subhub-client`：实现 `ProxyTester`、`ClassifyError`（封禁、二次验证、额度用尽与短冷却裁决）、`QuotaReader`（5h / 7d 窗口）、`ModelAvailabilityChecker`；`suggestedProtocols` 建议开放 `openai.chat`、`openai.responses`、`anthropic.messages`；管理路由（Google OAuth / Refresh Token 导入 / 二次验证探活恢复）与 `OnEvents` 同步经 `pluginsdk.SendPluginRequest` 访问 `antigravity-hub`（[PLUGIN-ANTIGRAVITY.md](PLUGIN-ANTIGRAVITY.md)、CONTRACTS §179、§181） |
 
 ## 8. 新插件自查
 
@@ -472,7 +474,7 @@ if !sticky.Enabled { ... }
 - 用量规则：流式规则把输出数映射在指名的终止事件上；非流式规则映射响应体。规则表达不了时声明 `usageSource: "plugin"` 并实现 `UsageExtractor`。
 - 账号类型只声明上游**原生**说的协议（平台条目的 `endpoints`）。其余协议的客户端默认不调度到它的账号：管理员在账号的"额外开放协议"（`extra_protocols`）里勾选后，由转换器接到声明协议上；也可以按模型用协议限定开启（CONTRACTS §110）。上游本身兼容多种协议的类型把这些平台都声明出来（sub2api 声明了 openai、anthropic、gemini）。
 - 每个账号平台条目都写 `answer`：上游回答逐字节就是声明协议时写 `passthrough`，否则写 `plugin` 并实现 `pluginsdk.Answerer`（11.2 节）。没写的清单按旧契约被拒。
-- 在一个平台上写了 `endpoints` 子集时，子集以外的端点**不是声明协议**，账号默认不服务它。希望新建账号默认开放其中某些协议时，写进账号类型的 `suggestedProtocols`（协议 id）：控制台新建账号的表单按它预先勾选，管理员可以改；它只是建议，不作用于已有账号，经 API 创建账号而不带 `extra_protocols` 时一个都不开。例：只有 Responses 的上游写 `"endpoints": ["responses"]` 和 `"suggestedProtocols": ["openai.chat"]`。一个协议的端点按端点声明：只写其中一部分（如只有流式接口的上游写 `"endpoints": ["stream_generate_content", "stream_generate_content_v1"]`，只能生图的上游写 `"endpoints": ["images_generations"]`）时，类型只服务写了的端点；有 `formOf` 配对的（Gemini 的非流式与流式）由核心的形式转换跟着服务另一个（CONTRACTS §155、§156）。这个协议已是声明协议，不能再写进 `suggestedProtocols`。生图协议经 Responses 的 `image_generation` 工具服务时，还要在 `conversionOptions` 里写驱动工具的对话模型：`"conversionOptions": {"openai.images": {"model": "<对话模型>"}}`（codex 的写法）；没写的话这个协议不可勾选、也不建路由。插件在 `meta.client_protocol` 是生图协议时不报上游模型（请求体顶层的 `model` 是这个对话模型，报了会覆盖核心从应答读到的回显生图模型）。`adapted`、`adaptOptions` 已在协议 3 删除，写了的清单按旧契约被拒（11.5 节）。
+- 在一个平台上写了 `endpoints` 子集时，子集以外的端点**不是声明协议**，账号默认不服务它。希望新建账号默认开放其中某些协议时，写进账号类型的 `suggestedProtocols`（协议 id）：控制台新建账号的表单按它预先勾选，管理员可以改；它只是建议，不作用于已有账号，经 API 创建账号而不带 `extra_protocols` 时一个都不开。例：只有 Responses 的上游写 `"endpoints": ["responses"]` 和 `"suggestedProtocols": ["openai.chat"]`。一个协议的端点按端点声明：只写其中一部分（如只有流式接口的上游写 `"endpoints": ["stream_generate_content", "stream_generate_content_v1"]`，只能生图的上游写 `"endpoints": ["images_generations"]`）时，类型只服务写了的端点；有 `formOf` 配对的（Gemini 的非流式与流式）由核心的形式转换跟着服务另一个（CONTRACTS §155、§156）。这个协议已是声明协议，不能再写进 `suggestedProtocols`。只声明了 `responses`、没有原生生图接口的上游若经 Responses 的 `image_generation` 工具服务生图协议，还要在 `conversionOptions` 里写驱动工具的对话模型：`"conversionOptions": {"openai.images": {"model": "<对话模型>"}}`；没写的话这个协议不可勾选、也不建路由。插件在 `meta.client_protocol` 是经转换的生图协议时不报上游模型（请求体顶层的 `model` 是这个对话模型，报了会覆盖核心从应答读到的回显生图模型）。非 GET 的 `proxy` 端点若需直接接收 `multipart/form-data` 请求体，声明 `"request": { "modelSource": "plugin", "multipart": true }`（`hostCompat >= 0.3.33`）。`adapted`、`adaptOptions` 已在协议 3 删除，写了的清单按旧契约被拒（11.5 节）。
 - 上游同时说几家协议时用 `standard.Merge`，每个协议保留它官方的鉴权头和失败分类；有余额接口的写 `Type.Balance` 并在清单写 `balance`。
 - 主请求和辅助请求（`Fetch`）的主机：写死的写进清单 `externalServices`，运营方填的地址字段写进 `upstreamFields`（账号自己的上游地址不用另写；每个账号类型都要写这个键，没有就写 `[]`）；不设 `Host` 头。
 - 测试里调一致性套件；用 `standard` 写的插件另跑黄金样例；提供转换器的插件对每一侧跑 `irtest`（第 4 节）。打包前跑 `sub2api-plugin validate --dir <插件目录>`。
@@ -702,7 +704,7 @@ func (a *answer) stream(protocol string, up io.Reader, w pluginsdk.AnswerWriter)
 ```
 
 - `suggestedProtocols`（账号类型上，协议 id，不支持通配）：控制台**新建**账号时预先勾选的协议，管理员可以改。它不作用于已有账号；经 API 创建账号而请求里不带 `extra_protocols` 时一个都不开，批量创建账号的脚本要显式带上这个字段。建议了一个当前没有转换器能服务的协议时，安装给告警 `suggested_unserved`，不拒绝。
-- `suggestedModelProtocols`（账号类型上，`[{models, protocols}]`，形状同账号字段 `model_protocols`）：控制台新建账号时预填的“模型的协议限定”，同样只是建议，API 创建不套用。模型写完整 ID（不能用 `*`），一个模型只在一条里；协议可以是声明协议或经转换的协议，不能是计数或任务协议（CONTRACTS §158）。codex 用它只为 `gpt-image-2` 建议生图：`[{ "models": ["gpt-image-2"], "protocols": ["openai.images"] }]`。
+- `suggestedModelProtocols`（账号类型上，`[{models, protocols}]`，形状同账号字段 `model_protocols`）：控制台新建账号时预填的“模型的协议限定”，同样只是建议，API 创建不套用。模型写完整 ID（不能用 `*`），一个模型只在一条里；协议可以是声明协议或经转换的协议，不能是计数或任务协议（CONTRACTS §158）。例如只声明 `responses`、不原生提供生图端点的类型，可用它只为特定生图模型建议经转换开放生图：`[{ "models": ["acme-image-1"], "protocols": ["openai.images"] }]`（`codex` 0.9.x 已原生声明 `images_generations` 与 `images_edits`，不再使用该字段）。
 - `conversionOptions`（账号类型上，客户端协议 → 选项）：这个类型服务该协议的转换时用的选项。目前只有 `model`：客户端的模型不会发给上游时用的上游模型（生图协议经 Responses 的 `image_generation` 工具服务时，驱动工具的对话模型）。转换器要求的选项没写时，这个协议不可勾选。`conversionOptions` 的键必须出现在 `suggestedProtocols` 或某条 `suggestedModelProtocols` 的 `protocols` 里，否则清单校验报 `conversion_options` 拒绝。
 
 协议 2 的 `adapted`、`adaptOptions`（账号平台条目上的"同平台适配"）已删除，对应关系：`adapted` 的键（端点 id）改成 `suggestedProtocols` 里的协议 id，`adapted[端点].model` 和 `adaptOptions` 改成 `conversionOptions[协议].model`。区别是它不再自动生效：以前写了 `adapted` 的类型每个账号都服务那个端点，现在只是新建账号时的默认勾选。
@@ -984,12 +986,17 @@ irconv.Protocols()                                       // the built-in protoco
 **四、检查、打包、安装**
 
 ```sh
-sub2api-plugin validate --dir <插件目录>          # 按安装宿主的规则检查清单和它引用的文件，不需要先构建
-sub2api-plugin build …                           # 导入了 sdk/irconv/canon 时给 warning
-sub2api-plugin pack …
+sub2api-plugin validate --dir <插件目录>                                              # 按安装宿主的规则检查清单和它引用的文件，不需要先构建
+sub2api-plugin build …                                                               # 导入了 sdk/irconv/canon 时给 warning
+sub2api-plugin pack --dir <插件目录> --platform linux/amd64 --out-dir dist            # 单平台商店包：<key>-<version>-linux-amd64.s2plugin
+sub2api-plugin pack --dir <插件目录> --shared-only --out-dir dist                     # 多平台发布第一步：共享内容 tar（<key>-<version>-shared.tar）
+sub2api-plugin pack --dir <插件目录> --shared dist/<key>-<version>-shared.tar --platform linux/arm64 --out-dir dist
+sub2api-plugin pack --dir <插件目录> --all-platforms --out-dir dist                   # 内置插件包 / 本地市场：<key>-<version>.s2plugin
 SUB2API_ACCESS_KEY=sak_… sub2api-plugin install --server <核心地址> <file.s2plugin>             # 只审查，什么都不写
 SUB2API_ACCESS_KEY=sak_… sub2api-plugin install --server <核心地址> --approve <file.s2plugin>   # 批准并安装，不启用
 ```
+
+- `pack` 默认每个 `.s2plugin` 只含一个平台（`runtimes/` 下只有一个平台时可省略 `--platform`）；商店发布先用 `--shared-only` 打出 `runtimes/` 以外的共享归档，各平台作业再用 `--shared` 合包，以保证同一版本各平台包的共享摘要一致（`sub2api-plugin compare` 核验，CONTRACTS §135）；`--all-platforms` 只给内置插件包（`build-demo.sh`）和本地市场用。
 
 - `validate` 通过时打印 `<key> <version> ok`。告警（`converter_duplicate`）打到 stderr，不影响退出码。
 - `install` 不带 `--approve` 时只把审查结果打到 stderr：宿主权限与风险、声明的转换器各侧现在由谁提供、风险项、告警。`suggested_unserved` 告警只在这里出现：离线的 `validate` 不知道宿主装了哪些转换器（CONTRACTS §149.2）。带 `--approve` 时版本被批准，**不启用**；启用或升级另走控制台或 `POST /plugins/:key/enable`、`/upgrade`。

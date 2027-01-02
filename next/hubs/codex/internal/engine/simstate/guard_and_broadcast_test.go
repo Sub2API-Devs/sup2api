@@ -73,7 +73,7 @@ func TestSimstateArchitectureGuards(t *testing.T) {
 		t.Fatal("expected non-zero production .go files in internal/simstate")
 	}
 
-	// Verify legacy shims and auth/OTel leakage are removed (AGENTS.md Rule #2, [P1-1]).
+	// Verify legacy shims and auth/OTel leakage are removed (per root AGENTS.md no-legacy-shim rule, [P1-1]).
 	if _, hasDirect := reflect.TypeFor[ReasoningBindingEntry]().FieldByName("Direct"); hasDirect {
 		t.Fatal("legacy ReasoningBindingEntry.Direct field must be deleted")
 	}

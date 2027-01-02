@@ -2,7 +2,7 @@
 // account holds an API key and a base URL, and a request is a route per
 // upstream protocol on that base URL with the key in a header.
 // openai, gemini, relay, azure_openai and the apikey type of anthropic are
-// such types (docs/DESIGN-2026-11-18-PLUGIN-FORWARDING-V2.md §7.3).
+// such types (CONTRACTS §112).
 //
 // A plugin describes each type as a Type, usually starting from a provider
 // preset (sdk/pluginsdk/providers/{openai,anthropic,gemini,typesafe}), or

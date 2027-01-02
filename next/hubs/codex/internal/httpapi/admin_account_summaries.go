@@ -39,6 +39,7 @@ type accountSummaryItemDTO struct {
 	AutoResetThresholdDir   string                    `json:"auto_reset_threshold_dir"`
 	AutoResetDays           *float64                  `json:"auto_reset_days,omitempty"`
 	AutoCreditsMode         string                    `json:"auto_credits_mode"`
+	TelemetryMode           string                    `json:"telemetry_mode"`
 	AutoLastEvent           *engine.AutoHistoryEntry  `json:"auto_last_event,omitempty"`
 	AutoHistory             []engine.AutoHistoryEntry `json:"auto_history,omitempty"`
 }
@@ -112,6 +113,7 @@ func toAccountSummaryItemDTO(v store.AccountView, history []engine.AutoHistoryEn
 		AutoResetThresholdDir: v.AutoResetThresholdDir,
 		AutoResetDays:         v.AutoResetDays,
 		AutoCreditsMode:       v.AutoCreditsMode,
+		TelemetryMode:         v.TelemetryMode,
 		AutoLastEvent:         lastEvent,
 		AutoHistory:           history,
 	}

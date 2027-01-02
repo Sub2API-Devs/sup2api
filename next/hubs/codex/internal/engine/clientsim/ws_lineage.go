@@ -16,6 +16,7 @@ import (
 // Responses WebSocket handshake so Frame #1 reuses the exact thread, session,
 // window, and turn identifiers without double-leasing WS connection budgets.
 type WSHandshakeLineage struct {
+	ClientCacheKey  string // prompt_cache_key as the client sent it
 	LogicalThreadID string
 	ThreadID        string
 	SessionID       string
@@ -40,6 +41,7 @@ func (l *WSHandshakeLineage) ToLineageOverride(includeTurn bool) *wiredisguise.L
 		return nil
 	}
 	ov := &wiredisguise.LineageOverride{
+		ClientCacheKey:  l.ClientCacheKey,
 		LogicalThreadID: cmp.Or(strings.TrimSpace(l.LogicalThreadID), strings.TrimSpace(l.ThreadID)),
 		ThreadID:        strings.TrimSpace(l.ThreadID),
 		SessionID:       strings.TrimSpace(l.SessionID),
@@ -115,12 +117,13 @@ func applyPinnedHandshakeLineage(ids wiredisguise.TurnIdentity, ov wiredisguise.
 	return ids
 }
 
-func captureWSHandshakeLineage(ids wiredisguise.TurnIdentity, isPrewarm bool) WSHandshakeLineage {
+func captureWSHandshakeLineage(ids wiredisguise.TurnIdentity, env wiredisguise.InboundEnvelope) WSHandshakeLineage {
 	turnID, rootTurn, parentTurn := ids.TurnID, ids.SaltedRootTurn, ids.SaltedParentTurn
-	if isPrewarm {
+	if env.IsPrewarm {
 		turnID, rootTurn, parentTurn = "", "", ""
 	}
 	return WSHandshakeLineage{
+		ClientCacheKey:  env.ClientPCK,
 		LogicalThreadID: cmp.Or(ids.LogicalThreadID, ids.ThreadID),
 		ThreadID:        ids.ThreadID,
 		SessionID:       ids.SessionID,
@@ -134,8 +137,14 @@ func captureWSHandshakeLineage(ids wiredisguise.TurnIdentity, isPrewarm bool) WS
 		ParentThreadID:  ids.SaltedParentThread,
 		ParentTurnID:    parentTurn,
 		Subagent:        ids.Subagent,
-		IsPrewarm:       isPrewarm,
+		IsPrewarm:       env.IsPrewarm,
 	}
+}
+
+// leavesHandshakeConversation reports whether a later frame names another conversation than its handshake did.
+func leavesHandshakeConversation(req UpstreamInput, clientCacheKey string) bool {
+	return !req.ReplaceActiveTurn && req.RestoredLineage != nil && req.RestoredLineage.ClientCacheKey != "" &&
+		clientCacheKey != "" && clientCacheKey != req.RestoredLineage.ClientCacheKey
 }
 
 func buildRestoredLineage(prevLin *simstate.ResponseLineage, env wiredisguise.InboundEnvelope) *wiredisguise.LineageOverride {

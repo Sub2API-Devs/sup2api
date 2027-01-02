@@ -105,7 +105,35 @@ var allowedContentItemKinds = map[string]bool{
 	"extension.internal_context":                      true,
 }
 
-func rectifyPassthroughKinds(v gjson.Result, rect contentRectifyResult) (bool, []byte) {
+func contentPartTextAfterRectify(content gjson.Result, removedIdxs []int, targetIdx int) string {
+	if content.Type == gjson.String {
+		if targetIdx == 0 {
+			return content.Str
+		}
+		return ""
+	}
+	if !content.IsArray() {
+		return ""
+	}
+	kept := filterSliceByRemovedIndices(content.Array(), removedIdxs)
+	if targetIdx < 0 || targetIdx >= len(kept) {
+		return ""
+	}
+	return kept[targetIdx].Get("text").Str
+}
+
+func isAllowedBaseInstructionsKind(item gjson.Result, rect contentRectifyResult, outIdx, totalElems int, allowCustomBase bool) bool {
+	if item.Get("role").Str != "developer" || outIdx != 0 || totalElems != 1 {
+		return false
+	}
+	if allowCustomBase {
+		return true
+	}
+	txt := contentPartTextAfterRectify(item.Get("content"), rect.removedContentIdxs, outIdx)
+	return isOfficialCodexBaseInstructions(txt)
+}
+
+func rectifyPassthroughKinds(item, v gjson.Result, rect contentRectifyResult, allowCustomBase bool) (bool, []byte) {
 	if !v.IsArray() {
 		return false, nil
 	}
@@ -122,8 +150,12 @@ func rectifyPassthroughKinds(v gjson.Result, rect contentRectifyResult) (bool, [
 	if sliced {
 		kinds = make([]string, 0, len(elems))
 	}
-	for _, elem := range elems {
-		if elem.Type != gjson.String || !allowedContentItemKinds[strings.TrimSpace(elem.Str)] {
+	for idx, elem := range elems {
+		k := strings.TrimSpace(elem.Str)
+		if elem.Type != gjson.String || !allowedContentItemKinds[k] {
+			return false, nil
+		}
+		if k == "model.base_instructions" && !isAllowedBaseInstructionsKind(item, rect, idx, len(elems), allowCustomBase) {
 			return false, nil
 		}
 		if sliced {
@@ -159,8 +191,8 @@ func rectifyPassthroughMetadata(v gjson.Result, rect contentRectifyResult, respo
 	return true, marshalJSONNoEscape(metas)
 }
 
-func classifyRectifiedForceSaltedParts(item gjson.Result, removedIdxs []int, includeMeta bool) ([]string, []json.RawMessage, bool) {
-	kinds, metas, ok := classifyForceSaltedMessageParts(item, includeMeta)
+func classifyRectifiedForceSaltedParts(item gjson.Result, removedIdxs []int, includeMeta, allowCustomBase bool) ([]string, []json.RawMessage, bool) {
+	kinds, metas, ok := classifyForceSaltedMessageParts(item, includeMeta, allowCustomBase)
 	if !ok || len(removedIdxs) == 0 {
 		return kinds, metas, ok
 	}

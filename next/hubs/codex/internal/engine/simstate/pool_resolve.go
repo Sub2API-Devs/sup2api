@@ -69,12 +69,12 @@ func (p PoolResolveParams) effectiveTurnRouteKey() string {
 	thr := cmp.Or(p.LogicalThreadID, p.RawClientThreadUUID)
 	if p.isAuxHelper() {
 		if p.TurnID != "" {
-			return "aux:turn:" + strings.ToLower(p.TurnID)
+			return scopePoolTurnKey(p.CallerScope, "aux:turn:"+strings.ToLower(p.TurnID))
 		}
 		if p.ActiveTurnAnchor != "" {
-			return "aux:anchor:" + thr + ":" + p.ActiveTurnAnchor
+			return scopePoolTurnKey(p.CallerScope, "aux:anchor:"+thr+":"+p.ActiveTurnAnchor)
 		}
-		return "aux:thr:" + cmp.Or(thr, "helper")
+		return scopePoolTurnKey(p.CallerScope, "aux:thr:"+cmp.Or(thr, "helper"))
 	}
 	if p.IsSubagent {
 		logicalRoot := cmp.Or(p.RootTurnID, p.ParentTurnID, p.ParentThreadID, p.TurnID, thr)
@@ -152,7 +152,7 @@ func (s *AccountPoolState) CanSatisfyFromL1(p PoolResolveParams) bool {
 }
 
 func (s *AccountPoolState) canSatisfyAuxL1(p PoolResolveParams, thrKey string) bool {
-	auxKey := "aux_thr:" + cmp.Or(thrKey, "helper")
+	auxKey := scopePoolTurnKey(p.CallerScope, "aux_thr:"+cmp.Or(thrKey, "helper"))
 	if !s.hasLiveSessionRoute(auxKey, "", p.Cfg.SessionPoolSize, p.NowMs) {
 		return false
 	}
@@ -161,10 +161,8 @@ func (s *AccountPoolState) canSatisfyAuxL1(p PoolResolveParams, thrKey string) b
 		return false
 	}
 	if p.Cfg.TurnPoolSize > 0 && !p.isTurnPoolExempt() {
-		if s.HelperTurn == nil || p.NowMs >= s.HelperTurn.ExpiresAtMs {
-			return false
-		}
-		if UUIDv7TimestampMs(s.HelperTurn.ID) < plausibleUUIDv7TsAt(resolvedID, p.NowMs) {
+		helper := s.findActiveHelperTurnForScope(p.CallerScope, p.NowMs)
+		if helper == nil || UUIDv7TimestampMs(helper.ID) < plausibleUUIDv7TsAt(resolvedID, p.NowMs) {
 			return false
 		}
 	}

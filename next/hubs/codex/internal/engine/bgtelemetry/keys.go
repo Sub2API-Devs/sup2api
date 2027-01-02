@@ -25,12 +25,20 @@ const (
 	BroadcastEventModelsETag      = "models_etag"
 	BroadcastEventOwnerAuthAbort  = "owner_auth_abort"
 	BroadcastEventTelemetryCutoff = "telemetry_cutoff_sync"
+	BroadcastEventAnalyticsCutoff = "analytics_cutoff_sync"
 
 	// KV keys and prefixes exclusive to background client auth, cutoff state, and owner abort coordination.
-	KeyTelemetryDisabledCutoff = "tel:global:disabled_cutoff_nano"
-	PrefixClientAuth           = "cli:auth:"
-	PrefixOwnerAbort           = "cli:abort:"
+	KeyTelemetryDisabledCutoff   = "tel:global:disabled_cutoff_nano"
+	KeyAnalyticsInheritCutoff    = "tel:analytics:inherit_cutoff_nano"
+	PrefixAccountTelemetryCutoff = "tel:acct_cutoff_nano:"
+	PrefixClientAuth             = "cli:auth:"
+	PrefixOwnerAbort             = "cli:abort:"
 )
+
+// KeyAccountTelemetryCutoff formats `tel:acct_cutoff_nano:<acct_id>`.
+func KeyAccountTelemetryCutoff(accountID int64) string {
+	return PrefixAccountTelemetryCutoff + strconv.FormatInt(accountID, 10)
+}
 
 // KeyClientAuth formats `cli:auth:<acct_id>`.
 func KeyClientAuth(accountID int64) string {

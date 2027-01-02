@@ -50,7 +50,8 @@ func (o *OwnerSupervisor) harvestAndExportShards(ctx context.Context, accountID 
 	if len(candidateKeys) == 0 {
 		return
 	}
-	cutoffNano := o.sender.TelemetryDisabledCutoffNano()
+	reportingOn := o.sender.IsAccountReportingEnabled(accountID)
+	cutoffNano := o.sender.AccountTelemetryCutoffNano(accountID)
 	merged := NewOtelMinuteShard(maxMin, o.store.NodeID(), now.UnixNano())
 	var harvested, stalePreCutoff []harvestedShardRef
 	for chunk := range slices.Chunk(candidateKeys, protocol.KVBatchMaxKeys) {
@@ -70,7 +71,7 @@ func (o *OwnerSupervisor) harvestAndExportShards(ctx context.Context, accountID 
 				continue
 			}
 			ref := harvestedShardRef{key: chunk[i], shard: &sh}
-			if cutoffNano > 0 && sh.EndNano > 0 && sh.EndNano <= cutoffNano {
+			if !reportingOn || (cutoffNano > 0 && sh.EndNano > 0 && sh.EndNano <= cutoffNano) {
 				stalePreCutoff = append(stalePreCutoff, ref)
 				continue
 			}

@@ -55,6 +55,17 @@ export default {
   breadcrumb: '面包屑导航',
   menuRetry: '菜单加载失败，重试',
   balance: '余额',
+  liveRates: {
+    label: '全站实时速率',
+    concurrency: '并发',
+    rpm: 'RPM',
+    tpm: 'TPM',
+    inFlight: '当前在途并发',
+    lastMinuteRpm: '近 1 分钟请求（RPM）',
+    lastMinuteTpm: '近 1 分钟 Token（TPM）',
+    degraded: '实时计数暂不可用',
+    hint: 'TPM 统计近 1 分钟内结束的请求的非缓存输入 + 输出，不含进行中的请求和缓存 Token。'
+  },
   changePassword: '修改密码',
   logout: '退出登录',
   collapse: '收起侧边栏',

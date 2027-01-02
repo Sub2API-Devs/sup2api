@@ -72,6 +72,7 @@ var (
 	reProxyNetErr     = regexp.MustCompile(`(?i)Bad Gateway|session ended|exit node not found|HTTP\s+522|proxyconnect|socks connect|general SOCKS server failure|Proxy Authentication Required|token (?:refresh|validation) failed due to network error`)
 	reInvalidGrant    = regexp.MustCompile(`(?i)\binvalid_grant\b|token has been expired or revoked|saved token invalid:\s*oauth2:`)
 	reForbidden       = regexp.MustCompile(`(?i)PermissionDenied|PERMISSION_DENIED|\bHTTP(?:/\d\S*)?\s+403\b|"(?:code|status)":\s*403\b`)
+	reTooMany         = regexp.MustCompile(`\b429\b`)
 	reBareForbidden   = regexp.MustCompile(`\b403\b`)
 	reUnauthenticated = regexp.MustCompile(`(?i)Unauthenticated|\bHTTP(?:/\d\S*)?\s+401\b`)
 	reBadRequest      = regexp.MustCompile(`(?i)invalid[ _]argument|bad request|\(code 400\)`)
@@ -117,7 +118,7 @@ func classifyText(rawMsg string, scope logScope) *ACPError {
 		return &ACPError{Status: 404, Message: msg}
 	case reInvalidGrant.MatchString(full) || containsAny(lower, "unauthenticated", "not logged in", "authentication expired", "authentication required"):
 		return &ACPError{Status: 401, ReasonCode: "AUTH_EXPIRED", Message: msg, AuthRevoked: reInvalidGrant.MatchString(full)}
-	case containsAny(lower, "quota", "resource_exhausted", "resourceexhausted", "429", "rate limit", "rate_limit", "capacity", "overloaded"):
+	case reTooMany.MatchString(full) || containsAny(lower, "quota", "resource_exhausted", "resourceexhausted", "rate limit", "rate_limit", "capacity", "overloaded"):
 		return rateLimitError(full, containsAny(lower, "quota", "resource_exhausted"))
 	case reBadRequest.MatchString(full):
 		return &ACPError{Status: 400, Message: msg}

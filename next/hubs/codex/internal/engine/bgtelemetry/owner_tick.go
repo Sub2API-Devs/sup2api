@@ -272,8 +272,8 @@ func (o *OwnerSupervisor) drainStalePendingTurnsOnIdle(ctx context.Context, acco
 			cur.UpdatedAtMs = nowMs
 			return true, nil
 		})
-		if drained != nil && o.sender.IsTelemetryEnabled() {
-			if cutoff := o.sender.TelemetryDisabledCutoffMs(); cutoff <= 0 || drained.StartedAtMs > cutoff {
+		if drained != nil && o.sender.IsAccountReportingEnabled(accountID) {
+			if cutoff := o.sender.AccountTelemetryCutoffMs(accountID); cutoff <= 0 || drained.StartedAtMs > cutoff {
 				o.auth.EmitSupersededPendingTurn(accountID, drained.ThreadID, drained, emitAuth, nowMs)
 			}
 		}

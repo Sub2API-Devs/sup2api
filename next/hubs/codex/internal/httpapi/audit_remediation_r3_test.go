@@ -148,20 +148,20 @@ func TestR3ActiveWSRevocationWSInitFullSeedReauthAndValkeyPTTL(t *testing.T) {
 		t.Fatalf("PUT settings: %d %s", st, raw)
 	}
 
-	// 1. [R5 Seam] Full wsInitSeedPayload with ClaudeTaskSubagent + FirstUserSample + MetadataUserID
+	// 1. [R5 Seam] Full wsInitSeedPayload with official client_metadata x-openai-subagent + dirty third-party headers stripped on WS Upgrade
 	hasInput := true
 	genTrue := true
 	seedBytes, _ := json.Marshal(map[string]any{
-		"type":                 "response.create",
-		"model":                "gpt-6.3-astra",
-		"service_tier":         "priority",
-		"metadata_user_id":     "user_test_account_session_550e8400-e29b-41d4-a716-446655440000",
-		"generate":             genTrue,
-		"reasoning":            map[string]any{"effort": "high"},
-		"has_turn_input":       hasInput,
-		"instructions_sample":  "You are an agent for Claude Code. Search files carefully.",
-		"first_user_sample":    "find all handlers",
-		"claude_task_subagent": true,
+		"type":                "response.create",
+		"model":               "gpt-6.3-astra",
+		"service_tier":        "priority",
+		"metadata_user_id":    "user_test_account_session_550e8400-e29b-41d4-a716-446655440000",
+		"generate":            genTrue,
+		"reasoning":           map[string]any{"effort": "high"},
+		"has_turn_input":      hasInput,
+		"instructions_sample": "You are an agent for Claude Code. Search files carefully.",
+		"first_user_sample":   "find all handlers",
+		"client_metadata":     map[string]any{"x-openai-subagent": "collab_spawn"},
 	})
 	wsInitB64 := base64.RawURLEncoding.EncodeToString(seedBytes)
 	wsURL := "ws" + strings.TrimPrefix(env.httpSrv.URL, "http") + "/v1/responses"
@@ -170,8 +170,11 @@ func TestR3ActiveWSRevocationWSInitFullSeedReauthAndValkeyPTTL(t *testing.T) {
 	defer cancel()
 	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
 		HTTPHeader: http.Header{
-			"Authorization":       []string{"Bearer " + ak},
-			"X-Codex-Hub-WS-Init": []string{wsInitB64},
+			"Authorization":            []string{"Bearer " + ak},
+			"X-Codex-Hub-WS-Init":      []string{wsInitB64},
+			"Anthropic-Version":        []string{"2023-06-01"},
+			"X-Stainless-Lang":         []string{"js"},
+			"X-Claude-Code-Session-Id": []string{"550e8400-e29b-41d4-a716-446655440000"},
 		},
 	})
 	if err != nil {
@@ -179,10 +182,16 @@ func TestR3ActiveWSRevocationWSInitFullSeedReauthAndValkeyPTTL(t *testing.T) {
 	}
 	defer conn.CloseNow()
 
-	// Verify 101 handshake had subagent correlation ("collab_spawn" / parent thread)
+	// Verify 101 handshake carries official X-Openai-Subagent and strips all dirty third-party headers.
 	_, wsHeaders := env.upstream.recordedWSFrames()
-	if len(wsHeaders) == 0 || wsHeaders[len(wsHeaders)-1].Get("X-Openai-Subagent") == "" {
-		t.Fatalf("expected ClaudeTaskSubagent WS-Init to populate X-Openai-Subagent on handshake, got %+v", wsHeaders)
+	if len(wsHeaders) == 0 || wsHeaders[len(wsHeaders)-1].Get("X-Openai-Subagent") != "collab_spawn" {
+		t.Fatalf("expected WS-Init client_metadata x-openai-subagent to populate X-Openai-Subagent on handshake, got %+v", wsHeaders)
+	}
+	lastWSHdr := wsHeaders[len(wsHeaders)-1]
+	for _, dirty := range []string{"Anthropic-Version", "X-Stainless-Lang", "X-Claude-Code-Session-Id"} {
+		if got := lastWSHdr.Get(dirty); got != "" {
+			t.Fatalf("WS Upgrade leaked dirty third-party header %s=%q", dirty, got)
+		}
 	}
 
 	// 2. [BIZ-15] Rotating cxh_ak_... key MUST immediately close the active WebSocket connection!

@@ -289,7 +289,7 @@ func (p *IngestPool) OnStdoutLine(line []byte) {
 	// [P0] F-02: Aux helpers NEVER touch L1 thr:meta, thr:rs, or resp lineage!
 	if !isAux && metaThreadID != "" && !obs.IsWSUpgradeRequired() {
 		if !(failed && is401) {
-			p.stateMgr.SyncThreadMetaTurnStateL1Fast(obs.AccountID, metaThreadID, obs.TurnState, "", failed, nowMs)
+			p.stateMgr.SyncThreadMetaTurnStateL1Fast(obs.AccountID, metaThreadID, obsTurn, obs.TurnState, "", failed, nowMs)
 		}
 		if obs.Kind == ObsKindTurnDone && len(obs.ReasoningItems) > 0 {
 			p.stateMgr.MergeReasoningItemsL1Fast(obs.AccountID, metaThreadID, obs.ReasoningItems, nowMs)
@@ -326,8 +326,24 @@ func (p *IngestPool) buildResponseLineage(
 	return lin
 }
 
-func (p *IngestPool) resolveTurnTelemetryAuth(accountID int64, rec *activeTurnRecord) (accountAuthSnapshot, persona.Persona, bool) {
+func (p *IngestPool) resolveTurnLifecycleAuth(accountID int64, rec *activeTurnRecord) (accountAuthSnapshot, persona.Persona, bool) {
 	if !p.sender.IsTelemetryEnabled() {
+		return accountAuthSnapshot{}, persona.Persona{}, false
+	}
+	if rec != nil && rec.Auth.AccessToken != "" {
+		return rec.Auth, rec.Auth.Persona, true
+	}
+	if auth, ok := p.owners.OwnerAuthSnapshot(accountID); ok {
+		return auth, auth.Persona, true
+	}
+	if per, ok := p.owners.OwnerPersonaSnapshot(accountID); ok {
+		return accountAuthSnapshot{Persona: per}, per, true
+	}
+	return accountAuthSnapshot{}, persona.Persona{}, false
+}
+
+func (p *IngestPool) resolveTurnTelemetryAuth(accountID int64, rec *activeTurnRecord) (accountAuthSnapshot, persona.Persona, bool) {
+	if !p.sender.IsAccountReportingEnabled(accountID) {
 		return accountAuthSnapshot{}, persona.Persona{}, false
 	}
 	if rec != nil {

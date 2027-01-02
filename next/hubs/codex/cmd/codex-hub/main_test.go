@@ -13,7 +13,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -33,7 +32,7 @@ const (
 // The real process: configuration, migration, helper supervision, console and API, then a stop by SIGTERM.
 func TestProcessStartsServesAndStops(t *testing.T) {
 	bin := t.TempDir()
-	hubBin, cliBin := filepath.Join(bin, "codex-hub"), filepath.Join(bin, "fakecli")
+	hubBin, cliBin := filepath.Join(bin, "codex-hub"+testExeSuffix), filepath.Join(bin, "fakecli"+testExeSuffix)
 	for out, pkg := range map[string]string{hubBin: ".", cliBin: "../../internal/bridge/bridgetest/fakecli"} {
 		if msg, err := exec.Command("go", "build", "-o", out, pkg).CombinedOutput(); err != nil {
 			t.Fatalf("go build %s: %v\n%s", pkg, err, msg)
@@ -58,6 +57,7 @@ func TestProcessStartsServesAndStops(t *testing.T) {
 	)
 	var log bytes.Buffer
 	hub := exec.Command(hubBin)
+	configureTestCommand(hub)
 	hub.Env, hub.Stdout, hub.Stderr = env, &log, &log
 	if err := hub.Start(); err != nil {
 		t.Fatal(err)
@@ -100,7 +100,7 @@ func TestProcessStartsServesAndStops(t *testing.T) {
 		t.Errorf("second instance: %v\n%s", err, out)
 	}
 
-	if err := hub.Process.Signal(syscall.SIGTERM); err != nil {
+	if err := sendGracefulStop(hub); err != nil {
 		t.Fatal(err)
 	}
 	select {

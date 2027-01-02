@@ -20,7 +20,7 @@ pub const BRIDGE_TOKEN_ENV: &str = "SUB2API_GROK_BRIDGE_TOKEN";
 
 const SERVE_OPTIONS: ServeOptions = ServeOptions {
     version: env!("CARGO_PKG_VERSION"),
-    // `clibridge` kills the helper 2s after closing its stdin.
+    // `subhub/bridge` supervisor kills the helper 2s after closing its stdin.
     drain_timeout: Duration::from_secs(1),
 };
 

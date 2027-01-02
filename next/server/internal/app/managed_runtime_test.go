@@ -210,7 +210,7 @@ func testManagedRuntime(t *testing.T, migrate bool) {
 	if resp.StatusCode != 200 {
 		t.Fatal("admitted HTTP readiness", resp.StatusCode)
 	}
-	// Every module registered its cluster tasks (TASK-FRAMEWORK-DESIGN §14.1).
+	// Every module registered its cluster tasks (CONTRACTS §77).
 	wantTasks := []string{"core.account.automatic_recovery", "core.account.balance_sweep", "core.account.credential_refresh", "core.account.usage_limits",
 		"core.audit.plugin_writes_purge", "core.converters.reconcile", "core.egress.logs_prune",
 		"core.events.retention", "core.jobs.retention", "core.notify.purge", "core.payment.sweep", "core.task.housekeeping", "core.usage.reconcile", "core.usage.rollup", "core.usage.settlement_retry"}

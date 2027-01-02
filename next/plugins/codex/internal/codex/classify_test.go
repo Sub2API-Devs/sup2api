@@ -176,7 +176,7 @@ func TestClassifyError(t *testing.T) {
 			action: fail, effect: cool, reason: "upstream rejected the authorization"},
 		{name: "403 edge page", status: 403, headers: map[string]string{"content-type": "text/html"}, body: `<!DOCTYPE html><title>Just a moment...</title>`,
 			action: fail, effect: none},
-		// Known 403s follow W-16 (docs/PLUGIN-CODEX.md §46, §53): workspace and
+		// Known 403s follow W-16 (docs/PLUGIN-CODEX.md §8.2): workspace and
 		// strong-session 403s disable the account for 30 days without a timed
 		// cooldown; other account-level 403s fail over with no account effect;
 		// body-coded request-level 403s return to the client.

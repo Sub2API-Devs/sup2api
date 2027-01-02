@@ -78,14 +78,42 @@ function ownerFor(who: Identity, reach: number[] | null, id: number, want: unkno
   return teamOf(id).includes(owner) ? invalid('owner_id', 'the owner is below the user', 'cycle') : { owner }
 }
 
-/** A user as the API returns it: with its segment and its owner's email. */
 /** Overdraft limits set on users (users.overdraft_limit, CONTRACTS §165); absent = null, following the billing setting. */
 const overdraftLimits = new Map<number, string>([[4, '20']])
 /** The user detail: the list item plus the overdraft limit. */
 const userDetail = (u: MockUser) => ({ ...userOut(u), overdraft_limit: overdraftLimits.get(u.id) ?? null })
 
+/** Rate caps of users (0 = unlimited), with the largest value the core takes. */
+const LIMIT_MAX = { rpm_limit: 1_000_000, tpm_limit: 1_000_000_000_000, max_concurrency: 100_000 }
+type Limits = Record<keyof typeof LIMIT_MAX, number>
+const LIMIT_FIELDS = Object.keys(LIMIT_MAX) as (keyof Limits)[]
+const NO_LIMITS: Limits = { rpm_limit: 0, tpm_limit: 0, max_concurrency: 0 }
+const userLimits = new Map<number, Limits>([
+  [2, { rpm_limit: 120, tpm_limit: 400_000, max_concurrency: 10 }],
+  [4, { rpm_limit: 60, tpm_limit: 2_000_000, max_concurrency: 4 }],
+  [5, { rpm_limit: 60, tpm_limit: 0, max_concurrency: 2 }]
+])
+/** Mock live use: a steady share of each cap (Acme Dev at its RPM), some traffic without one. */
+function liveOf(u: MockUser) {
+  if (u.status !== 'active') return { rpm: 0, tpm: 0, concurrency: 0 }
+  const caps = userLimits.get(u.id) ?? NO_LIMITS
+  const used = (cap: number, free: number) => (cap ? Math.round(cap * (u.id === 4 ? 1 : 0.82)) : free)
+  return { rpm: used(caps.rpm_limit, u.id % 5), tpm: used(caps.tpm_limit, (u.id % 5) * 1800) / (u.id === 4 ? 2 : 1), concurrency: used(caps.max_concurrency, u.id % 2) }
+}
+/** The caps a body asks for; a response when one is refused. */
+function limitsFor(b: Record<string, unknown>, before: Limits = NO_LIMITS): { limits: Limits } | ReturnType<typeof fail> {
+  const limits = { ...before }
+  for (const f of LIMIT_FIELDS) {
+    const v = b[f] ?? limits[f]
+    if (typeof v !== 'number' || !Number.isInteger(v) || v < 0 || v > LIMIT_MAX[f]) return invalid(f, `must be a whole number from 0 to ${LIMIT_MAX[f]}`)
+    limits[f] = v
+  }
+  return { limits }
+}
+
+/** A user as the API returns it: with its caps and live use, its segment and its owner's email. */
 export function userOut(u: MockUser) {
-  return { ...u, owner_email: users.find((x) => x.id === u.owner_id)?.email ?? null, segment: segmentRef(segmentOfUser(u.id)) }
+  return { ...u, ...(userLimits.get(u.id) ?? NO_LIMITS), live: liveOf(u), owner_email: users.find((x) => x.id === u.owner_id)?.email ?? null, segment: segmentRef(segmentOfUser(u.id)) }
 }
 
 /** The ?segment= filter of the users list: a segment id, or "personal" for every personal segment. */
@@ -138,8 +166,11 @@ on('POST', '/users', (req) => {
   if (unknown.length) return invalid('role_keys', `unknown roles: ${unknown.join(', ')}`, 'unknown')
   const refused = roleKeys.find((k) => k !== 'user' && !managesRole(who, k))
   if (refused) return fail(403, 'permission_denied', 'you cannot assign or revoke this role', { role: refused })
+  const caps = limitsFor(b)
+  if (!('limits' in caps)) return caps
   const u: MockUser = { id: nextId(), email: b.email, display_name: b.display_name || '', status: 'active', roles: roleKeys, balance: '0.00000000', owner_id: owner.owner, last_login_at: null, created_at: now(), updated_at: now() }
   users.unshift(u)
+  userLimits.set(u.id, caps.limits)
   if (segment) moveUser(u.id, segment)
   return userOut(u)
 })
@@ -155,11 +186,14 @@ on('PATCH', '/users/:id', (req) => {
   if (overdraft != null && (typeof overdraft !== 'string' || !/^\d+(\.\d{1,8})?$/.test(overdraft))) {
     return invalid('overdraft_limit', 'must be a non-negative decimal with at most 8 decimals')
   }
+  const caps = limitsFor(b, userLimits.get(u.id))
+  if (!('limits' in caps)) return caps
   if (b.owner_id != null) {
     const owner = ownerFor(who, reach, u.id, b.owner_id)
     if (!('owner' in owner)) return owner
     u.owner_id = owner.owner
   }
+  userLimits.set(u.id, caps.limits)
   if (b.display_name !== undefined) u.display_name = b.display_name
   if (b.status !== undefined) u.status = b.status
   if (overdraft === null) overdraftLimits.delete(u.id)

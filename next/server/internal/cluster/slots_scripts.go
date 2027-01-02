@@ -2,19 +2,26 @@ package cluster
 
 import "github.com/redis/go-redis/v9"
 
-// acquireScript: drop expired members, check the limit, add the member. A
-// member already there is go-redis repeating a call whose answer was lost: its
-// slot is renewed, never refused for the place it takes itself.
-// KEYS[1]=slot key; ARGV: test clock, ttl ms, limit, member.
+// acquireScript takes one slot of every key, or of none when one of them is
+// at its limit: it drops expired members and checks each key before it adds
+// the member to any. A member already there is go-redis repeating a call whose
+// answer was lost: its slot is renewed, never refused for the place it takes
+// itself.
+// KEYS: the slot keys; ARGV: test clock, ttl ms, member, then the limit of
+// each key (<= 0 = unlimited).
 var acquireScript = redis.NewScript(redisTimeLua + `
-redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
-local limit = tonumber(ARGV[3])
-local held = redis.call('ZSCORE', KEYS[1], ARGV[4])
-if not held and limit > 0 and redis.call('ZCARD', KEYS[1]) >= limit then
-  return 0
+local member = ARGV[3]
+for i = 1, #KEYS do
+  redis.call('ZREMRANGEBYSCORE', KEYS[i], '-inf', now)
+  local limit = tonumber(ARGV[3+i])
+  if limit > 0 and redis.call('ZCARD', KEYS[i]) >= limit and not redis.call('ZSCORE', KEYS[i], member) then
+    return 0
+  end
 end
-redis.call('ZADD', KEYS[1], now+tonumber(ARGV[2]), ARGV[4])
-redis.call('PEXPIRE', KEYS[1], ARGV[2])
+for i = 1, #KEYS do
+  redis.call('ZADD', KEYS[i], now+tonumber(ARGV[2]), member)
+  redis.call('PEXPIRE', KEYS[i], ARGV[2])
+end
 return 1`)
 
 // A vanished or expired member is a lost lease, never a successful refresh:

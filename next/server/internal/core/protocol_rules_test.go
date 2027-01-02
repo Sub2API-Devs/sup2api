@@ -220,7 +220,7 @@ func TestProtocolRulesServesDoesNotAllocate(t *testing.T) {
 }
 
 // BenchmarkProtocolRulesServes judges the 500 candidates of one request
-// (DESIGN-2026-11-17-PROTOCOL-BINDING §3.5): 0 allocs/op in every case.
+// (CONTRACTS §110): 0 allocs/op in every case.
 func BenchmarkProtocolRulesServes(b *testing.B) {
 	for _, bc := range []struct {
 		name            string

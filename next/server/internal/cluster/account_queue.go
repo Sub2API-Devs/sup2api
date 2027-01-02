@@ -11,7 +11,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 )
 
-// The account queue (docs/GATEWAY-CONCURRENCY-DESIGN.md §3.6) keeps per
+// The account queue (CONTRACTS §78.5) keeps per
 // account a hash queue:account:{id}, one row per waiter: its number, when it
 // last asked, and the capped slots of its model with their limits; and one
 // list queue:accounts of the accounts with waiters and when one last asked,

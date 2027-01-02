@@ -1,6 +1,6 @@
-import { computed, ref, watch, type Ref } from 'vue'
-import { useAutoRefresh } from '@sub2api/ui'
+import { watch, type Ref } from 'vue'
 import type { ApiKey } from '@/api/types'
+import { useListRefresh } from '@/composables/useListRefresh'
 
 /** The usage summaries scan the usage logs: at most this often without being asked. */
 const USAGE_INTERVAL_MS = 5 * 60_000
@@ -19,8 +19,6 @@ interface Options {
  * and with the timer once they are 5 minutes old and a key was used since.
  */
 export function useKeyRefresh({ list, loadUsage, paused }: Options) {
-  const seconds = ref(10)
-  const manual = ref(false)
   let usageAt = 0
   /** The latest use of a listed key when the usage was loaded. */
   let usedAt = 0
@@ -41,23 +39,11 @@ export function useKeyRefresh({ list, loadUsage, paused }: Options) {
     noteUse()
     void refreshUsage()
   }
-  const auto = useAutoRefresh(tick, () => seconds.value * 1000, { enabled: () => !paused() })
-
-  async function refreshAll() {
-    if (manual.value) return
-    manual.value = true
-    try {
-      await Promise.all([list.reload().then(noteUse), refreshUsage()])
-    } finally {
-      manual.value = false
-    }
-  }
+  const refresh = useListRefresh({ list, paused, tick, all: () => Promise.all([list.reload().then(noteUse), refreshUsage()]) })
 
   // The first usage is asked for together with the first list, whose uses it covers.
   watch(list.items, noteUse, { once: true, flush: 'sync' })
   void refreshUsage()
 
-  /** A load to show on the table: refreshes keep the rows as they are, or the table would flash every 10 s. */
-  const loading = computed(() => list.loading.value && !auto.running.value && !manual.value)
-  return { seconds, manual, loading, refreshAll }
+  return refresh
 }

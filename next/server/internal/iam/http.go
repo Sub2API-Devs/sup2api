@@ -211,6 +211,7 @@ func (s *Service) handleGetUser(c *gin.Context) {
 		u, err = s.getUserIn(ctx, s.db.Gorm, id, scope)
 	}
 	if err == nil {
+		s.fillLive(ctx, u)
 		err = s.redactBalance(c, u)
 	}
 	if err != nil {

@@ -50,6 +50,7 @@ func toAccountSelfInfoDTO(view store.AccountView) accountSelfInfoDTO {
 		AutoResetThresholdDir: view.AutoResetThresholdDir,
 		AutoResetDays:         view.AutoResetDays,
 		AutoCreditsMode:       view.AutoCreditsMode,
+		TelemetryMode:         view.TelemetryMode,
 	}
 }
 
@@ -67,12 +68,11 @@ func (s *Server) handleSelfAccountPatch(c *gin.Context) {
 		return
 	}
 
-	updated, err := s.store.PatchAccount(ctx, p.AccountID, patch)
+	updated, err := s.applyAccountPatchAndNotify(ctx, p.AccountID, patch)
 	if err != nil {
 		s.respondEngineError(c, err)
 		return
 	}
-	s.eng.OnAccountUpdated(ctx, p.AccountID)
 	hubhttp.RespondData(c, http.StatusOK, toAccountSelfInfoDTO(*updated))
 }
 

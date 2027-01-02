@@ -1,12 +1,8 @@
 package crypto
 
 import (
-	"fmt"
-	"net"
 	"net/netip"
 	"strings"
-	"syscall"
-	"time"
 )
 
 var (
@@ -35,40 +31,6 @@ var (
 		{netip.MustParsePrefix("2002::/16"), [4]int{2, 3, 4, 5}},
 	}
 )
-
-// DisallowedTargetError is an outbound target the address policy refuses.
-type DisallowedTargetError struct{ Host string }
-
-// Error implements error.
-func (e *DisallowedTargetError) Error() string {
-	return fmt.Sprintf("disallowed outbound target host %q", e.Host)
-}
-
-// NewGuardedDialer returns a dialer that checks the address of every socket it opens. The check runs after DNS
-// resolution, so a public name that resolves, or is rebound, to an internal address is refused before any packet is
-// sent.
-func NewGuardedDialer(timeout, keepAlive time.Duration, allowPrivate bool) *net.Dialer {
-	return &net.Dialer{
-		Timeout:   timeout,
-		KeepAlive: keepAlive,
-		Control: func(_, address string, _ syscall.RawConn) error {
-			return CheckDialAddress(address, allowPrivate)
-		},
-	}
-}
-
-// CheckDialAddress applies the address policy to a resolved "ip:port". Cloud metadata addresses are always refused,
-// other addresses that are not public only without allowPrivate. The error is a *DisallowedTargetError.
-func CheckDialAddress(address string, allowPrivate bool) error {
-	ap, err := netip.ParseAddrPort(address)
-	if err != nil {
-		return &DisallowedTargetError{Host: address}
-	}
-	if isMetadataAddr(ap.Addr()) || (!allowPrivate && isNonPublicAddr(ap.Addr())) {
-		return &DisallowedTargetError{Host: ap.Addr().String()}
-	}
-	return nil
-}
 
 // IsMetadataHost reports whether host, a name or an IP literal, is a cloud metadata service.
 func IsMetadataHost(host string) bool {

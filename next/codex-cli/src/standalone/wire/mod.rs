@@ -25,7 +25,7 @@ pub const OFFICIAL_BETA_FEATURES: &str = "remote_compaction_v2";
 pub const OFFICIAL_EXCLUDE: &str = "tools,usage.attribution";
 pub const OFFICIAL_EXCLUDE_STREAM_FIELDS: &str =
     "delta.sequence_number,reasoning.added.encrypted_content";
-pub const DEFAULT_TEST_MODEL: &str = "gpt-6-luna";
+pub const DEFAULT_TEST_MODEL: &str = "gpt-6.3-astra";
 pub const DEFAULT_RESPONSES_MODEL: &str = "gpt-6-sol";
 
 pub(super) const MAX_TURN_METADATA_BYTES: usize = 8096;
@@ -71,6 +71,8 @@ pub(super) const UNSUPPORTED_FIELDS: &[&str] = &[
     "context_management",
     "previous_response_id",
     "generate",
+    "access_programs",
+    "request_country",
 ];
 
 pub(super) const ALLOWED_HTTP_RESPONSES_FIELDS: &[&str] = &[
@@ -89,8 +91,6 @@ pub(super) const ALLOWED_HTTP_RESPONSES_FIELDS: &[&str] = &[
     "prompt_cache_options",
     "text",
     "client_metadata",
-    "access_programs",
-    "request_country",
 ];
 
 pub(super) const OFFICIAL_SANDBOX_TAGS: &[&str] = &[
@@ -171,6 +171,7 @@ impl TurnIdentity {
     }
 }
 
+#[derive(Debug)]
 pub struct BuiltCodexRequest {
     pub url: String,
     pub headers: Vec<(String, String)>,

@@ -165,6 +165,14 @@ func (b *StoreAccountBackend) UpdateQuotaSnapshot(ctx context.Context, accountID
 	return nil
 }
 
+// SaveProxyTimezone stores the time zone found for the proxy with the fingerprint proxyFP.
+func (b *StoreAccountBackend) SaveProxyTimezone(ctx context.Context, accountID int64, timezone, proxyFP string) error {
+	if b == nil || b.st == nil {
+		return errors.New("httpapi: store backend not configured")
+	}
+	return engineError(b.st.SaveProxyTimezone(ctx, accountID, timezone, proxyFP))
+}
+
 // RuntimeToEngineInfo converts a store.AccountRuntime into an engine.AccountRuntimeInfo.
 func RuntimeToEngineInfo(rt store.AccountRuntime) engine.AccountRuntimeInfo {
 	v := rt.Account
@@ -214,6 +222,10 @@ func RuntimeToEngineInfo(rt store.AccountRuntime) engine.AccountRuntimeInfo {
 		AutoResetThresholdDir: v.AutoResetThresholdDir,
 		AutoResetDays:         v.AutoResetDays,
 		AutoCreditsMode:       v.AutoCreditsMode,
+		TelemetryMode:         v.TelemetryMode,
+		Timezone:              v.Timezone,
+		ProxyTimezone:         v.ProxyTimezone,
+		ProxyTimezoneFP:       v.ProxyTimezoneFP,
 	}
 }
 

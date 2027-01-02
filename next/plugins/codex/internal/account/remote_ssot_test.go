@@ -42,8 +42,8 @@ func TestHubSettingsRoutesHostModePreservationAndDegradedMode(t *testing.T) {
 		t.Fatalf("unconfigured PUT /hub/settings = %d %s, want 400 hub_not_configured", rPutUnconf.GetStatus(), rPutUnconf.GetBody())
 	}
 
-	// 2. Configured GET /hub/settings preserves configured_user_agent == "" (host-mode default)
-	//    instead of freezing resolved user_agent!
+	// 2. Configured GET /hub/settings shows the built-in identity for an empty configured_user_agent,
+	//    not the resolved user_agent, and leaves the originator to follow it.
 	h.settings.HubAPIKey = "cxh_adm_super_secret_key"
 	h.fetchFn = func(_ context.Context, in *pluginv1.ExecutionHTTPRequest) (*pluginv1.ExecutionHTTPResponse, error) {
 		if in.GetMethod() == http.MethodGet && strings.HasSuffix(in.GetUrl(), subhubclient.HubSettingsPath) {
@@ -81,7 +81,7 @@ func TestHubSettingsRoutesHostModePreservationAndDegradedMode(t *testing.T) {
 	var outGet HubSettingsRouteResponse
 	mustData(t, rGet.GetBody(), &outGet)
 	if !outGet.Configured || !outGet.Reachable || outGet.Settings == nil ||
-		outGet.Settings.UserAgent != "" ||
+		outGet.Settings.UserAgent != persona.DefaultUserAgent ||
 		outGet.Settings.Originator != "" ||
 		outGet.Settings.SessionPoolSize != 12 ||
 		outGet.Settings.TurnPoolSize != 16 ||
@@ -165,6 +165,7 @@ func TestHubSettingsRoutesHostModePreservationAndDegradedMode(t *testing.T) {
 		"auto_reset_days":           3.5,
 		"auto_credits_enabled":      false,
 		"require_proxy":             true,
+		"timezone":                  "Asia/Shanghai",
 	})
 	if rPutOK.GetStatus() != http.StatusOK {
 		t.Fatalf("PUT /hub/settings = %d %s", rPutOK.GetStatus(), rPutOK.GetBody())
@@ -782,9 +783,9 @@ func TestRedactSecretsAndHubSyncProxyURLUserinfoScrubbing(t *testing.T) {
 	}
 }
 
-// Saving the settings form of a hub that follows the built-in identity must not store the resolved
+// Saving the settings form of an older hub without an identity stores the built-in one, not the resolved
 // originator / user_agent that GET /api/v1/settings reports as the effective values.
-func TestHubSettingsRoundTripKeepsFollowingDefaultIdentity(t *testing.T) {
+func TestHubSettingsRoundTripStoresTheBuiltInIdentity(t *testing.T) {
 	h := startAccountHarness(t)
 	h.settings.HubAPIKey = "cxh_adm_super_secret_key"
 	const hubAnswer = `{"data":{
@@ -808,9 +809,9 @@ func TestHubSettingsRoundTripKeepsFollowingDefaultIdentity(t *testing.T) {
 	if put := h.Do(http.MethodPut, HubSettingsRoutePath, nil, form); put.GetStatus() != http.StatusOK {
 		t.Fatalf("PUT /hub/settings = %d %s", put.GetStatus(), put.GetBody())
 	}
-	for _, k := range []string{"originator", "user_agent"} {
-		if v := putBody.Get(k); !v.Exists() || v.Str != "" {
-			t.Errorf("%s sent to the hub = %s, want an explicit empty string", k, v.Raw)
+	for k, want := range map[string]string{"originator": "", "user_agent": persona.DefaultUserAgent} {
+		if v := putBody.Get(k); !v.Exists() || v.Str != want {
+			t.Errorf("%s sent to the hub = %s, want %q", k, v.Raw, want)
 		}
 	}
 	if putBody.Get("session_pool_size").Int() != 9 {

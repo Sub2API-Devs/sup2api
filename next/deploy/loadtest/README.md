@@ -67,7 +67,7 @@
   ```
 
 - 核心：`SUB2API_PG_MAX_CONNS=32`、`SUB2API_BILLING_WORKERS=16`；压测用户的并发上限 ≥ 每秒请求数 × 平均时长（2 万 RPM、2 秒 → 至少 700），余额充足，透支上限按需要设置；
-- 对照组：现在的 develop（有预扣），同样的环境。
+- 对照组（#50 合入前的历史基线）：取消预扣之前的旧构建（带预扣；现行 `develop` 已在 #50 与核心迁移 0137 删除预扣），同样的环境。
 
 场景（`k6 run -e BASE_URL=... -e API_KEY=sk-... ... k6/billing.js`）：
 
@@ -94,7 +94,7 @@
 4. 核心：在 `next/plugins/anthropic` 里（先放一个占位的 `ui/native/dist/entry.js`），带 `DATABASE_URL=<经 toxiproxy 的 DSN>`、`REDIS_URL`、`SUB2API_GATEWAY_ALLOW_PRIVATE_UPSTREAM=true`、`SUB2API_PG_MAX_CONNS=32`、`SUB2API_BILLING_WORKERS=16` 执行 `sub2api-plugin dev --core <sub2api> --no-watch --state <目录> --addr 127.0.0.1:<端口>`。对照组用 develop 构建的 `sub2api` 和另一个库。
 5. 夹具：`cd next/e2e && LT_FIXTURE=1 E2E_BASE_URL=... E2E_ADMIN_EMAIL=admin@sub2api.localhost E2E_ADMIN_PASSWORD=<state>/secrets.json 的 admin_password E2E_MOCK_URL=<mock> E2E_MOCK_INTERNAL_URL=<mock> E2E_NODE_URLS=<核心> go test -run TestLoadtestFixture -v .`，打印 USER_ID、MODEL、API_KEY。再把并发上限调大（测试库里直接改，然后重启核心）：`UPDATE users SET max_concurrency = 5000 WHERE id = <USER_ID>; UPDATE accounts SET max_concurrency = 100000 WHERE id = <ACCOUNT_ID>;`。
 6. 一次运行：`PGURL=<直连 PG> BASE_URL=<核心> API_KEY=... USER_ID=... MODEL=... TOXI=<toxiproxy API> bash local/run-e2e.sh new-15ms 15 5000,10000,20000 2m`。输出在 `out/<标签>/`：k6 结果、每秒的 pending 行数和锁等待、积压清零用时（`drain.txt`）、对账（`recon.txt`：计费总额、`usage:` 流水总额、计费行数、流水行数、重复的幂等键数）、记账延迟（`bill_ms.txt`）、`verify.sql` 输出。
-   - develop（有预扣）每个请求写三条流水（预扣、退还、`usage:`），`verify.sql` 第 3 项把预扣也算作 `kind='usage'`，在对照组上会是 `f`，看 `recon.txt` 和余额前后差即可。
+   - 旧预扣基线（#50 之前的构建）每个请求写三条流水（预扣、退还、`usage:`），`verify.sql` 第 3 项把预扣也算作 `kind='usage'`，在对照组上会是 `f`，看 `recon.txt` 和余额前后差即可。
 
 ## 3. 采集
 

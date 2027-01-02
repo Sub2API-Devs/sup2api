@@ -68,12 +68,13 @@ func (o *OwnerSupervisor) EnsureThreadInitializedOnUpstreamStartWithMode(
 	if rawSt, okSt := o.store.PeekL1(simstate.KeyClientState(accountID)); okSt && len(rawSt) > 0 {
 		_ = json.Unmarshal(rawSt, &cliState)
 	}
+	reportingOn := o.sender.IsAccountReportingEnabled(accountID)
 	curGen := max(auth.TokenGeneration, cliState.TokenGeneration, uint64(1))
 	accountSettingsDone := cliState.SettingsFetched && cliState.SettingsFetchedGen >= curGen
 	kInit := KeyThreadInit(accountID, threadID)
 	if rawL1, okL1 := o.store.PeekL1(kInit); okL1 && len(rawL1) > 0 {
 		stInit := decodeThreadInitState(rawL1)
-		if stInit.Initialized && (accountSettingsDone || (stInit.SettingsFetched && stInit.SettingsTokenGen == curGen)) {
+		if (!reportingOn || stInit.Initialized) && (accountSettingsDone || (stInit.SettingsFetched && stInit.SettingsTokenGen == curGen)) {
 			return
 		}
 	}
@@ -92,7 +93,7 @@ func (o *OwnerSupervisor) EnsureThreadInitializedOnUpstreamStartWithMode(
 	if rawInit, found := o.store.GetFresh(ctx, kInit, TTLThreadInit); found && len(rawInit) > 0 {
 		stInit = decodeThreadInitState(rawInit)
 	}
-	needInit := !stInit.Initialized
+	needInit := reportingOn && !stInit.Initialized
 	needSettings := !accountSettingsDone && (!stInit.SettingsFetched || stInit.SettingsTokenGen != curGen) && auth.AccessToken != ""
 	if !needInit && !needSettings {
 		return
@@ -141,6 +142,9 @@ func (o *OwnerSupervisor) emitThreadInitializedTelemetry(
 	auth accountAuthSnapshot,
 	now time.Time,
 ) {
+	if !o.sender.IsAccountReportingEnabled(accountID) {
+		return
+	}
 	sessSrc := persona.ResolveOTLPSessionSourceWithDepth(auth.Persona, threadSource, subagent, parentThreadID, isSubagent, subagentDepth)
 	o.shards.Record(accountID, now, func(sh *OtelMinuteShard) {
 		sh.RecordThreadStarted(auth.Persona, model, sessSrc, now.UnixNano())
@@ -153,7 +157,7 @@ func (o *OwnerSupervisor) emitThreadInitializedTelemetry(
 		return
 	}
 	authCopy := auth
-	o.sender.EnqueueHTTP(accountID, func() { authCopy.zero() }, func(sctx context.Context) {
+	o.sender.EnqueueAnalyticsHTTP(accountID, func() { authCopy.zero() }, func(sctx context.Context) {
 		defer authCopy.zero()
 		resp, _ := o.auth.PostAnalyticsEvents(sctx, accountID, authCopy, payload)
 		if resp != nil && resp.GetStatus() == http.StatusUnauthorized {

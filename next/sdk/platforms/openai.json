@@ -379,6 +379,10 @@
         },
         {
           "type": "header",
+          "name": "session-id"
+        },
+        {
+          "type": "header",
           "name": "session_id"
         },
         {

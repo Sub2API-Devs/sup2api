@@ -52,6 +52,7 @@ func Test0180StatsigLifecycleMetricsTLSProfileAndThreadSettings(t *testing.T) {
 			StatsigOTLP: "http://127.0.0.1:18080/otlp/v1/metrics",
 		},
 	})
+	svc.SetAnalyticsReporting(true)
 	defer func() { _ = svc.Shutdown(context.Background()) }()
 	ctx := context.Background()
 	tok := makeJWT(1700000100, 1900000100)
@@ -180,6 +181,7 @@ func Test0180StatsigLifecycleMetricsTLSProfileAndThreadSettings(t *testing.T) {
 func Test0180TurnAnalyticsWireConfigDurationConservationAndOTLPRecorders(t *testing.T) {
 	ch := newClusterHarness(t)
 	svc := New(Config{Host: ch.baseHost, Clock: ch.clock, NodeID: "node-a"})
+	svc.SetAnalyticsReporting(true)
 	defer func() { _ = svc.Shutdown(context.Background()) }()
 	ctx := context.Background()
 	tok := makeJWT(1700000100, 1900000100)
@@ -336,6 +338,7 @@ func Test0180ConvergenceValkeyAuthUpgradeWireConfigSupersedeRLiteAndHistograms(t
 			StatsigOTLP: "http://127.0.0.1:18080/otlp/v1/metrics",
 		},
 	})
+	svc.SetAnalyticsReporting(true)
 	defer func() { _ = svc.Shutdown(context.Background()) }()
 	ctx := context.Background()
 
@@ -678,6 +681,7 @@ func Test0180RedTeamLegacyPinNoPingPongProxyIsolationNonSlidingResidencyAndExpCl
 			StatsigOTLP: "http://127.0.0.1:18080/otlp/v1/metrics",
 		},
 	})
+	svc.SetAnalyticsReporting(true)
 	defer func() { _ = svc.Shutdown(context.Background()) }()
 	tok := makeJWT(1700000100, 1900000100)
 

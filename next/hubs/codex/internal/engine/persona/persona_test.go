@@ -318,12 +318,19 @@ func TestParseAndValidateSettings(t *testing.T) {
 		}
 	}
 
+	if DefaultSettings().TelemetryEnabled || (*Settings)(nil).EffectiveTelemetryEnabled() {
+		t.Fatal("expected global optional telemetry to default to false (including on nil *Settings)")
+	}
 	s, norm, err := ParseAndValidateSettings([]byte(`{}`))
 	if err != nil || norm != nil {
 		t.Fatalf("empty settings: err=%v norm=%s", err, norm)
 	}
-	if !s.EffectiveNativeWebSocket() || !s.EffectiveTelemetryEnabled() || s.EffectiveWSMaxConnections() != codexprim.DefaultWSMaxConnections {
+	if !s.EffectiveNativeWebSocket() || s.EffectiveTelemetryEnabled() || s.EffectiveWSMaxConnections() != codexprim.DefaultWSMaxConnections {
 		t.Fatalf("default settings mismatch: %+v", s)
+	}
+	sExplicitOn, _, err := ParseAndValidateSettings([]byte(`{"telemetry_enabled":true}`))
+	if err != nil || !sExplicitOn.EffectiveTelemetryEnabled() {
+		t.Fatalf("explicit telemetry_enabled=true failed: s=%+v err=%v", sExplicitOn, err)
 	}
 
 	sTrim, normTrim, err := ParseAndValidateSettings([]byte(`{"user_agent":"UA/1 (Debian 13.0.0; x86_64) xterm\n","originator":" o\r\n"}`))
@@ -383,7 +390,7 @@ func TestNormalizeAndParseSettingsConfiguredOriginatorAndUserAgent(t *testing.T)
 		}
 	})
 
-	t.Run("explicit empty originator and user_agent preserved alongside echoed read-only fields", func(t *testing.T) {
+	t.Run("explicit empty originator and user_agent mean the default, not the echoed read-only fields", func(t *testing.T) {
 		raw := []byte(`{
 			"originator":"",
 			"user_agent":"",
@@ -396,7 +403,7 @@ func TestNormalizeAndParseSettingsConfiguredOriginatorAndUserAgent(t *testing.T)
 		if err != nil {
 			t.Fatalf("ParseAndValidateSettings with empty originator: %v", err)
 		}
-		if s.Originator != "" || s.UserAgent != "" {
+		if s.Originator != DefaultOriginator || s.UserAgent != DefaultUserAgent {
 			t.Fatalf("echoed read-only fields overwrote empty canonical fields: %+v", s)
 		}
 		if string(norm) != `{"originator":"","user_agent":""}` {

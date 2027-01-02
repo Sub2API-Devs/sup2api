@@ -594,7 +594,7 @@ func TestResponseMismatchSurvivesFailedSettlement(t *testing.T) {
 // What a plugin stated goes into usage_logs.plugin_detail and nowhere else.
 // The row's attribution and money are the core's, computed from the record
 // the gateway built - which is why UsageReport has no field for any of them
-// (CONTRACTS §25.3, PLUGIN-EXECUTES-CORE-RECORDS §4).
+// (CONTRACTS §25.3, §112).
 func TestPluginDetailStoredAndBoundaryHolds(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()

@@ -50,7 +50,7 @@ subcommands:
   test        Run official Grok Build 1.0.45 account test ('ping')
   responses   Send a direct /v1/responses request (HTTP/2 rustls + optional zstd)
   gateway     Start local HTTP API gateway (/v1/responses, /v1/chat/completions, /v1/images/*, /v1/videos/*, /v1/tts, /v1/stt, /v1/billing)
-  serve       Run internal loopback transport bridge for sub2api Core
+  serve       Run internal loopback transport bridge for grok-hub
   request     Execute a raw HTTP/2 rustls request";
 
 fn subcommand_help(cmd: &str) -> Option<&'static str> {

@@ -14,16 +14,18 @@ func applyTurnMetadataLineageAndTiming(
 	effHistoryInit, saltedParentThread, saltedParentTurn, saltedRootTurn string,
 	nowMs int64,
 	prewarm bool,
-) string {
+) (string, int64) {
 	var forkedID string
 	if saltedParentThread != "" {
 		m["parent_thread_id"] = saltedParentThread
 		delete(m, "forked_from_thread_id")
 		delete(m, "forked_from_ordinal_exclusive")
 	} else if f, ok := m["forked_from_thread_id"].(string); ok && isForkHistoryInit(effHistoryInit) && strings.TrimSpace(f) != "" {
+		delete(m, "parent_thread_id")
 		forkedID = ResolveEntityUUIDv7ForCaller(ids.Salt, ids.UserID, ids.ApiKeyID, f, 0, nowMs, ids.ForceSalted)
 		m["forked_from_thread_id"] = forkedID
 	} else {
+		delete(m, "parent_thread_id")
 		delete(m, "forked_from_thread_id")
 		delete(m, "forked_from_ordinal_exclusive")
 	}
@@ -48,28 +50,31 @@ func applyTurnMetadataLineageAndTiming(
 	}
 
 	if prewarm {
-		return forkedID
+		return forkedID, 0
 	}
 	_, hadTurnStart := m["turn_started_at_unix_ms"]
 	turnIDTs := uuidV7TimestampMs(ids.TurnID)
 	effTurnFloor := max(turnIDTs, uuidV7TimestampMs(ids.ThreadID), uuidV7TimestampMs(ids.ContextWindowID))
-	if nowMs >= minPlausibleUUIDv7Ms && effTurnFloor > nowMs {
-		effTurnFloor = nowMs
-	}
 	if ts, ok := parseValidTurnStartMs(m["turn_started_at_unix_ms"], nowMs); ok {
 		if nowMs >= minPlausibleUUIDv7Ms && ts > nowMs {
 			ts = nowMs
 		}
-		m["turn_started_at_unix_ms"] = max(ts, effTurnFloor)
-		return forkedID
+		started := max(ts, effTurnFloor)
+		m["turn_started_at_unix_ms"] = started
+		return forkedID, started
 	}
 	delete(m, "turn_started_at_unix_ms")
 	if nowMs > 0 {
-		m["turn_started_at_unix_ms"] = max(nowMs, effTurnFloor)
-	} else if hadTurnStart && max(ids.TurnTimestampMs, turnIDTs) >= minPlausibleUUIDv7Ms {
-		m["turn_started_at_unix_ms"] = max(ids.TurnTimestampMs, turnIDTs)
+		started := max(nowMs, effTurnFloor)
+		m["turn_started_at_unix_ms"] = started
+		return forkedID, started
 	}
-	return forkedID
+	if hadTurnStart && max(ids.TurnTimestampMs, turnIDTs) >= minPlausibleUUIDv7Ms {
+		started := max(ids.TurnTimestampMs, turnIDTs)
+		m["turn_started_at_unix_ms"] = started
+		return forkedID, started
+	}
+	return forkedID, 0
 }
 
 func applyTurnMetadataSubagentKind(m map[string]any, subagent, saltedParentThread string, isGuardian, isSubagentTurn bool) {
@@ -162,8 +167,6 @@ func applyTurnMetadataAgentAndFlags(
 		m["agent_name"] = trimmedName
 	case needsChild:
 		m["agent_name"] = "/root/agent_" + shortAlnumLower(ids.ThreadID)
-	case isValidRootAgentPath(trimmedName):
-		m["agent_name"] = trimmedName
 	default:
 		m["agent_name"] = "/root"
 	}
@@ -266,7 +269,11 @@ func mergeTurnMetadataMap(
 	if prewarm {
 		m["turn_id"] = ""
 	}
-	forkedID := applyTurnMetadataLineageAndTiming(m, ids, effHistoryInit, saltedParentThread, saltedParentTurn, saltedRootTurn, nowMs, prewarm)
+	forkedID, turnStartedMs := applyTurnMetadataLineageAndTiming(m, ids, effHistoryInit, saltedParentThread, saltedParentTurn, saltedRootTurn, nowMs, prewarm)
+	if isForkHistoryInit(effHistoryInit) && forkedID == "" {
+		effHistoryInit = "new"
+		m["history_initialization"] = "new"
+	}
 
 	isSubagentTurn := (!isGuardian && subagent != "") || saltedParentThread != ""
 	effSandbox := ids.effectiveSandbox()
@@ -290,5 +297,6 @@ func mergeTurnMetadataMap(
 		AutoReviewEnabled:  autoReview,
 		HistoryInit:        effHistoryInit,
 		ForkedFromThreadID: forkedID,
+		TurnStartedMs:      turnStartedMs,
 	}
 }

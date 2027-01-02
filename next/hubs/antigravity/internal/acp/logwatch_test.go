@@ -100,6 +100,13 @@ func TestTextClassification(t *testing.T) {
 		"The model is overloaded":                   {Status: 429, RetryAfterSec: 30},
 		"quota exceeded, resets in 2 hours":         {Status: 429, ReasonCode: "RATE_LIMIT_EXCEEDED", RetryAfterSec: 7205},
 		"model not found":                           {Status: 404},
+		"HTTP 429":                                  {Status: 429, RetryAfterSec: 30},
+		`{"error":{"code":429}}`:                    {Status: 429, RetryAfterSec: 30},
+		"too many requests (code 429)":              {Status: 429, RetryAfterSec: 30},
+		// The 429 of a port is no status.
+		`Post "https://localhost:42991/token": proxyconnect tcp: dial tcp 127.0.0.1:1: connect: connection refused`:           {Status: 502, ReasonCode: "PROXY_UNREACHABLE", RetryAfterSec: 120},
+		`Post "https://oauth2.googleapis.com/token": proxyconnect tcp: dial tcp 127.0.0.1:14290: connect: connection refused`: {Status: 502, ReasonCode: "PROXY_UNREACHABLE", RetryAfterSec: 120},
+		`Post "https://oauth2.googleapis.com/token": proxyconnect tcp: dial tcp 127.0.0.1:42900: connect: connection refused`: {Status: 502, ReasonCode: "PROXY_UNREACHABLE", RetryAfterSec: 120},
 	} {
 		got := ClassifyACPTextError(msg, "", 0)
 		if got.Status != want.Status || got.ReasonCode != want.ReasonCode || got.AuthRevoked != want.AuthRevoked || got.RetryAfterSec != want.RetryAfterSec {

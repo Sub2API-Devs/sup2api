@@ -9,7 +9,7 @@ import (
 	subhubconfig "github.com/Sub2API-Devs/sup2api/next/subhub/config"
 )
 
-// Deprecated compatibility alias; scheduled for removal in 0.4.0 of antigravity-hub.
+// Deprecated compatibility alias; scheduled for removal in core 0.4.0.
 const legacyEnvPrefix = "AGY_HUB_"
 
 // Config holds the runtime configuration of antigravity-hub.
