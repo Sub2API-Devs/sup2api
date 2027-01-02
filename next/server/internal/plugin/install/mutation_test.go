@@ -15,7 +15,7 @@ import (
 	rc "github.com/Sub2API-Devs/sup2api/runtime-contract"
 )
 
-func TestInstallMutationsBlockedButEmergencyRevocationAllowed(t *testing.T) {
+func TestInstallMutationsBlockedDuringCoreUpdateWhileRevokeGrantAllowed(t *testing.T) {
 	db := testutil.DB(t)
 	ctx := context.Background()
 	mr := miniredis.RunT(t)

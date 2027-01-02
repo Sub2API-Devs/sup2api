@@ -81,8 +81,9 @@ forwards to `127.0.0.1:3130` with streaming enabled (`flush_interval -1` in
 Caddy) and set `SUP2API_PUBLIC_URL` in `.env` to the public URL.
 
 The anthropic and guard plugins are in the bundled market (Plugins → Market),
-whose packages are signed with the key generated when the image was first built
-on this server (the market index itself is not signed, CONTRACTS §11.1). The
+whose packages are not signed and are verified against the `sha256` recorded in
+the market index (the market index itself is not signed either, CONTRACTS §11.1,
+§182). The
 official plugin store's base is `SUB2API_MARKET_BASE_URL` in the compose
 file, the bundled market (set it in `.env` to
 `https://raw.githubusercontent.com/touwaeriol/sup2api-plugin` to use the real

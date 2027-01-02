@@ -2,11 +2,13 @@ package install
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/pkg"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/pkg/pkgtest"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
 // fromMarket are the options of an install from market source src whose
@@ -93,5 +95,47 @@ func TestReservedPublisherFromMarket(t *testing.T) {
 	}
 	if err := e.installed(t, indexedPackage("guard", "1.0.0", "sub2api"), fromMarket("1", "sub2api", pkg.TrustOfficial)); err != nil {
 		t.Fatalf("first-party market install: %v", err)
+	}
+}
+
+// When an identical package was manually uploaded first (by a superadmin) and
+// left awaiting consent (signature_status=unsigned, trust_level=NULL), a later
+// market install updates signature_status and trust_level on the unapproved
+// row after index sha256 verification so store trust applies.
+func TestMarketInstallPromotesIdenticalUnapprovedManualUpload(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+
+	m := pkgtest.Guard("mkt_promote", "1.0.0", "acme")
+	m.HostUICompat = ""
+	m.UI = nil
+	m.HostPermissions = slices.DeleteFunc(m.HostPermissions, func(hp manifest.HostPermission) bool {
+		return hp.ID == "ui.native" || hp.ID == "ui.menu"
+	})
+	pkg1 := pkgtest.Build(m, pkgtest.Key{})
+	if rev, err := e.svc.Upload(ctx, pkg1, e.admin, UploadOptions{Source: "upload"}); err != nil || rev.ConsentStatus != ConsentAwaiting {
+		t.Fatalf("manual pre-upload: rev=%+v err=%v", rev, err)
+	}
+	if _, err := e.svc.Consent(ctx, "_acme__mkt_promote", "1.0.0", grantsWithScopes(m), e.limited); errCode(err) != "permission_denied" {
+		t.Fatalf("manual consent by e.limited = %v; want permission_denied (needs db_schema_unconfined)", err)
+	}
+
+	mktOpt := fromMarket("1", "acme", pkg.TrustOfficial)
+	mktOpt.PackageURL = "https://github.com/touwaeriol/sup2api-plugin/releases/download/plugin-mkt_promote-v1.0.0/mkt_promote-1.0.0.s2plugin"
+	if _, err := e.svc.InstallWithConsent(ctx, pkg1, e.limited, mktOpt, InstallConsent{
+		ConsentRequest: grantsWithScopes(m),
+		PackageSHA256:  pkg.SHA256Hex(pkg1),
+	}); err != nil {
+		t.Fatalf("store InstallWithConsent over identical unapproved upload: %v", err)
+	}
+	var sigStatus, pkgURL string
+	var trustLevel *string
+	if err := e.db.SQL.QueryRowContext(ctx,
+		`SELECT signature_status, trust_level, package_url FROM plugin_versions WHERE plugin_key = '_acme__mkt_promote' AND version = '1.0.0'`).
+		Scan(&sigStatus, &trustLevel, &pkgURL); err != nil {
+		t.Fatal(err)
+	}
+	if sigStatus != pkg.SigIndexed || trustLevel == nil || *trustLevel != pkg.TrustOfficial || pkgURL != mktOpt.PackageURL {
+		t.Fatalf("promoted row: sig=%q trust=%v url=%q", sigStatus, trustLevel, pkgURL)
 	}
 }

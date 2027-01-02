@@ -230,7 +230,7 @@ func TestAC05_UpdateRefusedWithoutEveryPlatform(t *testing.T) {
 	dp := e.NewDerivedPlugin(admin, "platupd")
 	ch := e.NewPlatformChannel(admin, dp)
 	ch.AddVersion("1.0.0", e.PlatformBuilds(dp, "1.0.0", own, other, own, other))
-	r := e.InstallFromChannel(admin, ch.ID, dp.Signer.Publisher, dp.Key, "1.0.0")
+	r := e.InstallFromChannel(admin, ch.ID, dp.Publisher, dp.Key, "1.0.0")
 	if r.Status != http.StatusOK {
 		t.Fatalf("install 1.0.0: %s", r)
 	}
@@ -254,7 +254,7 @@ func TestAC05_UpdateRefusedWithoutEveryPlatform(t *testing.T) {
 	if v := p.Get("versions.0"); v.Get("version").String() != "1.1.0" || v.Get("supported").Bool() {
 		t.Fatalf("1.1.0: %s", v.Raw)
 	}
-	AssertPlatformRefused(t, e.InstallFromChannel(admin, ch.ID, dp.Signer.Publisher, dp.Key, "1.1.0"), other)
+	AssertPlatformRefused(t, e.InstallFromChannel(admin, ch.ID, dp.Publisher, dp.Key, "1.1.0"), other)
 	d := e.WaitPlugin(admin, dp.ID, "enabled", "1.0.0")
 	for _, v := range d.Get("versions").Array() {
 		if v.Get("version").String() == "1.1.0" {

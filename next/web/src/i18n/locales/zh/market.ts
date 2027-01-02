@@ -105,9 +105,11 @@ export default {
     source: '来源',
     sourceValue: '{store} · {channel}（分支 {branch}）',
     publisher: '发布者',
+    publisherUnverified: '发布者由安装包自行声明，未验证',
     release: 'Release',
     size: '大小',
     sha256: 'sha256（与索引一致）',
+    sha256Manual: 'sha256',
     hostCompat: '需核心',
     satisfied: '满足',
     unsatisfied: '不满足'
