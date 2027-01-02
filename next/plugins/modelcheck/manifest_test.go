@@ -58,7 +58,7 @@ func TestManifestShape(t *testing.T) {
 		t.Errorf("accounts.probe must be requested without a scope: %+v", hp)
 	}
 	// Automatic recovery of accounts disabled by this plugin relies on
-	// InspectableAccount.auto_disabled_by_caller (core 0.3.38), and the
+	// InspectableAccount.auto_disabled_source (core 0.3.38), and the
 	// single-row account action opens ModelCheckModal via
 	// ui.accountActions[].component (UI 4.5).
 	if m.HostCompat != ">=0.3.38 <0.4.0" || m.HostUICompat != "^4.5" {

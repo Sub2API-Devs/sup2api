@@ -65,6 +65,10 @@ type Config struct {
 	Accounts              map[string]AccountOverride `json:"accounts"`
 }
 
+// PluginKey is the manifest key the core writes to accounts.auto_disabled_source
+// when modelcheck disables an account via SetInspectedAccountAutoState.
+const PluginKey = "modelcheck"
+
 // Account statuses of the directory (InspectableAccount.status): the core
 // writes only these three; an automatic disable (usage limit, mismatch, ...)
 // is auto_disabled whatever its release time.
@@ -103,17 +107,17 @@ func (c *Config) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// Verifies reports whether an account with status (and autoDisabledBySelf from
-// InspectableAccount.auto_disabled_by_caller) is verified: enabled accounts
-// always are; accounts this plugin automatically disabled on a mismatch are
+// Verifies reports whether an account with status and autoDisabledSource
+// (InspectableAccount.auto_disabled_source) is verified: enabled accounts
+// always are; accounts whose active automatic disable has source PluginKey are
 // verified while AutoRecoverDisabled is on; manually disabled accounts and
-// accounts disabled for any other reason never are.
-func (c Config) Verifies(status string, autoDisabledBySelf bool) bool {
+// accounts auto-disabled by any other source never are.
+func (c Config) Verifies(status, autoDisabledSource string) bool {
 	switch status {
 	case StatusActive:
 		return true
 	case StatusAutoDisabled:
-		return c.AutoRecoverDisabled && autoDisabledBySelf
+		return c.AutoRecoverDisabled && autoDisabledSource == PluginKey
 	default:
 		return false
 	}

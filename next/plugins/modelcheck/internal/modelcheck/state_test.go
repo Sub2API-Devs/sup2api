@@ -87,16 +87,16 @@ func TestPartialVerdictJudgesAndMarksPartial(t *testing.T) {
 }
 
 // statusCatalog serves the catalog fixture with per-account status and
-// auto_disabled_by_caller overrides (and extra accounts when added).
+// auto_disabled_source overrides (and extra accounts when added).
 type statusCatalog struct {
-	mu       sync.Mutex
-	status   map[int64]string
-	byCaller map[int64]bool
-	extra    []*pluginv1.InspectableAccount
+	mu     sync.Mutex
+	status map[int64]string
+	source map[int64]string
+	extra  []*pluginv1.InspectableAccount
 }
 
 func serveStatuses(e *env) *statusCatalog {
-	c := &statusCatalog{status: map[int64]string{}, byCaller: map[int64]bool{}}
+	c := &statusCatalog{status: map[int64]string{}, source: map[int64]string{}}
 	e.fh.ListInspectableAccountsFunc = func(context.Context, *pluginv1.ListInspectableAccountsRequest) (*pluginv1.ListInspectableAccountsResponse, error) {
 		cat := catalogFixture()
 		c.mu.Lock()
@@ -108,7 +108,7 @@ func serveStatuses(e *env) *statusCatalog {
 			if s, ok := c.status[a.GetId()]; ok {
 				a.Status = s
 			}
-			a.AutoDisabledByCaller = c.byCaller[a.GetId()]
+			a.AutoDisabledSource = c.source[a.GetId()]
 		}
 		return cat, nil
 	}
@@ -116,17 +116,14 @@ func serveStatuses(e *env) *statusCatalog {
 }
 
 func (c *statusCatalog) set(id int64, status string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.status[id] = status
-	c.byCaller[id] = false
+	c.setWithSource(id, status, "")
 }
 
-func (c *statusCatalog) setByCaller(id int64, status string, byCaller bool) {
+func (c *statusCatalog) setWithSource(id int64, status, source string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.status[id] = status
-	c.byCaller[id] = byCaller
+	c.source[id] = source
 }
 
 func (c *statusCatalog) addAccount(a *pluginv1.InspectableAccount) {
@@ -262,17 +259,17 @@ func TestAutoRecoverSwitchAndNonCallerDisables(t *testing.T) {
 
 	// Set up the 6 states:
 	// 10: active
-	// 11: auto-disabled by this plugin
+	// 11: auto-disabled by this plugin (source = "modelcheck")
 	// 12: manually disabled by administrator
-	// 13: auto-disabled for another reason (quota / token)
-	// 14: first auto-disabled by this plugin, later manually disabled
-	// 15: first auto-disabled by this plugin, later auto-disabled for another reason
-	cat.setByCaller(10, rules.StatusActive, false)
-	cat.setByCaller(11, rules.StatusAutoDisabled, true)
-	cat.setByCaller(12, rules.StatusDisabled, false)
-	cat.setByCaller(13, rules.StatusAutoDisabled, false)
-	cat.setByCaller(14, rules.StatusDisabled, false)
-	cat.setByCaller(15, rules.StatusAutoDisabled, false)
+	// 13: auto-disabled for another reason (source = "" / failure policy)
+	// 14: first auto-disabled by this plugin, later manually disabled (source = "")
+	// 15: first auto-disabled by this plugin, later auto-disabled by usage_limit (source = "usage_limit")
+	cat.setWithSource(10, rules.StatusActive, "")
+	cat.setWithSource(11, rules.StatusAutoDisabled, rules.PluginKey)
+	cat.setWithSource(12, rules.StatusDisabled, "")
+	cat.setWithSource(13, rules.StatusAutoDisabled, "")
+	cat.setWithSource(14, rules.StatusDisabled, "")
+	cat.setWithSource(15, rules.StatusAutoDisabled, "usage_limit")
 
 	// Upstream now matches: with AutoRecoverDisabled=true (default), periodic
 	// verification checks ONLY 10 (active) and 11 (ours), lifting 11's disable;
@@ -371,7 +368,7 @@ func TestAutoRecoverOutcomesAndIndependence(t *testing.T) {
 	if states := e.takeStates(); len(states) == 0 || states[len(states)-1].GetAction() != pluginv1.AccountAutomaticState_ACTION_DISABLE {
 		t.Fatalf("expected initial disable, got %v", states)
 	}
-	cat.setByCaller(10, rules.StatusAutoDisabled, true)
+	cat.setWithSource(10, rules.StatusAutoDisabled, rules.PluginKey)
 
 	// Turn AutoDisableOnMismatch OFF while keeping AutoRecoverDisabled ON.
 	e.putConfig(func(c *rules.Config) { c.AutoDisableOnMismatch = false })
@@ -437,8 +434,8 @@ func TestAutoRecoverOutcomesAndIndependence(t *testing.T) {
 func TestLegacyConfigMigrationAndMixedNodes(t *testing.T) {
 	e := newEnv(t)
 	cat := serveStatuses(e)
-	cat.setByCaller(10, rules.StatusAutoDisabled, true)
-	cat.setByCaller(20, rules.StatusDisabled, false)
+	cat.setWithSource(10, rules.StatusAutoDisabled, rules.PluginKey)
+	cat.setWithSource(20, rules.StatusDisabled, "")
 
 	s, err := e.p.store(context.Background())
 	if err != nil {
@@ -464,7 +461,7 @@ func TestLegacyConfigMigrationAndMixedNodes(t *testing.T) {
 
 	// 2. Legacy config with auto_disabled=true (and active=false, disabled=true)
 	// -> AutoRecoverDisabled=true; active/disabled flags are ignored.
-	cat.setByCaller(10, rules.StatusActive, false)
+	cat.setWithSource(10, rules.StatusActive, "")
 	writeRaw(2, `{"enabled":true,"verifier":"ikale","schedule_mode":"off","account_statuses":{"active":false,"disabled":true,"auto_disabled":true},"groups":[{"group_id":1,"scope":"all","models":["gpt-5"]}],"accounts":{}}`)
 	if c := e.config(); !c.Config.AutoRecoverDisabled {
 		t.Fatalf("legacy auto_disabled=true should read AutoRecoverDisabled=true: %+v", c.Config)
@@ -478,7 +475,7 @@ func TestLegacyConfigMigrationAndMixedNodes(t *testing.T) {
 
 	// 3. Legacy config with auto_disabled=false -> AutoRecoverDisabled=false
 	// (user's choice preserved).
-	cat.setByCaller(10, rules.StatusAutoDisabled, true)
+	cat.setWithSource(10, rules.StatusAutoDisabled, rules.PluginKey)
 	writeRaw(3, `{"enabled":true,"verifier":"ikale","schedule_mode":"off","account_statuses":{"active":true,"disabled":false,"auto_disabled":false},"groups":[{"group_id":1,"scope":"all","models":["gpt-5"]}],"accounts":{}}`)
 	if c := e.config(); c.Config.AutoRecoverDisabled {
 		t.Fatalf("legacy auto_disabled=false must read AutoRecoverDisabled=false: %+v", c.Config)

@@ -179,33 +179,36 @@ func TestRoundsIgnored(t *testing.T) {
 }
 
 // TestVerifies: enabled accounts are always verified; accounts auto-disabled
-// by this plugin are verified only while AutoRecoverDisabled is on; manually
-// disabled accounts, accounts auto-disabled for other reasons and unknown
+// with source PluginKey ("modelcheck") are verified only while
+// AutoRecoverDisabled is on; manually disabled accounts, accounts
+// auto-disabled by other sources ("", "usage_limit", "other") and unknown
 // statuses are never verified.
 func TestVerifies(t *testing.T) {
 	type target struct {
 		status string
-		bySelf bool
+		source string
 	}
 	targets := []target{
-		{StatusActive, false},
-		{StatusAutoDisabled, true},
-		{StatusAutoDisabled, false},
-		{StatusDisabled, false},
-		{StatusDisabled, true},
-		{"error", true},
+		{StatusActive, ""},
+		{StatusAutoDisabled, PluginKey},
+		{StatusAutoDisabled, ""},
+		{StatusAutoDisabled, "usage_limit"},
+		{StatusAutoDisabled, "otherprobe"},
+		{StatusDisabled, ""},
+		{StatusDisabled, PluginKey},
+		{"error", PluginKey},
 	}
 	for _, tc := range []struct {
 		recover bool
 		want    []bool
 	}{
-		{true, []bool{true, true, false, false, false, false}},
-		{false, []bool{true, false, false, false, false, false}},
+		{true, []bool{true, true, false, false, false, false, false, false}},
+		{false, []bool{true, false, false, false, false, false, false, false}},
 	} {
 		cfg := Config{AutoRecoverDisabled: tc.recover}
 		for i, tg := range targets {
-			if got := cfg.Verifies(tg.status, tg.bySelf); got != tc.want[i] {
-				t.Errorf("AutoRecoverDisabled=%v: Verifies(%q, %v) = %v, want %v", tc.recover, tg.status, tg.bySelf, got, tc.want[i])
+			if got := cfg.Verifies(tg.status, tg.source); got != tc.want[i] {
+				t.Errorf("AutoRecoverDisabled=%v: Verifies(%q, %q) = %v, want %v", tc.recover, tg.status, tg.source, got, tc.want[i])
 			}
 		}
 	}

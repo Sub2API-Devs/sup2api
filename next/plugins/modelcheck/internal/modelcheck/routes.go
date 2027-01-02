@@ -618,7 +618,9 @@ func (p *Plugin) postRun(ctx context.Context, req *pluginv1.HTTPRequest) (*plugi
 // pair to queue.
 func noPairsForAccounts(v *view, ids []int64) *pluginv1.HTTPResponse {
 	if slices.ContainsFunc(v.entries, func(e entry) bool { return !e.verified }) {
-		if !v.cfg.Config.AutoRecoverDisabled && slices.ContainsFunc(v.entries, func(e entry) bool { return e.account.GetAutoDisabledByCaller() }) {
+		if !v.cfg.Config.AutoRecoverDisabled && slices.ContainsFunc(v.entries, func(e entry) bool {
+			return e.account.GetStatus() == rules.StatusAutoDisabled && e.account.GetAutoDisabledSource() == rules.PluginKey
+		}) {
 			return pluginsdk.ErrorResponse(http.StatusBadRequest, "status_not_verified",
 				"automatic recovery of accounts disabled by model verification is turned off / 未开启「自动恢复因模型检测停用的账号」，不检测该停用账号")
 		}

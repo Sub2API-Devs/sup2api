@@ -383,7 +383,7 @@ func (p *Plugin) verifyPair(ctx context.Context, b *batch, k pairKey) (string, e
 
 func (p *Plugin) verifyPairAt(ctx context.Context, stopAt time.Time, b *batch, k pairKey) (string, error) {
 	acct := b.cat.byID[k.AccountID]
-	if acct != nil && !b.cfg.Verifies(acct.GetStatus(), acct.GetAutoDisabledByCaller()) {
+	if acct != nil && !b.cfg.Verifies(acct.GetStatus(), acct.GetAutoDisabledSource()) {
 		return stateSkipped, b.s.setError(ctx, k, "skipped: the account is "+acct.GetStatus())
 	}
 	var target rules.Target
