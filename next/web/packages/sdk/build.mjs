@@ -11,7 +11,7 @@
 //   package.json                      this folder's, with the core's version
 //   dist/ui.js, host.js, testing.js   compiled components and host API
 //   dist/types/                       their declarations
-//   dist/vite-preset.js, .d.ts        the preset, as it is in the repository
+//   dist/vite-preset.js, .d.ts        the preset
 //   dist/tsconfig.plugin.json         base tsconfig of a plugin project
 import { execFileSync } from 'node:child_process'
 import { copyFileSync, globSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -26,10 +26,12 @@ const { build } = await import('vite')
 const { default: vue } = await import('@vitejs/plugin-vue')
 const { default: ts } = await import('typescript')
 
-const sdk = dirname(fileURLToPath(import.meta.url))
+// With / on every system, as Vite writes the paths of modules.
+const posix = path => path.replaceAll('\\', '/')
+const sdk = posix(dirname(fileURLToPath(import.meta.url)))
 const packages = dirname(sdk)
 const web = dirname(packages)
-const repository = join(web, '../..')
+const repository = posix(join(web, '../..'))
 const output = join(sdk, 'package')
 const dist = join(output, 'dist')
 const types = join(dist, 'types')
@@ -55,7 +57,7 @@ const dropStyles = {
   }
 }
 
-const hostSources = join(packages, 'host/src')
+const hostSources = posix(join(packages, 'host/src'))
 
 // A development build records where each component was compiled from.
 const relativeSources = {
@@ -117,7 +119,7 @@ function buildTypes() {
   // The declarations import each other by path: @sub2api/host is no package a plugin has installed.
   for (const file of globSync('**/*.d.ts', { cwd: types })) {
     const path = join(types, file)
-    const host = relative(dirname(path), join(types, 'host/src/index')).replaceAll('\\', '/')
+    const host = posix(relative(dirname(path), join(types, 'host/src/index')))
     writeFileSync(path, readFileSync(path, 'utf8').replace(/(from |import\()(['"])@sub2api\/host\2/g, `$1$2${host}$2`))
   }
 }
@@ -167,10 +169,10 @@ function checkOutput() {
   const files = globSync('**/*', { cwd: dist, withFileTypes: true }).filter(entry => entry.isFile())
   for (const entry of files) {
     const path = join(entry.parentPath, entry.name)
-    const file = relative(dist, path).replaceAll('\\', '/')
+    const file = posix(relative(dist, path))
     if (!expected.test(file) || /\.spec\./.test(file)) throw new Error(`unexpected file in the package: ${file}`)
     const text = readFileSync(path, 'utf8')
-    if (text.includes(repository)) throw new Error(`${file} contains a path of this machine`)
+    if (text.replace(/\\+/g, '/').includes(repository)) throw new Error(`${file} contains a path of this machine`)
     if (/^\s*(import|export)\b.*['"]@sub2api\/|\bimport\(['"]@sub2api\//m.test(text) && !file.startsWith('vite-preset'))
       throw new Error(`${file} imports a package name of the repository`)
   }
@@ -180,11 +182,18 @@ const version = packageVersion()
 rmSync(output, { recursive: true, force: true })
 await buildModules()
 buildTypes()
-copyFileSync(join(packages, 'vite-preset/index.js'), join(dist, 'vite-preset.js'))
+// Its JSDoc takes the types from the declarations next to it, which have another name here.
+const preset = readFileSync(join(packages, 'vite-preset/index.js'), 'utf8')
+writeFileSync(join(dist, 'vite-preset.js'), preset.replaceAll("import('./index')", "import('./vite-preset')"))
 copyFileSync(join(packages, 'vite-preset/index.d.ts'), join(dist, 'vite-preset.d.ts'))
 writeTsconfig()
 copyFileSync(join(repository, 'LICENSE'), join(output, 'LICENSE'))
 copyFileSync(join(sdk, 'README.md'), join(output, 'README.md'))
 writeManifest()
 checkOutput()
-execFileSync('npm', ['pack', output, '--pack-destination', sdk], { stdio: 'inherit' })
+// npm is a command file on Windows, which only a shell runs.
+execFileSync('npm', ['pack', './packages/sdk/package', '--pack-destination', 'packages/sdk'], {
+  cwd: web,
+  stdio: 'inherit',
+  shell: process.platform === 'win32'
+})

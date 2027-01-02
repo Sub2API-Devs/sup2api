@@ -112,7 +112,7 @@ export function sub2apiVitest(options = {}) {
     resolve: {
       alias: [{ find: /^@sub2api\/(ui|host)(?=\/|$)/, replacement: '@sub2api/sdk/$1' }],
       // One copy each, also for sources outside the project directory.
-      dedupe: ['vue', '@vue/test-utils', '@sub2api/sdk']
+      dedupe: ['vue', 'vue-router', 'vue-i18n', 'pinia', '@vue/test-utils', '@sub2api/sdk']
     },
     define: VUE_FLAGS,
     test: { environment: 'happy-dom', include: ['src/**/*.spec.ts'], restoreMocks: true }

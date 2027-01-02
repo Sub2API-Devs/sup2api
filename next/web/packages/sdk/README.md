@@ -22,12 +22,13 @@ npm install -D @sub2api/sdk vue@^3.5 vue-router@^4.6 vue-i18n@^11 \
 
 除 `vue` 外都是可选的 peer 依赖，按用到的入口装：
 
-| 用到          | 需要                                                                       |
-| ------------- | -------------------------------------------------------------------------- |
-| `host`        | `vue`、`vue-router`                                                        |
-| `ui`          | 上一行，加 `vue-i18n`；测试里真的渲染图表（`SChart`）时再加 `echarts@^5.6` |
-| `ui/testing`  | 上一行，加 `vitest`、`@vue/test-utils`、`happy-dom`                        |
-| `vite-preset` | `vue`、`vite`、`@vitejs/plugin-vue`                                        |
+| 用到                    | 需要                                                                       |
+| ----------------------- | -------------------------------------------------------------------------- |
+| `host`                  | `vue`、`vue-router`                                                        |
+| `ui`                    | 上一行，加 `vue-i18n`；测试里真的渲染图表（`SChart`）时再加 `echarts@^5.6` |
+| `ui/testing`            | 上一行，加 `vitest`、`@vue/test-utils`、`happy-dom`                        |
+| `vite-preset`           | `vue`、`vite`、`@vitejs/plugin-vue`                                        |
+| 插件自己用 pinia 存状态 | `pinia@^3`（控制台提供，不会打进插件；本包不用它）                         |
 
 ## 最小工程
 
