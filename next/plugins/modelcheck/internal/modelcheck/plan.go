@@ -58,7 +58,7 @@ func plan(cfg rules.Config, cat *catalog) []entry {
 	var out []entry
 	for _, a := range cat.accounts {
 		if t := cfg.Target(ruleAccount(a)); len(t.Models) > 0 {
-			out = append(out, entry{account: a, target: t, verified: cfg.Verifies(a.GetStatus())})
+			out = append(out, entry{account: a, target: t, verified: cfg.Verifies(a.GetStatus(), a.GetAutoDisabledByCaller())})
 		}
 	}
 	slices.SortFunc(out, func(x, y entry) int { return cmp.Compare(x.account.GetId(), y.account.GetId()) })

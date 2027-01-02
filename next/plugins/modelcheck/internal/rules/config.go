@@ -4,6 +4,7 @@
 package rules
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -47,21 +48,21 @@ const (
 const MinEvery = 10 * time.Minute
 
 // Config is the configuration document. A document saved before 0.3.4 may
-// carry "rounds" (one verification now sends one batch of probes): it is
-// ignored on reading and no longer written.
+// carry "rounds", and one saved in 0.3.4–0.3.9 may carry "account_statuses":
+// legacy auto_disabled=false maps to AutoRecoverDisabled=false, legacy active
+// and disabled (and rounds) are ignored on reading, and neither legacy field
+// is written on save.
 type Config struct {
-	Enabled               bool   `json:"enabled"`
-	Verifier              string `json:"verifier"`
-	ScheduleMode          string `json:"schedule_mode"`
-	Every                 string `json:"every"`
-	Cron                  string `json:"cron"`
-	TriggerOnAdd          bool   `json:"trigger_on_add"`
-	AutoDisableOnMismatch bool   `json:"auto_disable_on_mismatch"`
-	// AccountStatuses picks the account statuses verified; a document
-	// saved before 0.3.4 has none and takes DefaultAccountStatuses.
-	AccountStatuses *AccountStatuses           `json:"account_statuses"`
-	Groups          []GroupRule                `json:"groups"`
-	Accounts        map[string]AccountOverride `json:"accounts"`
+	Enabled               bool                       `json:"enabled"`
+	Verifier              string                     `json:"verifier"`
+	ScheduleMode          string                     `json:"schedule_mode"`
+	Every                 string                     `json:"every"`
+	Cron                  string                     `json:"cron"`
+	TriggerOnAdd          bool                       `json:"trigger_on_add"`
+	AutoDisableOnMismatch bool                       `json:"auto_disable_on_mismatch"`
+	AutoRecoverDisabled   bool                       `json:"auto_recover_disabled"`
+	Groups                []GroupRule                `json:"groups"`
+	Accounts              map[string]AccountOverride `json:"accounts"`
 }
 
 // Account statuses of the directory (InspectableAccount.status): the core
@@ -73,37 +74,49 @@ const (
 	StatusAutoDisabled = "auto_disabled"
 )
 
-// AccountStatuses tells, per account status, whether its accounts are
-// verified (queued and probed).
-type AccountStatuses struct {
-	Active       bool `json:"active"`
-	Disabled     bool `json:"disabled"`
-	AutoDisabled bool `json:"auto_disabled"`
-}
-
-// DefaultAccountStatuses is the behaviour before the setting: an
-// administrator's disable is skipped, an automatic one verified still, so
-// that the plugin can lift its own disable once the account matches again.
-func DefaultAccountStatuses() AccountStatuses {
-	return AccountStatuses{Active: true, AutoDisabled: true}
-}
-
-// Verifies reports whether accounts of status are verified; a status the
-// core does not write is never.
-func (c Config) Verifies(status string) bool {
-	s := DefaultAccountStatuses()
-	if c.AccountStatuses != nil {
-		s = *c.AccountStatuses
+// UnmarshalJSON reads Config and preserves the user's choice from pre-0.3.10
+// account_statuses when auto_recover_disabled is absent: explicit
+// auto_disabled=false becomes false, missing or true becomes true, and legacy
+// active/disabled flags are ignored.
+func (c *Config) UnmarshalJSON(data []byte) error {
+	type plain Config
+	var raw struct {
+		plain
+		AutoRecoverDisabled *bool `json:"auto_recover_disabled"`
+		AccountStatuses     *struct {
+			AutoDisabled *bool `json:"auto_disabled"`
+		} `json:"account_statuses"`
 	}
+	raw.plain = plain(*c)
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*c = Config(raw.plain)
+	switch {
+	case raw.AutoRecoverDisabled != nil:
+		c.AutoRecoverDisabled = *raw.AutoRecoverDisabled
+	case raw.AccountStatuses != nil && raw.AccountStatuses.AutoDisabled != nil:
+		c.AutoRecoverDisabled = *raw.AccountStatuses.AutoDisabled
+	default:
+		c.AutoRecoverDisabled = true
+	}
+	return nil
+}
+
+// Verifies reports whether an account with status (and autoDisabledBySelf from
+// InspectableAccount.auto_disabled_by_caller) is verified: enabled accounts
+// always are; accounts this plugin automatically disabled on a mismatch are
+// verified while AutoRecoverDisabled is on; manually disabled accounts and
+// accounts disabled for any other reason never are.
+func (c Config) Verifies(status string, autoDisabledBySelf bool) bool {
 	switch status {
 	case StatusActive:
-		return s.Active
-	case StatusDisabled:
-		return s.Disabled
+		return true
 	case StatusAutoDisabled:
-		return s.AutoDisabled
+		return c.AutoRecoverDisabled && autoDisabledBySelf
+	default:
+		return false
 	}
-	return false
 }
 
 // GroupRule verifies Models on the accounts of a group: all of them, or
@@ -126,13 +139,13 @@ type AccountOverride struct {
 // Default is the configuration before one is saved.
 func Default() Config {
 	return Config{
-		Enabled:         true,
-		Verifier:        "ikale",
-		ScheduleMode:    ScheduleOff,
-		Every:           "24h",
-		AccountStatuses: new(DefaultAccountStatuses()),
-		Groups:          []GroupRule{},
-		Accounts:        map[string]AccountOverride{},
+		Enabled:             true,
+		Verifier:            "ikale",
+		ScheduleMode:        ScheduleOff,
+		Every:               "24h",
+		AutoRecoverDisabled: true,
+		Groups:              []GroupRule{},
+		Accounts:            map[string]AccountOverride{},
 	}
 }
 
@@ -146,9 +159,6 @@ func (c *Config) Normalize(known func(string) bool) error {
 	}
 	if !known(c.Verifier) {
 		bad("verifier: unknown verifier %q", c.Verifier)
-	}
-	if c.AccountStatuses == nil {
-		c.AccountStatuses = new(DefaultAccountStatuses())
 	}
 	if c.ScheduleMode == "" {
 		c.ScheduleMode = ScheduleOff

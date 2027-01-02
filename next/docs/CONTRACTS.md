@@ -11283,10 +11283,11 @@ codex 0.7.1 的用法（私有仓库的 PLUGIN-CODEX.md §8.1）：`rate_limit.l
 
 ### 163.1 `ListInspectableAccounts`
 
-返回全部分组（`id`、`name`）和全部未删除账号（任何状态），按 id 排序。每个账号给出 `id`、`name`、`plugin_key`、`type`、`status`、`group_ids`、`models`（账号的模型列表，空表示不限）、`default_models`（账号类型清单的 `defaultModels`）、`native_protocols`、`non_inspectable_models`。**不含**凭证、设置、代理。
+返回全部分组（`id`、`name`）和全部未删除账号（任何状态），按 id 排序。每个账号给出 `id`、`name`、`plugin_key`、`type`、`status`、`group_ids`、`models`（账号的模型列表，空表示不限）、`default_models`（账号类型清单的 `defaultModels`）、`native_protocols`、`non_inspectable_models`、`auto_disabled_by_caller`（字段 11，核心 0.3.38 起，§164.17）。**不含**凭证、设置、代理，也不下发 `status_reason` 原文。
 
 - `native_protocols`：`protocol.ProbeProtocols`（`openai.responses`、`openai.chat`、`anthropic.messages`、`gemini.generate`）中账号类型声明、且账号按协议绑定（§110、§83.3）原生开放、在某个可测试端点（§122、§156，WebSocket 与 `test: never` 的除外）上服务的那些，按账号测试的顺序。经 `extra_protocols` 或 `model_protocols` 转换开放的协议一律不列。
 - `non_inspectable_models`：`models`（为空时取 `default_models`）里在这些原生协议上都不服务的模型，例如 `model_protocols` 只绑到 `openai.images` 的 `gpt-image-2`。
+- `auto_disabled_by_caller`（核心 0.3.38 起）：账号当前处于 `auto_disabled` 且该自动停用归属当前调用插件时为 `true`，与 §163.3 `SetInspectedAccountAutoState` `ACTION_CLEAR` 共用同一归属判断函数（`matchingAutoDisable`：`status == "auto_disabled" && !limitDisabled(status, auto_disabled_source) && strings.HasPrefix(status_reason, pluginKey+": ")`）；手动禁用（`disabled`）、用量上限停用（`usage_limit`）、其他插件或失败策略停用，以及先被本插件停用后又被手动禁用或因其他原因覆盖的账号均为 `false`。
 
 ### 163.2 `ProbeAccountModel`
 
@@ -11342,7 +11343,7 @@ codex 0.7.1 的用法（私有仓库的 PLUGIN-CODEX.md §8.1）：`rate_limit.l
 
 ### 163.4 测试
 
-`sdk/manifest/check` `TestAccountProbePermissionTakesNoScope`；`sdk/pluginsdk` `TestAccountProbeCalls`、`TestAccountProbeCallsRequireHost`；`server/internal/plugin/grpcruntime` `TestHostAccountProbeNeedsGrant`、`TestHostAccountProbeWithGrant`、`TestHostAccountProbeUnavailable`；`server/internal/account` `TestListInspectableAccounts`、`TestProbeAccountModelNativeResponses`（codex 式流式 Responses、模型映射、参数与请求头覆盖、传输桥、账号不变）、`TestProbeAccountModelNativeProtocols`（openai.chat、anthropic.messages、gemini.generate、`ExecuteStream`）、`TestProbeAccountModelWaitedRelay`、`TestProbeAccountModelFailure`、`TestProbeAccountModelRefusals`、`TestSetInspectedAccountAutoState`：`TestProbeAccountModelFinishReasons`（各协议的正常结束、length、content_filter、refusal、tool_calls、other、流被截断）、`TestProbeAccountModelTimeout`、`TestProbeAccountModelUsageRecord`，`sdk/protocol` `TestProbeTimeout`，`server/internal/usage` `TestProbeRecordIsFree`（免费、无用户、参考成本、无账本与事件、来源筛选）。
+`sdk/manifest/check` `TestAccountProbePermissionTakesNoScope`；`sdk/pluginsdk` `TestAccountProbeCalls`、`TestAccountProbeCallsRequireHost`；`server/internal/plugin/grpcruntime` `TestHostAccountProbeNeedsGrant`、`TestHostAccountProbeWithGrant`、`TestHostAccountProbeUnavailable`；`server/internal/account` `TestListInspectableAccounts`、`TestListInspectableAccountsAutoDisabledByCaller`、`TestProbeAccountModelNativeResponses`（codex 式流式 Responses、模型映射、参数与请求头覆盖、传输桥、账号不变）、`TestProbeAccountModelNativeProtocols`（openai.chat、anthropic.messages、gemini.generate、`ExecuteStream`）、`TestProbeAccountModelWaitedRelay`、`TestProbeAccountModelFailure`、`TestProbeAccountModelRefusals`、`TestSetInspectedAccountAutoState`：`TestProbeAccountModelFinishReasons`（各协议的正常结束、length、content_filter、refusal、tool_calls、other、流被截断）、`TestProbeAccountModelTimeout`、`TestProbeAccountModelUsageRecord`，`sdk/protocol` `TestProbeTimeout`，`server/internal/usage` `TestProbeRecordIsFree`（免费、无用户、参考成本、无账本与事件、来源筛选）。
 
 ## 164. 内置插件 `modelcheck`（模型检测）0.1.0：可插拔验证组件、三级规则、平台定时巡检、自动停用与账号页 4 处扩展点（2026-12-13；依赖 §163 的 `accounts.probe`；插件自己的迁移 `0001_init.sql`，核心无迁移，可滚动；插件协议（4）、Host API（11）、界面包版本（4.3.0）不变；`hostUICompat: "^4.3"`）
 
@@ -11370,17 +11371,16 @@ codex 0.7.1 的用法（私有仓库的 PLUGIN-CODEX.md §8.1）：`rate_limit.l
 
 ```json
 {
-  "enabled": true, "verifier": "ikale", "rounds": 3,
+  "enabled": true, "verifier": "ikale",
   "schedule_mode": "off | every | cron", "every": "24h", "cron": "0 3 * * *",
-  "trigger_on_add": false, "auto_disable_on_mismatch": false,
-  "account_statuses": { "active": true, "disabled": false, "auto_disabled": true },
+  "trigger_on_add": false, "auto_disable_on_mismatch": false, "auto_recover_disabled": true,
   "groups": [{ "group_id": 1, "scope": "all | accounts", "account_ids": [], "models": ["gpt-6.3-astra"], "verifier": "" }],
   "accounts": { "109": { "mode": "custom | exempt", "models": ["gpt-6.3-astra"], "verifier": "" } }
 }
 ```
 
 - `rounds`：每轮 3 道挑战题，多轮对各候选的校准概率求平均再排序；控制台提供 3（标准，推荐）与 1（快速），插件接受的其它轮数原样显示。**0.3.4 起取消**（§164.14）：读取时忽略，保存时不再写出。
-- `account_statuses`（0.3.4 起，§164.14）：哪些账号状态参与检测，缺省（旧配置没有这个字段）按 `{active: true, disabled: false, auto_disabled: true}` 处理，保存时写出。
+- `auto_recover_disabled`（0.3.10 起，§164.17；取代 0.3.4–0.3.9 的 `account_statuses`）：默认 `true`。启用状态（`active`）的账号固定参与检测；本开关打开时，额外按巡检间隔重测被本插件自动停用（`InspectableAccount.auto_disabled_by_caller == true`）的账号，全部受检模型相符后解除停用，有任一不符、无法判定或请求失败则保持停用；关闭时不再自动重测、也不自动恢复。手动禁用或因其他原因自动禁用的账号一律不参与后台检测、不恢复。读取旧配置时：若无 `auto_recover_disabled`，旧 `account_statuses.auto_disabled == false` 读作 `false`，无旧值或旧值为 `true` 读作 `true`，旧 `active`、`disabled` 忽略，保存时不再写出 `account_statuses`。
 - `every`：Go 时长，至少 10 分钟；控制台提供 6h、12h、24h、168h，其它值原样显示。`cron`：5 段，UTC。
 - 一个账号要检测哪些模型（`rules.Eval`）：**单账号覆盖优先**——`exempt` 什么都不测；`custom` 测它的 `models`；没有覆盖时取命中它的分组规则（`scope: all` 为分组内全部账号，`accounts` 只含 `account_ids`）的模型并集。结果都再与账号的 `inspectable_models`（§163.1 `models` 去掉 `non_inspectable_models`）取交集；`native_protocols` 为空的账号永不纳入。`source` 为 `account`（覆盖）或 `group`（`source_group_ids` 列出命中的分组）。
 - `PUT /accounts/override`：`{account_id, mode: follow | custom | exempt, models?}`，`follow` 删除覆盖；插件在服务端读改写配置（遇到并发修改重试），返回 `{version, updated_at, override}`（`follow` 时 `override` 为 `null`）。
@@ -11396,7 +11396,7 @@ codex 0.7.1 的用法（私有仓库的 PLUGIN-CODEX.md §8.1）：`rate_limit.l
 
 ### 164.5 自动停用
 
-`auto_disable_on_mismatch` 打开时，账号有任一受检模型 `mismatched`（`insufficient` 不算，见 §164.9），插件经 `SetInspectedAccountAutoState`（§163.3）`DISABLE` 账号，原因 `modelcheck: fingerprint mismatch on <模型> (top match: <最高模型> <概率>%)`；账号全部受检模型都 `matched` 后 `CLEAR`（只解除 `modelcheck: ` 前缀的自动停用）。遵守账号与全局的自动停用开关，不覆盖手动停用；开关关闭时不停用，但相符后的解除照常。
+`auto_disable_on_mismatch` 打开时，账号有任一受检模型 `mismatched`（`insufficient`、`low_confidence` 不算，见 §164.9、§164.10、§164.15），插件经 `SetInspectedAccountAutoState`（§163.3）`DISABLE` 账号，原因 `modelcheck: fingerprint mismatch on <模型> (...)`；`auto_recover_disabled`（0.3.10 起，§164.17）打开时，账号全部受检模型都 `matched` 后 `CLEAR`（只解除 `modelcheck: ` 前缀的自动停用）。两个开关相互独立：`auto_disable_on_mismatch` 关闭时不停用新不符账号，但已被本插件停用的账号在 `auto_recover_disabled` 打开时仍可重测恢复。遵守账号与全局的自动停用开关，不覆盖手动停用。
 
 ### 164.6 管理接口（`/api/v1/p/modelcheck`，全部 `scope: admin`）
 
@@ -11485,7 +11485,7 @@ Ikale 只有一轮 3 条回答都有效（数字个数 ≥ max(80, ⌈0.55 × �
 - **检测明细**：`plg_modelcheck__runs.rounds` 仍是列表，新检测只有一个元素（`verifier.Trace`：`samples`、`analysis`、`valid_samples`，不再有 `vote`、`top_model`、`top_probability`、`error`）；每道题的 `attempts` 只有一个元素，加 `outcome`（`ok` / `invalid` / `timeout` / `overloaded` / `error`）和 `elapsed_ms`（这条探测的耗时）。`summary` 去掉 `rounds_completed`、`votes`。0.3.0–0.3.3 的明细照旧能展示。
 - **检测对完全异步**（`runManual`）：一次运行不再按批次等待（原来 `runBatch` 用 `wg.Wait` 等一整批账号都结束才读下一批，手动重测要排在后面）。看到一个 `running` 的（账号、模型）就给它开一个 goroutine，互不等待；同一账号的多个模型也同时检测。不加全局并发上限，探测也不占账号并发槽（用户明确要求）。运行期间每 3 秒（`pollInterval`）查一次 `running`，新标的对（手动重测、定时巡检）几秒内启动，已在跑的不重复启动。读 `running` 之前先记下已结束检测的序号（`flight.mark`），在途的对和在这次读取开始之后才结束的对都不会被这次读取再次启动（读取可能还看到它是 `running`）；在读取开始前已经结束、又被重新标成 `running` 的对（运行期间的手动重测）照常再次启动（`TestNoDoubleStart`）；在途的对都结束、也没有新的待测对时运行结束。一批对读一次配置和账号目录，它们同时启动，所以不再需要按 1 分钟重读目录（`catalogMaxAge` 已删）；排队后才被停用的账号照旧跳过。
 - **运行窗口**（`runWindow`）：一次检测最长 3 分钟（3 条同时发），加 1 分钟分析和 30 秒写结果，共 4.5 分钟（原为轮数 × 7 分钟 + 1.5 分钟）。离任务截止（1 小时）不足 4.5 分钟时不再启动新的对，等在途的做完，剩下的 `running` 以 `ContinueAfter` 交给下一次运行；被运行结束截断的检测照旧写明细、保持 `running`。
-- **按账号状态过滤**（`rules.Config.AccountStatuses`，`Verifies`）：配置新增 `account_statuses: {active, disabled, auto_disabled}` 三个开关，分别控制启用、禁用、自动禁用状态的账号是否参与检测。默认 `active` 开、`disabled` 关、`auto_disabled` 开，与 0.3.3 的行为一致（0.2.1 起跳过的是管理员禁用的账号；自动禁用的账号一直照常检测，好让插件在重测相符后解除自己做的停用，用户确认默认保持开）。旧配置没有这个字段时按默认值处理，保存时写出。插件只能看到 `InspectableAccount.status`：核心只写 `active`、`disabled`、`auto_disabled` 三种值，自动禁用（用量达到上限、到点自动启用的 Codex 窗口、插件的指纹不符停用等）都是 `auto_disabled`，到期时间 `auto_disabled_until` 和原因不下发。控制台账号列表把"启用但不可调度"（`schedulable = false`）也显示成自动禁用，但插件拿不到 `schedulable`，这类账号按 `active` 处理。其它取值不参与检测（原来代码里的 `error` 状态核心并不会写，已删）。定时巡检、手动检测、新纳入时的首检都按这个配置过滤，被过滤掉的账号不排队、不发探测；排队后账号状态变成不参与检测的，运行时照旧跳过，记 `error`，原因 `skipped: the account is <状态>`，运行结果里写 `skipped N of accounts whose status is not verified`。控制台在“验证组件与默认策略”里加三个开关。
+- **按账号状态过滤**（`rules.Config.AccountStatuses`，`Verifies`；**0.3.10 起由 §164.17 取代**：去掉 `account_statuses` 三个开关，启用账号固定检测，改为只对本插件停用账号生效的 `auto_recover_disabled` 开关）：配置新增 `account_statuses: {active, disabled, auto_disabled}` 三个开关，分别控制启用、禁用、自动禁用状态的账号是否参与检测。默认 `active` 开、`disabled` 关、`auto_disabled` 开，与 0.3.3 的行为一致（0.2.1 起跳过的是管理员禁用的账号；自动禁用的账号一直照常检测，好让插件在重测相符后解除自己做的停用，用户确认默认保持开）。旧配置没有这个字段时按默认值处理，保存时写出。0.3.4–0.3.9 时插件只能看到 `InspectableAccount.status`（核心 0.3.38 起新增 `InspectableAccount.auto_disabled_by_caller`，见 §163.1、§164.17）：核心只写 `active`、`disabled`、`auto_disabled` 三种值，自动禁用（用量达到上限、到点自动启用的 Codex 窗口、插件的指纹不符停用等）都是 `auto_disabled`，到期时间 `auto_disabled_until` 和原因不下发。控制台账号列表把"启用但不可调度"（`schedulable = false`）也显示成自动禁用，但插件拿不到 `schedulable`，这类账号按 `active` 处理。其它取值不参与检测（原来代码里的 `error` 状态核心并不会写，已删）。定时巡检、手动检测、新纳入时的首检都按这个配置过滤，被过滤掉的账号不排队、不发探测；排队后账号状态变成不参与检测的，运行时照旧跳过，记 `error`，原因 `skipped: the account is <状态>`，运行结果里写 `skipped N of accounts whose status is not verified`。控制台在“验证组件与默认策略”里加三个开关（0.3.10 已替换为单开关“自动恢复因模型检测停用的账号”）。
 - **界面**：历史明细的标题直接列出 3 条探测的状态和耗时（成功、回答无效、超时、过载、出错；超时与出错为 danger 色），展开后按题列出状态、耗时、错误、数字个数、结束原因、tokens 和原文，不再有“第几轮”“发送几次”；结果表、账号浮层不再显示计票和“不符票指向”。账号列表徽章（§164.13）不变。
 - **升级**：旧配置里的 `rounds` 被忽略，不需要改配置；保存一次配置后它从库里消失。旧结果行的计票列保留到下次检测被清零。
 - 测试：`TestVerifyConcurrent`（3 条同时在途，耗时约等于最慢一条，记录每条耗时）、`TestVerifyOutcomes`（n=3 相符 / 不符 / 置信度不足、n=2 样本不足、n=0 列出失败原因；每种情况探测恰好 3 次）、`TestClassify`、`TestFailures`、`TestJudgeCalibrated`、`TestJudgeInsufficient`、`TestRoundsIgnored`、`TestConfigIgnoresRounds`（库里带 `rounds` 的旧配置能读，保存后不再写出）、`TestNoBarrier`（账号 A 的探测阻塞时，后标为 running 的账号 B 被启动并完成）、`TestBatchRunsConcurrently`（同一账号的 3 个模型同时检测）、`TestBatchContinuesNearDeadline`、`TestRunWindow`、`TestVerifies`（三种状态各自开关、未知状态、缺省值）、`TestAccountStatusesFilter`（三种状态各自开和关，手动检测与定时巡检的排队数和探测数）、`TestAccountStatusesDefault`（库里没有这个字段的旧配置按默认过滤并在保存时写出）；界面 `accountTab.spec.ts`（明细标题的 3 条状态与耗时、超时为 danger、旧明细照常显示）、`configTab.spec.ts`（三个开关的默认值与保存，`normalizeConfig` 补默认值）。
@@ -11518,6 +11518,20 @@ Ikale 只有一轮 3 条回答都有效（数字个数 ≥ max(80, ⌈0.55 × �
   - 控制台 `usePluginAccountActions.ts` 识别返回 `{ queued: number }` 的异步排队操作，入队成功后提示 `「立即检测模型」已加入后台队列（N 项）` 并刷新列表，不再在异步任务刚入队时误报“已完成”。
 - **账号列表行内徽标自动刷新**：`ModelCheckAccountBadge.vue` 在 `summary.running > 0` 时每 10 秒自动重读 `/summary`（同一 tick 多行合并请求），并在同页交互探测更新规则纳管模型结果时即时刷新。
 - 测试：`manifest_test.go`（13 条路由与 `accounts` 声明、`accountActions[0].Component == "ModelCheckModal"`、`Confirm` 为空）、`TestRunTargetedAccountRefusesWhenNothingQueued`、`TestInteractiveProbeDiagnosisAndRuleSync`、`TestInteractiveProbeValidationAndCancel`、`modelCheckModal.spec.ts`、`statusTab.spec.ts`、`decorations.spec.ts`、控制台 `AccountsView.plugins.spec.ts`、`usePluginAccountActions.spec.ts`。
+
+### 164.17 0.3.10：去掉三个账号状态开关，新增“自动恢复因模型检测停用的账号”开关（2027-01-02，用户要求；无核心与插件迁移，可滚动；核心 0.3.38 起 `InspectableAccount` 加 `auto_disabled_by_caller = 11`，`modelcheck` `hostCompat` 升至 `>=0.3.38 <0.4.0`，插件协议 4、Host API 11、`SDKVersion` 0.2.0 不变；取代 §164.14 的 `account_statuses`）
+
+- **核心探测归属标记**（`InspectableAccount.auto_disabled_by_caller`，§163.1）：`hostServer.ListInspectableAccounts` 传入调用插件 `h.key()`（`core.AccountProber.ListInspectableAccounts(ctx, pluginKey)`），`account.Service.inspectable` 与 `applyAutomaticState` 的 `ACTION_CLEAR` 共用 `matchingAutoDisable`（及 `inspectedDisablePrefix`）判断当前 `auto_disabled` 是否由调用插件经 `SetInspectedAccountAutoState` 写入；不暴露 `status_reason` 文案，无需迁移即可识别存量被 `modelcheck` 停用的账号。手动禁用（`disabled`）、用量上限（`usage_limit`）、其他插件或失败策略自动停用，以及先被本插件停用后又被手动禁用或因其他原因覆盖的账号均为 `false`。
+- **检测准入与自动恢复**（`rules.Config.AutoRecoverDisabled`、`Verifies(status, autoDisabledBySelf)`、`reconcile`）：
+  - 去掉 `account_statuses: {active, disabled, auto_disabled}` 三个开关及界面项。
+  - 启用状态（`active`）的账号固定参与定时巡检、新纳入首检与 `POST /run`。
+  - 新增 `auto_recover_disabled`（默认 `true`，界面“自动恢复因模型检测停用的账号 / Recover accounts disabled by model verification automatically”）：
+    - 打开：按巡检间隔重测 `status == "auto_disabled" && auto_disabled_by_caller` 的账号；全部受检模型 `matched` 时经 `SetInspectedAccountAutoState(ACTION_CLEAR)` 解除本插件停用；有任一不符、无法判定（`low_confidence` / `insufficient`）或请求失败（`error`）则不清除、保持停用。与 `auto_disable_on_mismatch` 相互独立：关闭自动停用后，已被本插件停用的账号在本开关打开时仍可重测恢复。
+    - 关闭：不再重测被本插件停用的账号，`reconcile` 也不再发送 `ACTION_CLEAR`。
+  - 手动禁用的账号与因其他原因自动停用（`auto_disabled_by_caller == false`）的账号一律不入队、不探测、不恢复；定向 `POST /run` 携带 `account_ids` 时返回 `400 status_not_verified`。
+  - 单账号交互式检测弹窗（`ModelCheckModal` → `POST /probe`）保持纯诊断行为不变，不受状态与该开关限制，也不触发自动停用或恢复。
+- **旧配置兼容与混跑**：`Config.UnmarshalJSON` 与前端 `normalizeConfig` 在缺省 `auto_recover_disabled` 时读取旧 `account_statuses.auto_disabled`（显式 `false` 读作 `false`，无该字段或为 `true` 读作 `true`），忽略旧 `active`、`disabled`；新保存的配置只写 `auto_recover_disabled`，不再写出 `account_statuses`。0.3.9 与 0.3.10 节点滚动混跑读写配置均不报错。
+- 测试：核心 `TestListInspectableAccountsAutoDisabledByCaller`、`TestHostAccountProbeWithGrant`；插件 `manifest_test.go`、`TestDefaultNormalizes`、`TestVerifies`、`TestLegacyAccountStatusesMigration`、`TestAutoRecoverSwitchAndNonCallerDisables`、`TestAutoRecoverOutcomesAndIndependence`、`TestLegacyConfigMigrationAndMixedNodes`、`TestInteractiveProbeDiagnosisAndRuleSync`；界面 `configTab.spec.ts`、`messages.spec.ts`。
 
 ## 165. 计费去热点：取消请求准入预扣，缓存余额准入加透支上限，每个请求一条自动提交的记账语句（2026-12-13，用户决定“混合方案，不用定时器”；核心迁移 0134（`users.overdraft_limit`）；改库，按 primary-first 发布；插件协议（4）、Host API（11）不变；改契约：`core.UsageBiller`、`core.APIKeyPrincipal.OverdraftLimit`，计费设置 `max_overdraft_per_user` 开始生效，`PATCH /users/:id` 加 `overdraft_limit`，新环境变量 `SUB2API_BILLING_WORKERS`、`SUB2API_BILLING_QUEUE`）
 

@@ -618,8 +618,12 @@ func (p *Plugin) postRun(ctx context.Context, req *pluginv1.HTTPRequest) (*plugi
 // pair to queue.
 func noPairsForAccounts(v *view, ids []int64) *pluginv1.HTTPResponse {
 	if slices.ContainsFunc(v.entries, func(e entry) bool { return !e.verified }) {
+		if !v.cfg.Config.AutoRecoverDisabled && slices.ContainsFunc(v.entries, func(e entry) bool { return e.account.GetAutoDisabledByCaller() }) {
+			return pluginsdk.ErrorResponse(http.StatusBadRequest, "status_not_verified",
+				"automatic recovery of accounts disabled by model verification is turned off / 未开启「自动恢复因模型检测停用的账号」，不检测该停用账号")
+		}
 		return pluginsdk.ErrorResponse(http.StatusBadRequest, "status_not_verified",
-			"the account's status is not enabled for verification / 该账号当前状态未开启模型检测（可在「模型检测 → 检测配置」中开启）")
+			"disabled accounts are not verified / 该账号已停用，不参与模型检测")
 	}
 	if len(v.entries) > 0 {
 		return pluginsdk.ErrorResponse(http.StatusBadRequest, "nothing_to_verify",

@@ -14,7 +14,7 @@ func TestDefaultNormalizes(t *testing.T) {
 	if err := c.Normalize(known); err != nil {
 		t.Fatal(err)
 	}
-	if !c.Enabled || c.Verifier != "ikale" || *c.AccountStatuses != DefaultAccountStatuses() || c.ScheduleMode != ScheduleOff || c.Every != "24h" ||
+	if !c.Enabled || c.Verifier != "ikale" || !c.AutoRecoverDisabled || c.ScheduleMode != ScheduleOff || c.Every != "24h" ||
 		c.Cron != "" || c.TriggerOnAdd || c.AutoDisableOnMismatch || len(c.Groups) != 0 || len(c.Accounts) != 0 {
 		t.Fatalf("default = %+v", c)
 	}
@@ -178,33 +178,103 @@ func TestRoundsIgnored(t *testing.T) {
 	}
 }
 
-// TestVerifies: each status follows its switch; a status the core does not
-// write is never verified; no switches is the default (active and
-// automatically disabled).
+// TestVerifies: enabled accounts are always verified; accounts auto-disabled
+// by this plugin are verified only while AutoRecoverDisabled is on; manually
+// disabled accounts, accounts auto-disabled for other reasons and unknown
+// statuses are never verified.
 func TestVerifies(t *testing.T) {
-	statuses := []string{StatusActive, StatusDisabled, StatusAutoDisabled, "error"}
-	for _, c := range []struct {
-		sw   *AccountStatuses
-		want []bool
+	type target struct {
+		status string
+		bySelf bool
+	}
+	targets := []target{
+		{StatusActive, false},
+		{StatusAutoDisabled, true},
+		{StatusAutoDisabled, false},
+		{StatusDisabled, false},
+		{StatusDisabled, true},
+		{"error", true},
+	}
+	for _, tc := range []struct {
+		recover bool
+		want    []bool
 	}{
-		{nil, []bool{true, false, true, false}},
-		{&AccountStatuses{Active: true, Disabled: true, AutoDisabled: true}, []bool{true, true, true, false}},
-		{&AccountStatuses{}, []bool{false, false, false, false}},
-		{&AccountStatuses{Disabled: true}, []bool{false, true, false, false}},
+		{true, []bool{true, true, false, false, false, false}},
+		{false, []bool{true, false, false, false, false, false}},
 	} {
-		cfg := Config{AccountStatuses: c.sw}
-		for i, s := range statuses {
-			if got := cfg.Verifies(s); got != c.want[i] {
-				t.Errorf("%+v: Verifies(%s) = %v", c.sw, s, got)
+		cfg := Config{AutoRecoverDisabled: tc.recover}
+		for i, tg := range targets {
+			if got := cfg.Verifies(tg.status, tg.bySelf); got != tc.want[i] {
+				t.Errorf("AutoRecoverDisabled=%v: Verifies(%q, %v) = %v, want %v", tc.recover, tg.status, tg.bySelf, got, tc.want[i])
 			}
 		}
 	}
-	// A document without the field normalizes to the default and saves it.
-	var c Config
-	if err := json.Unmarshal([]byte(`{"enabled":true,"groups":[],"accounts":{}}`), &c); err != nil {
-		t.Fatal(err)
+}
+
+// TestLegacyAccountStatusesMigration covers reading the three legacy
+// configuration shapes without silently overriding the user's choice, ignoring
+// legacy active/disabled flags, omitting account_statuses on save, and mixed
+// rolling-upgrade payloads.
+func TestLegacyAccountStatusesMigration(t *testing.T) {
+	cases := []struct {
+		name        string
+		raw         string
+		wantRecover bool
+	}{
+		{
+			name:        "missing legacy field defaults to true",
+			raw:         `{"enabled":true,"groups":[],"accounts":{}}`,
+			wantRecover: true,
+		},
+		{
+			name:        "legacy auto_disabled true (active/disabled ignored) reads as true",
+			raw:         `{"enabled":true,"account_statuses":{"active":false,"disabled":true,"auto_disabled":true},"groups":[],"accounts":{}}`,
+			wantRecover: true,
+		},
+		{
+			name:        "legacy auto_disabled explicitly false reads as false",
+			raw:         `{"enabled":true,"account_statuses":{"active":true,"disabled":false,"auto_disabled":false},"groups":[],"accounts":{}}`,
+			wantRecover: false,
+		},
+		{
+			name:        "partial legacy account_statuses without auto_disabled defaults to true",
+			raw:         `{"enabled":true,"account_statuses":{"active":false,"disabled":true},"groups":[],"accounts":{}}`,
+			wantRecover: true,
+		},
+		{
+			name:        "new field false overrides legacy true",
+			raw:         `{"enabled":true,"auto_recover_disabled":false,"account_statuses":{"auto_disabled":true},"groups":[],"accounts":{}}`,
+			wantRecover: false,
+		},
+		{
+			name:        "new field true overrides legacy false",
+			raw:         `{"enabled":true,"auto_recover_disabled":true,"account_statuses":{"auto_disabled":false},"groups":[],"accounts":{}}`,
+			wantRecover: true,
+		},
 	}
-	if err := c.Normalize(known); err != nil || c.AccountStatuses == nil || *c.AccountStatuses != DefaultAccountStatuses() {
-		t.Fatalf("normalized %+v %v", c.AccountStatuses, err)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var c Config
+			if err := json.Unmarshal([]byte(tc.raw), &c); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.Normalize(known); err != nil {
+				t.Fatal(err)
+			}
+			if c.AutoRecoverDisabled != tc.wantRecover {
+				t.Fatalf("AutoRecoverDisabled = %v, want %v", c.AutoRecoverDisabled, tc.wantRecover)
+			}
+			saved, err := json.Marshal(c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(saved), "account_statuses") {
+				t.Fatalf("saved JSON still writes account_statuses: %s", saved)
+			}
+			var roundTrip Config
+			if err := json.Unmarshal(saved, &roundTrip); err != nil || roundTrip.AutoRecoverDisabled != tc.wantRecover {
+				t.Fatalf("round-trip = %+v %v", roundTrip, err)
+			}
+		})
 	}
 }

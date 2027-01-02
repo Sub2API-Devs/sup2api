@@ -27,6 +27,10 @@
 - **从核心镜像移出的原内置插件支持手动升级与卸载**（CONTRACTS §37）：核心镜像的内置目录不再带某个插件包后，启动对账自动将已安装同名插件的内置标记置回 `false`，插件继续照常运行，控制台来源不再显示「内置」，可以手动上传新包升级或直接卸载；内置目录为空、缺失或读取失败时不会误清，混跑期间只要存在核心版本与本节点不同的在线节点就暂缓清除以避免来回抖动（不支持同一核心版本的节点携带不同的内置插件集合），回退到仍带该内置包的旧核心时自动恢复内置标记且不降级已装更高版本。
 - **Gemini 请求只写 `includeThoughts: true` 就会请求思考摘要**（`CONVERT-MATRIX.md` §9.4）：这是 Google 官方文档的写法，以前还要同时给出 `thinkingLevel` 或非 0 的 `thinkingBudget`，否则转换到 Responses 上游（含 Codex）时拿不到摘要。现在转换后的请求带 `reasoning: {"summary": "auto"}`，思考强度用上游模型的默认值。没写 `includeThoughts`、写了 `false`，或用 `thinkingBudget: 0` 关闭思考的请求不变；转换到 Chat、Anthropic 上游的请求也不变。
 - ⚠️ 把这类请求转给不支持推理的 OpenAI 模型（如 `gpt-4o`）时，上游可能因为 `reasoning.summary` 返回 400，与给了 `thinkingLevel` 时一样；去掉 `includeThoughts` 即可。
+- **内置插件 `modelcheck` 0.3.10（`hostCompat >=0.3.38 <0.4.0`）：去掉三个账号状态检测开关，改为「自动恢复因模型检测停用的账号」**（CONTRACTS §163.1、§164.17）：
+  - 检测配置去掉「检测启用 / 禁用 / 自动禁用状态的账号」三个开关；启用状态的账号固定参与检测，管理员手动禁用的账号与因其他原因自动禁用的账号（额度用完、令牌失效等，含先被本插件停用后又被手动禁用或因其他原因停用的账号）定时巡检一律不检测、不恢复。单账号交互式检测弹窗行为不变。
+  - 新增默认开启的「自动恢复因模型检测停用的账号」开关（`auto_recover_disabled`，与「自动停用指纹不符账号」相互独立）：开启时按检测周期只重测被本插件因模型不符而自动停用的账号（核心 `ListInspectableAccounts` 新增 `auto_disabled_by_caller` 归属标记），全部受检模型相符后自动解除停用，有任一不符、无法判定或请求失败则保持停用；关闭后不再自动重测、也不自动恢复。
+  - 旧配置里明确将 `account_statuses.auto_disabled` 设为 `false` 的自动读作关闭，其余读作开启；保存后不再写出旧 `account_statuses` 字段。
 
 ### Hub 与 `codex`、`grok_build`、`antigravity` 三个插件移到私有仓库（未发布；无迁移；插件协议 4、Host API 11 不变）
 

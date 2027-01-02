@@ -44,8 +44,8 @@ func TestManifestShape(t *testing.T) {
 	if err := dec.Decode(&m); err != nil {
 		t.Fatalf("manifest.json: %v", err)
 	}
-	if m.Key != "modelcheck" || m.Database == nil || model.Prefix != manifest.TablePrefix(m.Key) {
-		t.Fatalf("identity = %s %+v", m.Key, m.Database)
+	if m.Key != "modelcheck" || m.Version != modelcheck.Version || m.Database == nil || model.Prefix != manifest.TablePrefix(m.Key) {
+		t.Fatalf("identity = %s %s %+v", m.Key, m.Version, m.Database)
 	}
 	perms := map[string]*manifest.HostPermission{}
 	for i, hp := range m.HostPermissions {
@@ -57,10 +57,11 @@ func TestManifestShape(t *testing.T) {
 	if hp := perms[protocol.ProbePermission]; hp == nil || len(hp.Scope) != 0 {
 		t.Errorf("accounts.probe must be requested without a scope: %+v", hp)
 	}
-	// The verdicts need the probe's complete answers (core 0.3.15, CONTRACTS
-	// §164.11) and the single-row account action opens ModelCheckModal via
-	// ui.accountActions[].component (core 0.3.24 / UI 4.5).
-	if m.HostCompat != ">=0.3.24 <0.4.0" || m.HostUICompat != "^4.5" {
+	// Automatic recovery of accounts disabled by this plugin relies on
+	// InspectableAccount.auto_disabled_by_caller (core 0.3.38), and the
+	// single-row account action opens ModelCheckModal via
+	// ui.accountActions[].component (UI 4.5).
+	if m.HostCompat != ">=0.3.38 <0.4.0" || m.HostUICompat != "^4.5" {
 		t.Errorf("hostCompat = %q hostUICompat = %q", m.HostCompat, m.HostUICompat)
 	}
 	// The reference data is built in (0.3.0): the plugin does not go online.

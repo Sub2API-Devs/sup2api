@@ -201,7 +201,7 @@ func newEnv(t *testing.T) *env {
 	p := New(WithVerifiers(e.ver), WithTasks(func(pluginsdk.Host) pluginsdk.Tasks { return e.tasks }),
 		WithClock(func() time.Time { return time.Unix(1_800_000_000, 0) }))
 	e.p, e.fh = p, fh
-	e.h = pluginsdktest.Start(t, p, pluginsdktest.Options{Host: fh, SDK: []pluginsdk.Option{pluginsdk.WithInfo("modelcheck", "0.1.0")}})
+	e.h = pluginsdktest.Start(t, p, pluginsdktest.Options{Host: fh, SDK: []pluginsdk.Option{pluginsdk.WithInfo("modelcheck", Version)}})
 	return e
 }
 
