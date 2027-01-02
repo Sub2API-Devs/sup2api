@@ -750,17 +750,12 @@ sequenceDiagram
 ---
 
 
-### 5.8 插件自定义上游传输桥（`exec` + `net.direct` + `UpstreamTransport`，CONTRACTS §143、§144）
+### 5.8 插件自定义上游传输桥（`exec` + `net.direct` + `UpstreamTransport`，CONTRACTS §143）
 
-> **第一方插件都已不再使用这套机制**：`codex` 0.9.0 起、`grok_build` 0.4.0 起，以及 `antigravity`，都是薄适配插件，不申请 `exec`、`net.direct`，把请求交给独立部署的单实例服务 `codex-hub`、`grok-hub`、`antigravity-hub`（`next/hubs/*`，CONTRACTS §177.3、§179–§181）。传输 CLI 由前两个 Hub 内嵌托管，核心到 Hub 走普通 HTTP。机制本身保留，供第三方插件使用。
->
-> - 共用部分：服务端底座 `next/subhub`、插件客户端 `next/subhub-client`、传输桥的 `rust-bridge` 与 `rust-net-policy`。`kvstore` 只属于 `next/hubs/codex/internal/kvstore`。
-> - 账号异常：封禁、待验证和代理被拒记在 `AccountIssueStore`，经 `POST /issue/summary` 显示为 `CodexIssueBadge`、`GrokBuildIssueBadge`、`AntigravityIssueBadge`。
-> - 重新授权后的恢复：换了单号密钥时三个插件都自动恢复。同一个 Hub 账号重新授权时，`antigravity` 当场恢复，`codex` 在刷新用量成功后恢复，`grok_build` 要手动启用（CONTRACTS §179.4）。
+> 本仓库的插件都不使用这套机制，它供第三方插件使用。需要官方客户端传输栈的平台由独立部署的 Hub 承担，配一个不申请 `exec`、`net.direct` 的薄适配插件，核心到 Hub 走普通 HTTP。三套 Hub 与 `codex`、`grok_build`、`antigravity` 插件已移到私有仓库，核心侧的约定见 CONTRACTS §179。
 
-- 常规平台插件默认使用核心内置的 Go `http.Transport`（无需申请 `exec` 或 `net.direct`；平台插件禁止申请普通 `net`）。仅当上游严格核验官方客户端原生 TLS 指纹 / HTTP2 帧参数时（以前的 `codex` 0.8.x 与 `grok_build` 0.3.x），插件才在清单中声明极高风险宿主权限 `exec`（`scope.binaries`）与 `net.direct`（无 `scope`，均由持有 `plugin:grant:critical` 权限的用户批准），随 `.s2plugin` 的 `runtimes/<os>-<arch>/` 携带辅助可执行文件。
-- 插件启动时通过 `sdk/pluginsdk/clibridge` 拉起随包辅助 CLI（`sub2api-codex-cli serve`、`sub2api-grok-cli serve`，Linux 下优先监听 `PLUGIN_UNIX_SOCKET_DIR` 私有 Unix socket，崩溃自动重拉），并在 `InitHostResponse.upstream_transport` 中向核心通用 `server/internal/clitransport.Router`（实现 `core.PluginEgress` 与 `core.UpstreamTransportRegistry`，核心无任何厂商专属代码）注册本地桥接端点与可选 Zstandard 压缩规则。超时、并发槽位、SSRF 检查、插件联网名单以及账号代理可用性（fail-closed）仍由核心统一把关，再由放开 `seccomp` 外部套接字限制的辅助 CLI 直接建立外部连接并原样应用账号代理（支持 `http` / `https` / `socks5` / `socks5h`）。
-- 两个二进制的 TLS 都静态链接（`codex-cli` 的 Linux 身份用 `native-tls-vendored` 静态编译的 OpenSSL，macOS、Windows 身份、自定义 CA 与 WebSocket 用 `rustls` + `aws-lc-rs`；`grok-cli` 全程用 `rustls` + `aws-lc-rs`），Hub 的运行镜像不需要 `libssl`。
+- 常规平台插件默认使用核心内置的 Go `http.Transport`（无需申请 `exec` 或 `net.direct`；平台插件禁止申请普通 `net`）。仅当上游严格核验官方客户端原生 TLS 指纹 / HTTP2 帧参数时，插件才在清单中声明极高风险宿主权限 `exec`（`scope.binaries`）与 `net.direct`（无 `scope`，均由持有 `plugin:grant:critical` 权限的用户批准），随 `.s2plugin` 的 `runtimes/<os>-<arch>/` 携带辅助可执行文件。
+- 插件启动时通过 `sdk/pluginsdk/clibridge` 拉起随包辅助 CLI（Linux 下优先监听 `PLUGIN_UNIX_SOCKET_DIR` 私有 Unix socket，崩溃自动重拉），并在 `InitHostResponse.upstream_transport` 中向核心通用 `server/internal/clitransport.Router`（实现 `core.PluginEgress` 与 `core.UpstreamTransportRegistry`，核心无任何厂商专属代码）注册本地桥接端点与可选 Zstandard 压缩规则。超时、并发槽位、SSRF 检查、插件联网名单以及账号代理可用性（fail-closed）仍由核心统一把关，再由放开 `seccomp` 外部套接字限制的辅助 CLI 直接建立外部连接并原样应用账号代理（支持 `http` / `https` / `socks5` / `socks5h`）。
 
 ## 6. 网关
 
@@ -1641,20 +1636,6 @@ next/
 │   │   │   └── sandbox/           # Landlock、seccomp、rlimit、oom_score_adj、nice、看门狗（//go:build linux）
 │   │   └── httpapi/               # gin 路由、handler、中间件
 │   └── web/                       # 嵌入前端构建产物（dist/index.html 是被跟踪的占位文件）
-├── subhub/                        # 独立 Hub 服务共用的底座（独立 Go module，CONTRACTS §179）
-│   ├── hubcore/                   # HubIdentity、标准错误、令牌续期 TokenRefresher、账号代次 Generations
-│   ├── config/  crypto/  store/  valkey/  authz/  httpapi/  bridge/  clibin/  webui/  hubmain/  archtest/
-│   ├── rust-bridge/               # subhub-bridge-core：两个 Rust 传输 CLI 共用的本地 IPC 服务端（独立 Cargo 工程）
-│   ├── rust-net-policy/           # subhub-net-policy：两个 Rust 传输 CLI 共用的出站地址规则（独立 Cargo 工程）
-│   ├── web-kit/                   # @subhub/web-kit：Hub 管理台共用的框架、登录页、密钥页与主题
-│   └── plugin-ui/                 # @subhub/plugin-ui：薄插件原生界面共用的助手
-├── subhub-client/                 # 薄适配插件共用的 Hub 客户端（独立 Go module，只依赖标准库与 sdk）
-├── hubs/                          # 独立部署的单实例 Hub 服务，每个是独立 Go module
-│   ├── antigravity/               # antigravity-hub：Google Antigravity 单实例服务，纯官方 agy 子进程出站（archtest.NoEgress）；web/ 是管理台
-│   ├── codex/                     # codex-hub：Codex 单客户端反代（含专属 internal/kvstore），托管 sub2api-codex-cli；web/ 是管理台
-│   └── grok/                      # grok-hub：Grok Build 单客户端服务，托管 sub2api-grok-cli；web/ 是管理台
-├── codex-cli/                     # Codex 官方对齐的 Rust 传输 CLI sub2api-codex-cli（独立 Cargo 工程）
-├── grok-cli/                      # Grok Build 官方对齐的 Rust 传输 CLI sub2api-grok-cli（独立 Cargo 工程）
 ├── gateway/                       # 节点外壳（独立 Go module）
 │   ├── cmd/sub2api-gateway/       # 公网入口、本机核心的 supervisor、托管升级、节点间转发
 │   ├── cmd/sub2api-release/       # 核心与网关清单的打包（pack、pack-gateway）、镜像源（mirror）、插件公钥（pubkey）
@@ -1671,14 +1652,10 @@ next/
 ├── plugins/                       # 官方插件，每个是独立 Go module；版本登记在 touwaeriol/sup2api-plugin（CONTRACTS §135）
 │   ├── anthropic/  openai/  gemini/  relay/  azure-openai/  bedrock/  vertex/
 │   ├── newapi/  sub2api/  typesafe/
-│   ├── antigravity/               # 薄适配插件（无 exec、net.direct），请求交给 hubs/antigravity；含 ui/native
-│   ├── codex/                     # 薄适配插件（无 exec、net.direct），请求交给 hubs/codex；含 ui/native
-│   ├── grok-build/                # 薄适配插件（无 exec、net.direct），请求交给 hubs/grok；含 ui/native
 │   ├── dynweight/  guard/  moderation/  modelcheck/   # 含 ui/native
 │   └── mailer/
 ├── tools/
 │   ├── sub2api-plugin/            # keygen / build / pack / platforms / compare / sign / verify / index / registry / released-check / manifest / validate / install / db diff|check / dev
-│   └── fpcapture/                 # TLS / HTTP / WebSocket 指纹抓包与比对工具（只用于测试）
 ├── e2e/                           # 验收测试（需要部署好的 e2e 栈；CI 只编译）
 ├── web/                           # 控制台（Vue 3）
 │   ├── src/
