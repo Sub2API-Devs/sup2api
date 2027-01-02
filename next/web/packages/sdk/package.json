@@ -4,13 +4,13 @@
   "description": "SDK for sub2api native plugin UIs: component library, host API and Vite preset.",
   "license": "LGPL-3.0-or-later",
   "author": "sub2api contributors",
-  "homepage": "https://github.com/touwaeriol/sup2api/tree/develop/next/web/packages/sdk#readme",
+  "homepage": "https://github.com/Sub2API-Devs/sup2api/tree/main/next/web/packages/sdk#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/touwaeriol/sup2api.git",
+    "url": "git+https://github.com/Sub2API-Devs/sup2api.git",
     "directory": "next/web/packages/sdk"
   },
-  "bugs": "https://github.com/touwaeriol/sup2api/issues",
+  "bugs": "https://github.com/Sub2API-Devs/sup2api/issues",
   "keywords": [
     "sub2api",
     "plugin",

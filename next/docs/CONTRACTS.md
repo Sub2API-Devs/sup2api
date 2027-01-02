@@ -1684,13 +1684,13 @@ type ProxyResolver interface {
 - **发编译产物和 `.d.ts`，不发源码**：Node 不处理 `node_modules` 里的 `.ts`、`.vue`，外部的 vitest 要另外配置内联才能用源码；`skipLibCheck` 也只跳过 `.d.ts`，插件工程的 tsconfig 更严时会在我们的源码上报错。编译产物只在测试里执行（浏览器里用的是控制台自己的那份），所以按开发模式编译，保留 props 检查；组件样式由控制台提供，不随包发。
 - **依赖**：只有 `vue` 是必需的 peer，其余都是可选 peer，按用到的入口安装。
 - **版本**：主、次版本等于 `HOST_UI_VERSION`；修订号可以超前，用于只修包本身的问题（npm 的版本号发出后不能再用）。`web/packages/sdk/version.spec.ts` 检查它与 `HOST_UI_VERSION`、preset 和三个源码包一致，随 `npm test` 运行。升 `HOST_UI_VERSION` 时把这几处和 `web/packages/sdk/package.json` 一起改。
-- **打包与发布**（手动，没有自动发布的工作流）：
-
-```bash
-cd next/web && npm ci && npm test
-npm run pack:sdk                                   # 生成 packages/sdk/sub2api-sdk-<版本>.tgz，并检查包里的文件和路径
-npm publish ./packages/sdk/sub2api-sdk-<版本>.tgz   # 发布刚才验证过的那个文件；需要 npm 上 @sub2api 组织的权限
-```
+- **发布由 CI 做**，只在 `Sub2API-Devs/sup2api`，由标签触发（`.github/workflows/npm-sdk-release.yml`）。发新版的步骤：
+  1. 改 `web/packages/sdk/package.json` 的 `version`，在 `web/` 下跑 `npm install --package-lock-only` 更新 lockfile（`HOST_UI_VERSION` 变了的，按上一条一起改）；
+  2. 本地检查：`npm test`、`npm run pack:sdk`、`sh packages/sdk/check-release.sh tarball`（都在 `web/` 下）；
+  3. 合并，并同步到 `Sub2API-Devs/sup2api`；
+  4. 在 `Sub2API-Devs/sup2api` 的那个提交上打标签 `npm-sdk-v<版本>` 并推送，CI 检查、打包、发布。
+- **CI 检查什么**：标签与包版本一致、`repository.url` 是发布仓库、npm 上还没有这个版本（已有就报错，只能升版本重打标签）、类型检查、测试（含版本规则）、包里只有 `dist/` 和三个根文件。版本带 `-`（预发布）时发到 `next`，其余发到 `latest`。别的仓库推同名标签不会运行。
+- **npm 可信发布（OIDC）**：仓库里没有 npm 令牌。npmjs.com 上该包的 Trusted Publisher 填 GitHub Actions、组织 `Sub2API-Devs`、仓库 `sup2api`、工作流文件名 `npm-sdk-release.yml`、环境留空，并在允许的操作里勾选 `npm publish`（默认只允许 `npm stage publish`）。这些值区分大小写，保存时不校验；新配置要在 2 天内完成第一次发布，否则失效。改工作流文件名或仓库名要同时改这里和 `repository.url`。发布任务必须用 GitHub 托管的 `ubuntu-latest`，npm 不接受自托管 runner。
 
 ## 24. 插件改写候选账号的调度参数（priority / weight）（2026-09-29，用户要求）
 

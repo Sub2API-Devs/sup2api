@@ -1,6 +1,6 @@
 # @sub2api/sdk
 
-开发 [sub2api](https://github.com/touwaeriol/sup2api) 插件原生界面（`ui/native/`）的 npm 包：在任何仓库里 `npm install` 就能写界面、做类型检查、跑测试和打包。
+开发 [sub2api](https://github.com/Sub2API-Devs/sup2api) 插件原生界面（`ui/native/`）的 npm 包：在任何仓库里 `npm install` 就能写界面、做类型检查、跑测试和打包。
 
 _English: everything a sub2api native plugin UI needs outside the sup2api repository: the component library, the host API and the Vite preset. The console supplies the components at runtime; they are never bundled into a plugin. See the snippets below._
 
@@ -129,8 +129,8 @@ import { SButton, SCard } from '@sub2api/sdk/ui'
 
 主版本和次版本等于控制台的界面契约 `HOST_UI_VERSION`：`4.6.x` 对应控制台 4.6。插件用到哪个次版本新增的接口，清单的 `hostUICompat` 就写到哪个，例如 `"^4.6"`；只用 4.0 接口的写 `"^4.0"`，可以在更旧的控制台上加载。修订号可以超前，只表示本包自己的修正。
 
-组件用法见 [`packages/ui/README.md`](https://github.com/touwaeriol/sup2api/blob/develop/next/web/packages/ui/README.md)，接口与约定见 [CONTRACTS §23](https://github.com/touwaeriol/sup2api/blob/develop/next/docs/CONTRACTS.md)。
+组件用法见 [`packages/ui/README.md`](https://github.com/Sub2API-Devs/sup2api/blob/main/next/web/packages/ui/README.md)，接口与约定见 [CONTRACTS §23](https://github.com/Sub2API-Devs/sup2api/blob/main/next/docs/CONTRACTS.md)。
 
 ## 许可证
 
-LGPL-3.0-or-later，见 `LICENSE`。源码在 [`next/web/packages`](https://github.com/touwaeriol/sup2api/tree/develop/next/web/packages)。
+LGPL-3.0-or-later，见 `LICENSE`。源码在 [`next/web/packages`](https://github.com/Sub2API-Devs/sup2api/tree/main/next/web/packages)。
