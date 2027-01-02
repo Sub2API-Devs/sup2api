@@ -12,8 +12,8 @@ import (
 	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
-// First-party plugins (next/plugins) are shipped in the image or in the
-// official store under manifest.OfficialPublisher, whose plugin ids are
+// First-party plugins are shipped in the image, in the official store or, as
+// grok_build, as packages uploaded by hand (developed outside this repository), under manifest.OfficialPublisher, whose plugin ids are
 // their bare keys (CONTRACTS §137). That publisher is reserved: a package
 // naming it installs only with official trust (an official signature, or
 // the official store's index listing the publisher as official, the
@@ -23,7 +23,7 @@ import (
 // never meet a first-party one. A platform or notification channel id is
 // reserved for its own plugin whatever the source: the channel's provider
 // reads every notification sent on it. TestReservedCoverRepo keeps the
-// lists in step with next/plugins.
+// lists in step with next/plugins and the plugins developed elsewhere.
 var (
 	// removedKeys maps the plugin id of a first-party plugin the core no
 	// longer supports to the release that removed it: no package of it
