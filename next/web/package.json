@@ -18,7 +18,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "check": "npm run typecheck && npm run lint && npm test",
-    "pack:sdk": "node packages/sdk/build.mjs && npm pack ./packages/sdk/package --pack-destination packages/sdk",
+    "pack:sdk": "node packages/sdk/build.mjs",
     "icons:json": "node --experimental-strip-types scripts/icons-json.ts"
   },
   "dependencies": {

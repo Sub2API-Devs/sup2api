@@ -14,6 +14,12 @@ name: sdk release
 # of the release workflows (v*, core-v*, gateway-v*, plugin-*-v*) do not match
 # them, and GitHub starts none for a push made with the built-in token.
 #
+# npm trusted publishing (https://docs.npmjs.com/trusted-publishers): npm takes
+# this workflow's OIDC identity, so there is no npm token anywhere. On npmjs.com
+# the package names Sub2API-Devs/sup2api and the file name sdk-release.yml:
+# NEVER RENAME THIS FILE. npm accepts GitHub-hosted runners only: keep
+# ubuntu-latest, not the KILN_SPOT runners of the other workflows.
+#
 # Jobs npm-check and npm-package run without any right to publish;
 # npm-publish only uploads the tarball npm-package has checked. Only go-tags
 # can write to the repository.
@@ -75,11 +81,15 @@ jobs:
           name: npm-sdk
           path: next/web/packages/sdk/sub2api-sdk-*.tgz
           if-no-files-found: error
+          overwrite: true # a re-run of all jobs
 
   npm-publish:
     needs: npm-package
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write # npm trusted publishing
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -92,9 +102,13 @@ jobs:
         with:
           name: npm-sdk
           path: npm-sdk
-      # TODO: sign in to npm here. Until that is decided this step fails with
-      # ENEEDAUTH and publishes nothing. No npm token goes into the repository.
-      - run: sh next/web/packages/sdk/publish.sh npm-sdk
+      # Again, for a re-run after another run has published the version.
+      - id: npm
+        env:
+          REPOSITORY: ${{ github.repository }}
+        run: sh next/web/packages/sdk/check-release.sh npm "$REPOSITORY" >> "$GITHUB_OUTPUT"
+      - if: steps.npm.outputs.publish == 'true'
+        run: sh next/web/packages/sdk/publish.sh npm-sdk
 
   go-tags:
     if: *release

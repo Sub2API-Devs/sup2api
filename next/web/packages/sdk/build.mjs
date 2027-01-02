@@ -1,5 +1,12 @@
 // Builds the npm package @sub2api/sdk into package/ from the sources of the
-// three packages next to it; `npm run pack:sdk` (next/web) packs that folder.
+// three packages next to it and packs it as sub2api-sdk-<version>.tgz. In
+// next/web:
+//
+//   npm run pack:sdk                    the version is the core's
+//   npm run pack:sdk -- 0.3.38-rc.0     a prerelease of the core's version,
+//                                       published by hand (--tag next)
+//
+// Contents of package/:
 //
 //   package.json                      this folder's, with the core's version
 //   dist/ui.js, host.js, testing.js   compiled components and host API
@@ -134,11 +141,22 @@ function coreVersion() {
   return match[1]
 }
 
+/** The version to pack: the core's, or the prerelease of it given on the command line. */
+function packageVersion() {
+  const core = coreVersion()
+  const given = process.argv[2]
+  if (given === undefined) return core
+  const suffix = given.startsWith(`${core}-`) ? given.slice(core.length + 1) : ''
+  if (process.argv.length > 3 || !/^[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*$/.test(suffix))
+    throw new Error(`"${process.argv.slice(2).join(' ')}" is not a prerelease of the core version, such as ${core}-rc.0`)
+  return given
+}
+
 /** package.json here is private and has no version of its own, so that only the built folder can be published. */
 function writeManifest() {
   const manifest = JSON.parse(readFileSync(join(sdk, 'package.json'), 'utf8'))
   delete manifest.private
-  manifest.version = coreVersion()
+  manifest.version = version
   writeFileSync(join(output, 'package.json'), JSON.stringify(manifest, null, 2) + '\n')
 }
 
@@ -158,6 +176,7 @@ function checkOutput() {
   }
 }
 
+const version = packageVersion()
 rmSync(output, { recursive: true, force: true })
 await buildModules()
 buildTypes()
@@ -168,3 +187,4 @@ copyFileSync(join(repository, 'LICENSE'), join(output, 'LICENSE'))
 copyFileSync(join(sdk, 'README.md'), join(output, 'README.md'))
 writeManifest()
 checkOutput()
+execFileSync('npm', ['pack', output, '--pack-destination', sdk], { stdio: 'inherit' })

@@ -5,9 +5,9 @@
 #       have the core's version of the package, publish=false when it does;
 #       fails when npm gives no clear answer, or when package.json does not
 #       name the publishing repository (npm compares them, case included)
-#   check-release.sh tarball            after `npm run pack:sdk`: the package
-#       has the version of the core and holds dist/ (checked by build.mjs) and
-#       the three root files
+#   check-release.sh tarball [<prerelease>]   after `npm run pack:sdk`: the
+#       package has the version of the core, or the prerelease of it that was
+#       packed, and holds dist/ (checked by build.mjs) and the three root files
 set -eu
 cd "$(dirname "$0")"
 
@@ -39,10 +39,14 @@ check_npm() {
 }
 
 check_tarball() {
-  tarball=sub2api-sdk-$version.tgz
-  [ -f "$tarball" ] || fail "no $tarball: the package does not have the core version $version"
+  case $1 in
+    "$version" | "$version"-?*) ;;
+    *) fail "$1 is not the core version $version or a prerelease of it" ;;
+  esac
+  tarball=sub2api-sdk-$1.tgz
+  [ -f "$tarball" ] || fail "no $tarball: run npm run pack:sdk first"
   packed_version=$(tar -xzOf "$tarball" package/package.json | node -p 'JSON.parse(require("fs").readFileSync(0)).version')
-  [ "$packed_version" = "$version" ] || fail "the package has version $packed_version, the core $version"
+  [ "$packed_version" = "$1" ] || fail "$tarball holds version $packed_version"
   packed=$(tar -tzf "$tarball" | sed 's#^package/##' | LC_ALL=C sort)
   expected=$({ printf '%s\n' LICENSE README.md package.json; (cd package && find dist -type f); } | LC_ALL=C sort)
   echo "$packed"
@@ -51,6 +55,6 @@ check_tarball() {
 
 case ${1-} in
   npm) check_npm "$2" ;;
-  tarball) check_tarball ;;
-  *) fail "usage: check-release.sh npm <owner/repo> | tarball" ;;
+  tarball) check_tarball "${2-$version}" ;;
+  *) fail "usage: check-release.sh npm <owner/repo> | tarball [<prerelease>]" ;;
 esac
