@@ -46,6 +46,6 @@ export default [
     }
   },
   {
-    ignores: ['dist/', 'packages/sdk/dist/', 'node_modules/', '*.config.js']
+    ignores: ['dist/', 'packages/sdk/package/', 'node_modules/', '*.config.js']
   }
 ]

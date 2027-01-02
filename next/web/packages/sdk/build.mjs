@@ -1,12 +1,13 @@
-// Builds the npm package @sub2api/sdk into dist/ from the sources of the
-// three packages next to it. `npm pack` and `npm publish` run it (prepack).
+// Builds the npm package @sub2api/sdk into package/ from the sources of the
+// three packages next to it; `npm run pack:sdk` (next/web) packs that folder.
 //
+//   package.json                      this folder's, with the core's version
 //   dist/ui.js, host.js, testing.js   compiled components and host API
 //   dist/types/                       their declarations
 //   dist/vite-preset.js, .d.ts        the preset, as it is in the repository
 //   dist/tsconfig.plugin.json         base tsconfig of a plugin project
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, globSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, globSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
@@ -22,7 +23,8 @@ const sdk = dirname(fileURLToPath(import.meta.url))
 const packages = dirname(sdk)
 const web = dirname(packages)
 const repository = join(web, '../..')
-const dist = join(sdk, 'dist')
+const output = join(sdk, 'package')
+const dist = join(output, 'dist')
 const types = join(dist, 'types')
 
 const ENTRIES = {
@@ -89,7 +91,7 @@ function buildTypes() {
   writeFileSync(
     config,
     JSON.stringify({
-      extends: '../../../tsconfig.app.json',
+      extends: join(web, 'tsconfig.app.json'),
       compilerOptions: {
         composite: false,
         tsBuildInfoFile: null,
@@ -124,6 +126,22 @@ function writeTsconfig() {
   writeFileSync(join(dist, 'tsconfig.plugin.json'), JSON.stringify({ compilerOptions }, null, 2) + '\n')
 }
 
+/** The package has the version of the core it comes from, whose only source is main.go. */
+function coreVersion() {
+  const file = join(repository, 'next/server/cmd/sub2api/main.go')
+  const match = /^var Version = "([^"]+)"$/m.exec(readFileSync(file, 'utf8'))
+  if (!match) throw new Error(`no version in ${file}`)
+  return match[1]
+}
+
+/** package.json here is private and has no version of its own, so that only the built folder can be published. */
+function writeManifest() {
+  const manifest = JSON.parse(readFileSync(join(sdk, 'package.json'), 'utf8'))
+  delete manifest.private
+  manifest.version = coreVersion()
+  writeFileSync(join(output, 'package.json'), JSON.stringify(manifest, null, 2) + '\n')
+}
+
 /** Nothing but code, declarations and the tsconfig goes out, and no path of this machine. */
 function checkOutput() {
   const expected =
@@ -140,11 +158,13 @@ function checkOutput() {
   }
 }
 
+rmSync(output, { recursive: true, force: true })
 await buildModules()
 buildTypes()
-mkdirSync(dist, { recursive: true })
 copyFileSync(join(packages, 'vite-preset/index.js'), join(dist, 'vite-preset.js'))
 copyFileSync(join(packages, 'vite-preset/index.d.ts'), join(dist, 'vite-preset.d.ts'))
 writeTsconfig()
-copyFileSync(join(repository, 'LICENSE'), join(sdk, 'LICENSE'))
+copyFileSync(join(repository, 'LICENSE'), join(output, 'LICENSE'))
+copyFileSync(join(sdk, 'README.md'), join(output, 'README.md'))
+writeManifest()
 checkOutput()

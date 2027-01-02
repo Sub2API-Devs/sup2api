@@ -127,7 +127,18 @@ import { SButton, SCard } from '@sub2api/sdk/ui'
 
 ## 版本
 
-主版本和次版本等于控制台的界面契约 `HOST_UI_VERSION`：`4.6.x` 对应控制台 4.6。插件用到哪个次版本新增的接口，清单的 `hostUICompat` 就写到哪个，例如 `"^4.6"`；只用 4.0 接口的写 `"^4.0"`，可以在更旧的控制台上加载。修订号可以超前，只表示本包自己的修正。
+有两个互不相干的版本号：
+
+- **包版本等于 sup2api 核心的版本**，例如 `0.3.38` 就是核心 0.3.38 里的组件库和宿主 API。它只说明包从哪个核心来，不用来判断兼容。
+- **界面契约版本 `HOST_UI_VERSION`**（例如 `4.6.0`）单独编号，控制台用它和插件清单的 `hostUICompat` 比较，决定能不能加载插件。**不要把包版本写进 `hostUICompat`。** 用到哪个次版本新增的接口就写到哪个，例如 `"^4.6"`；只用 4.0 接口的写 `"^4.0"`，可以在更旧的控制台上加载。
+
+查看已安装的包对应的契约版本（在插件工程目录里执行）：
+
+```sh
+node --input-type=module -e "import { HOST_UI_VERSION } from '@sub2api/sdk/vite-preset'; console.log(HOST_UI_VERSION)"
+```
+
+代码里用 `import { HOST_UI_VERSION } from '@sub2api/sdk/vite-preset'`（构建脚本、配置、测试）。插件运行时从 `@sub2api/sdk/host` 导入的同名值是当前控制台的契约版本，不是打包时的。
 
 组件用法见 [`packages/ui/README.md`](https://github.com/Sub2API-Devs/sup2api/blob/main/next/web/packages/ui/README.md)，接口与约定见 [CONTRACTS §23](https://github.com/Sub2API-Devs/sup2api/blob/main/next/docs/CONTRACTS.md)。
 
