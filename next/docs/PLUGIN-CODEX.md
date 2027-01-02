@@ -1,6 +1,6 @@
 # ChatGPT（Codex）：`codex` 插件、`codex-hub` 与 `sub2api-codex-cli`
 
-本文档是现行 `codex` 薄适配插件（`0.9.11`）、独立单实例单客户端反代服务 `codex-hub`（`next/hubs/codex`）与官方对齐传输桥 `sub2api-codex-cli`（`next/codex-cli`，基线 `openai/codex` `codex-rs` `rust-v0.180.0`）的架构与协议权威参考。
+本文档是现行 `codex` 薄适配插件（`0.9.12`）、独立单实例单客户端反代服务 `codex-hub`（`next/hubs/codex`）与官方对齐传输桥 `sub2api-codex-cli`（`next/codex-cli`，基线 `openai/codex` `codex-rs` `rust-v0.180.0`）的架构与协议权威参考。
 七条不可妥协的开发与审计红线见 [`next/plugins/codex/AGENTS.md`](../plugins/codex/AGENTS.md)，核心契约见 [`CONTRACTS.md`](CONTRACTS.md) §83、§141–§143、§157、§172、§177.3、§179；早期逐版本历史记录（原旧版分节归档）见仓库根目录 [`CHANGELOG.md`](../../CHANGELOG.md)。
 
 ## 1. 架构定位与模块边界
@@ -9,7 +9,7 @@
 
 | 模块 | 运行位置与职责边界 |
 |---|---|
-| `next/plugins/codex`（`0.9.11`） | 跑在多节点 `sup2api` 核心内的薄适配插件（`hostCompat: ">=0.3.34 <0.4.0"`，`hostUICompat: "^4.0"`），无 `exec`、`net.direct`、`net`、`broadcast` 宿主权限，不随包分发 CLI。生产代码为 4 包无环 DAG（`codexprim -> persona -> account -> codex`）加 `ui/native` 原生微前端，复用 `next/subhub-client` 与 `next/subhub/plugin-ui`，负责协议桥接、网关双签名、代理票据解封、按变更字段增量同步及只读订阅/重置缓存。 |
+| `next/plugins/codex`（`0.9.12`） | 跑在多节点 `sup2api` 核心内的薄适配插件（`hostCompat: ">=0.3.34 <0.4.0"`，`hostUICompat: "^4.0"`），无 `exec`、`net.direct`、`net`、`broadcast` 宿主权限，不随包分发 CLI。生产代码为 4 包无环 DAG（`codexprim -> persona -> account -> codex`）加 `ui/native` 原生微前端，复用 `next/subhub-client` 与 `next/subhub/plugin-ui`，负责协议桥接、网关双签名、代理票据解封、按变更字段增量同步及只读订阅/重置缓存。 |
 | `next/hubs/codex`（`codex-hub`） | 独立部署的**严格单实例（single-instance）**单客户端反代服务（默认监听 `:18900`），自有 PostgreSQL 16（默认 schema `codex_hub`）与 Valkey（默认 DB `1`，前缀 `cxhub:`）。基于 `next/subhub` 与 `@subhub/web-kit`，由 `SingletonLeaseGuard`（租约键 `codex_hub:singleton_lease`）执行失主自围栏退出，作为**唯一权威配置与凭据源（Remote-SSOT）**统一托管加密 OAuth 令牌、单飞续期、`auto_reset`、线协议伪装（`wiredisguise`）、槽位池与密文环（`simstate`）、后台握手与分层遥测（`bgtelemetry`）及 `sub2api-codex-cli` 进程监管。 |
 | `next/codex-cli`（`sub2api-codex-cli` `0.180.0`） | Rust 官方传输桥与独立 CLI（依赖 `next/subhub/rust-bridge` 与 `next/subhub/rust-net-policy`）：按账号 OS 身份双栈选择 TLS/HTTP，负责 zstd 请求压缩、Responses WebSocket 官方 fork `tungstenite` 帧层、32 MiB SSE 终态帧门控、`wire_tap` 实时观测与 HTTP 400 `encrypted_rectify` 重流。 |
 
@@ -79,7 +79,7 @@ docker build --build-arg REVISION=$(git rev-parse HEAD) -f next/hubs/codex/Docke
 - **`codex-hub -> OpenAI` 代理与 DNS 防泄漏**：账号绑定的住宅代理（支持 `http`、`https`、`socks5`、`socks5h`）同步至 `codex-hub` 由 `sub2api-codex-cli` 访问 OpenAI。经代理发包前只做目标域名静态白名单与 IMDS/非公网字面量检查，**不在宿主机预先发起额外 DNS 查询**；`socks5://` 与 `socks5h://` 严格按配置执行不互改（HTTP 走 `socks5h://` 及 WebSocket 走 `socks5`/`socks5h` 时均由远端代理解析目标域名，防止宿主机 DNS 暴露上游域名）。
 - **强制代理与代理实测**：`codex-hub` 全局设置 `require_proxy = true`（默认 `false`）时，无代理账号拒绝发包、清除代理或无代理导入均返回 `400 proxy_required`（不污染账号状态）。`POST /api/v1/proxies/test`（及 `sup2api` 侧 `PlatformService.TestProxy` -> `POST /api/v1/account-types/codex/:type/proxy/test`）经 `sub2api-codex-cli` 无登录态探测官方端点，区分正常 JSON 应答、Cloudflare 拦截与代理不可达。
 
-## 3. 薄适配插件 `codex`（`0.9.11`）控制面与授权同步
+## 3. 薄适配插件 `codex`（`0.9.12`）控制面与授权同步
 
 ### 3.1 账号类型、默认模型与流式契约
 
@@ -105,7 +105,7 @@ docker build --build-arg REVISION=$(git rev-parse HEAD) -f next/hubs/codex/Docke
 
 | 权限 | 管理路由 | 用途与安全边界 |
 |---|---|---|
-| `codex:manage` | `POST /hub/test`、`PUT /hub/settings`、`GET /agent/default`、`POST /auth/codex/{start,exchange}`、`POST /auth/device/{start,poll}`、`POST /auth/key/verify` | Hub 连通性探测（禁同主机 `https->http` 降级重放且无写副作用）、推送 15 项远端运行设置（不含 `timezone`）、读取生效默认 UA/Originator、发起/完成 OAuth 与设备码会话（支持 `X-Sub2API-Proxy-Ticket` 经 `ResolveProxyTicket` 解封表单代理；会话绑定发起者 `UserID` 与 `account_id`，`account_id > 0` 强制 `checkAccountUpdateScope` 防 IDOR；旧单号密钥在 Hub 侧 `404` 时自动签发新键自愈）、校验粘贴的明文 `cxh_ak_...`（拒绝掩码 `"******"`） |
+| `codex:manage` | `POST /hub/test`、`PUT /hub/settings`、`GET /agent/default`、`POST /auth/codex/{start,exchange}`、`POST /auth/device/{start,poll}`、`POST /auth/key/verify` | Hub 连通性探测（禁同主机 `https->http` 降级重放且无写副作用）、推送 16 项远端运行设置、读取生效默认 UA/Originator、发起/完成 OAuth 与设备码会话（支持 `X-Sub2API-Proxy-Ticket` 经 `ResolveProxyTicket` 解封表单代理；会话绑定发起者 `UserID` 与 `account_id`，`account_id > 0` 强制 `checkAccountUpdateScope` 防 IDOR；旧单号密钥在 Hub 侧 `404` 时自动签发新键自愈）、校验粘贴的明文 `cxh_ak_...`（拒绝掩码 `"******"`） |
 | `codex:reset` | `POST /reset-credits/list`、`POST /reset-credits/consume`、`POST /reset-credits/summary` | 查询可用官方重置卡明细、单账号手动消耗 1 次重置卡（行操作 `reset-credit`，90s 锁互斥，原样透传 `409` `auth_rejected`/`busy`/`nothing_to_reset`/`no_credit`）、批量读取本地 KV 重置次数缓存（`<= 500` 个账号） |
 | `codex:view` | `GET /hub/settings`、`POST /account/remote`、`POST /subscription/summary`、`POST /issue/summary`、`GET /automation/defaults`、`POST /automation/summary` | 只读拉取远端设置（不可达时降级 `200 {"configured":true,"reachable":false,"warning":...}` 锁定远程表单防误覆写）、读取单账号远端视图（管理密钥优先，回退单号密钥 `/api/v1/account/info`）、批量读取套餐到期/异常徽标/自动化生效策略与合并去重后的最近 10 条 `auto_history` |
 
@@ -147,10 +147,13 @@ docker build --build-arg REVISION=$(git rev-parse HEAD) -f next/hubs/codex/Docke
 
 官方客户端会在正文里写明本机的时区和日期。`codex-hub` 把官方请求里的这两个值统一成账号自己的时区（§5.3），第三方请求的正文不动。
 
-- **账号**：在 Hub 管理台「编辑账号」里选“跟随代理 IP”（新账号默认）、“跟随全局”或“指定时区”，并显示当前生效值。升级前已有的账号是指定的 `Etc/UTC`，与升级前发出的相同。
-- **全局**：在 Hub 管理台「设置」里选“服务器时区”（显示实际值）或指定时区，只对“跟随全局”的账号生效。
+- **账号**：在 `sup2api` 的账号表单（`codex` `0.9.12` 起）或 Hub 管理台「编辑账号」里选“跟随代理 IP”（新账号默认）、“跟随全局”或“指定时区”，并显示当前生效值。升级前已有的账号是指定的 `Etc/UTC`，与升级前发出的相同。
+- **全局**：在 `sup2api` 的插件设置（`codex` `0.9.12` 起）或 Hub 管理台「设置」里选“服务器时区”（显示实际值）或指定时区，只对“跟随全局”的账号生效。
 - **跟随代理**：没配代理或查不到时固定用 `Etc/UTC`。代理时区由 `codex-hub` 在后台走该账号的代理查询 `ipwho.is`，不带账号信息，查到后存下。
-- `sup2api` 插件页不提供时区设置。
+- **`sup2api` 账号表单**：时区与“客户端在线会话保持”（`telemetry_mode`，§7）只存在 `codex-hub`，`sup2api` 不另存。
+  - 只提交选过、且与 Hub 现值不同的项，只改名称等其他内容不影响它们。新建账号时不选就不提交，由 Hub 用默认值；选了的值随保存账号时的 `PATCH` 写入，Hub 的授权接口不收这两项。
+  - Hub 没返回的项不显示也不提交：账号接口更早的版本会忽略不认识的字段，设置接口会因此拒绝整个请求。新建时按 `GET /hub/settings` 有没有 `timezone` 判断两项是否都支持。
+  - 没配管理密钥时，插件只能读单号接口 `/api/v1/account/info`，它不返回时区，所以表单也不显示时区。
 
 取值、接口字段和查询规则的完整约定见 [`CONTRACTS.md`](CONTRACTS.md) §177.3。
 
@@ -250,7 +253,7 @@ docker build --build-arg REVISION=$(git rev-parse HEAD) -f next/hubs/codex/Docke
   - **`SessionSlotPool`**（`session_pool_size` 默认 `4`，范围 `0..64`；`session_ttl_minutes` 默认 `240` 分钟空闲 TTL、`3×` 硬上限）：绑定会话命中滑动续期，工具调用间隙保留 45s `InFlightUntilMs` 软租约；并发合成首轮撞在途槽位触发 `CollisionForked` 隔离，满槽在途溢出采用粘性借槽且不抢占活跃流、不延长原槽寿命，槽位跨租户轮换时签发全新 UUIDv7 `thread-id`（探测专用 `ProbeThreadID`）。池化改写同步重算 `at_<uuidv5>`、`msg_<uuidv5>` 及客户端条目单调时间戳。
   - **`RootTurnPool`**（`turn_pool_size` 默认 `5`，范围 `0..128`；`turn_ttl_minutes` 默认 `10` 分钟**固定窗口**）：WS `prewarm`（`generate: false`，`turn_id: ""`）与 `memory` 豁免占槽；窗口配额内真实根用户轮次输出 `root_turn_id == turn_id`，超额才借用活跃根槽（`turn_id != root_turn_id` 且不覆盖原租户 `LastTurnID`、不延长固定窗口到期时间），保证 `Root -> Child -> Grandchild` 的 `parent_turn_id` 精确闭合。
 - **已知限制**：部分第三方 WebSocket 对话的 `prompt_cache_key` 与 `session-id` 可能不一致，一个对话可能多占会话槽；官方客户端不受影响。
-- **RFC 6265 Cookie 罐与 `x-codex-turn-state` 单轮边界**：Cookie 罐在 `kvstore` 采用 `AlwaysRevalidate` 每请求直读 Valkey，收到非 2xx、WS 握手被拒或流内 `error`/`response.failed` 时立即剔除负载均衡粘性 Cookie（`__oailb`、`__cflb`）并保留 Cloudflare 盾 Cookie（`__cf_bm`、`cf_clearance`）。`x-codex-turn-state` 严格限同一用户轮次（同一 `active_user_turn_anchor`）工具续步/重试回放：Go `context_inject.go` 与 Rust `turn_anchor.rs` 同步跳过全部 13 类官方合成上下文块（含 `<environment_context>`、`<{current_}time_reminder>`、`<current_time_unavailable>`、`<permissions instructions>`、`<collaboration_mode>`、`<turn_aborted>`、`<skill{s_instructions}>`、`<subagent_notification>`、`<user_shell_command>`、`<budget_reminder>`、`<rollout_budget>`、`<context_window{_reminder}>` 及 `AGENTS.md` `<INSTRUCTIONS>`）；一旦用户锚点推进或预初始化首轮被拒（`DiscardRefusedTurn`），即刻清空并屏蔽旧 `x-codex-turn-state`。
+- **RFC 6265 Cookie 罐与 `x-codex-turn-state` 单轮边界**：Cookie 罐在 `kvstore` 采用 `AlwaysRevalidate` 每请求直读 Valkey，收到非 2xx、WS 握手被拒或流内 `error`/`response.failed` 时立即剔除负载均衡粘性 Cookie（`__oailb`、`__cflb`）并保留 Cloudflare 盾 Cookie（`__cf_bm`、`cf_clearance`）。`x-codex-turn-state` 严格限同一用户轮次（同一 `active_user_turn_anchor`）工具续步/重试回放：Go `context_inject.go` 与 Rust `turn_anchor.rs` 同步跳过全部 13 类官方合成上下文块（含 `<environment_context>`、`<{current_}time_reminder>`、`<current_time_unavailable>`、`<permissions instructions>`、`<collaboration_mode>`、`<turn_aborted>`、`<skill{s_instructions}>`、`<subagent_notification>`、`<user_shell_command>`、`<budget_reminder>`、`<rollout_budget>`、`<context_window{_reminder}>` 及 `AGENTS.md` `<INSTRUCTIONS>`）；一旦用户锚点推进或预初始化首轮被拒（`DiscardRefusedTurn`），即刻清空并屏蔽旧 `x-codex-turn-state`。传输桥迟到的握手上报不会恢复被拒轮次的 turn-state（`thr:meta` 的 `refused_turn_id`）。同一条 WebSocket 里，后续帧的 `prompt_cache_key` 与握手的都非空且不同时按另一个对话处理，不沿用握手的线程、turn 与 `x-codex-turn-state`；相同或缺少时仍沿用握手会话。
 - **`ThreadReasoningCache`（`64` 条 / `48 KiB`）与 Flake `rs_*` 核验修复**：`thr:rs:<acct>:<logical>` 按消息文本哈希与工具 `call_id` 缓存最多 64 条、总计 `<= 48 KiB` 的推理密文（单条超 `8 KiB` 自动清空 `summary` 为 `[]`）及最多 128 条 `enc_hash -> rs_id` 绑定，为剥离了签名的转换协议无损回填推理上下文。回放校验两层把关：① `IsValidOpenAIReasoningID` 校验真实 50 位小写 hex OpenAI Flake `rs_*` 结构（偏移第 8 字节版本 `01` + 大端秒级时间戳），直接剥离伪造 ID；② `enc_hash` 命中当前线程缓存时保留或原地修复错配的真实 `rs_*`，未知跨渠道/跨号密文剥离外层 `id` 交由上游在 `store: false` 下从 Fernet 密文内嵌 `item_id` 水合。
 - **同号 0ms 密文归属环与 `encrypted_rectify_enabled` 整流开关（默认 `true`）**：
   - `sub2api-codex-cli` `wire_tap` 在 `response.output_item.done` 0ms 发射 `enc_items`，`codex-hub` 同步写入内存热层 `hotEnc` 并异步 CAS 写入 7 天账号级哈希环 `cli:enc:<acct>`（2048 容量，`< 56 KiB`），确保同账号父子代理并发调用产出的合法 `gAAAAAB...` Fernet 密文 100% 放行。
@@ -327,8 +330,8 @@ docker build --build-arg REVISION=$(git rev-parse HEAD) -f next/hubs/codex/Docke
 
 ## 9. 升级兼容与验证门禁
 
-- **版本与升级顺序**：`codex` `0.9.11` 要求核心 `>= 0.3.34`。从 `0.9.10` 升级时先升 `codex-hub`（启动时自动执行迁移 `0005`），再升插件；插件没有数据库迁移。插件 `0.9.10` 配新 Hub 可用，只是在插件设置页选“跟随默认”保存会得到 400。双方的签名与接口兼容由 v1/v2 双网关签名、部分字段 `PUT /api/v1/settings` 补全和 `compat_golden_test.go` 保证。
-- **回退 `codex-hub`**：可以直接换回没有 `0005` 的旧版，新增的时区列不影响它。例外是全局设置里存过 `timezone`：在 Hub 管理台保存一次设置就会写入，哪怕值是 `server`。旧版不认识这个字段，会拒绝启动，所以换回旧版前先停掉新版，在 Hub 的数据库和 schema（默认 `codex_hub`）里执行：
+- **版本与升级顺序**：`codex` `0.9.12` 要求核心 `>= 0.3.34`；从 `0.9.11` 升级只换插件，`codex-hub` 不用动，配没有时区设置的旧 Hub 也能用。从 `0.9.10` 升级时先升 `codex-hub`（启动时自动执行迁移 `0005`），再升插件；插件没有数据库迁移。插件 `0.9.10` 配新 Hub 可用，只是在插件设置页选“跟随默认”保存会得到 400。双方的签名与接口兼容由 v1/v2 双网关签名、部分字段 `PUT /api/v1/settings` 补全和 `compat_golden_test.go` 保证。
+- **回退 `codex-hub`**：可以直接换回没有 `0005` 的旧版，新增的时区列不影响它。例外是全局设置里存过 `timezone`：在 Hub 管理台或插件设置页（`codex` `0.9.12` 起）保存一次设置就会写入，哪怕值是 `server`。旧版不认识这个字段，会拒绝启动，所以换回旧版前先停掉新版，在 Hub 的数据库和 schema（默认 `codex_hub`）里执行：
 
   ```sql
   UPDATE hub_settings SET settings_json = settings_json - 'timezone';

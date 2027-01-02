@@ -529,6 +529,9 @@ func (b *responsesBuilder) params(out jobject) {
 		}
 		c.takeDisplay(reasoning["summary"] != nil)
 		out["reasoning"] = reasoning
+	} else if p, ok := c.take(ParamReasoningSummary); ok {
+		// The client asked to see the reasoning and left the effort to the model.
+		out["reasoning"] = jobject{"summary": p.Value}
 	}
 }
 

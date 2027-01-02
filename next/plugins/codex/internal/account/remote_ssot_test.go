@@ -165,6 +165,7 @@ func TestHubSettingsRoutesHostModePreservationAndDegradedMode(t *testing.T) {
 		"auto_reset_days":           3.5,
 		"auto_credits_enabled":      false,
 		"require_proxy":             true,
+		"timezone":                  "Asia/Shanghai",
 	})
 	if rPutOK.GetStatus() != http.StatusOK {
 		t.Fatalf("PUT /hub/settings = %d %s", rPutOK.GetStatus(), rPutOK.GetBody())

@@ -38,6 +38,10 @@ type Settings struct {
 	AutoCreditsEnabled      bool    `json:"auto_credits_enabled"`
 	// RequireProxy is nil for a codex-hub older than the setting, which refuses to be sent it.
 	RequireProxy *bool `json:"require_proxy,omitempty"`
+	// Timezone is codexprim.TimezoneServer or an IANA name, "" for a codex-hub older than the setting. ServerTimezone is
+	// what TimezoneServer stands for there; it only comes from codex-hub.
+	Timezone       string `json:"timezone,omitempty"`
+	ServerTimezone string `json:"-"`
 }
 
 // DefaultSettings returns a new Settings populated with built-in 0.8.15 / 0.9.1 defaults.
@@ -148,6 +152,9 @@ func (s *Settings) HubSettingsPayload() map[string]any {
 	if cur.RequireProxy != nil {
 		out["require_proxy"] = *cur.RequireProxy
 	}
+	if cur.Timezone != "" {
+		out["timezone"] = cur.Timezone
+	}
 	return out
 }
 
@@ -171,6 +178,7 @@ var SettingsRules = fieldcheck.Fields{
 	"auto_reset_days":           fieldcheck.Number().Range(0, MaxAutoResetDays),
 	"auto_credits_enabled":      fieldcheck.Bool(),
 	"require_proxy":             fieldcheck.Bool(),
+	"timezone":                  fieldcheck.String(),
 }
 
 // ParseSubmittedSettings is ParseAndValidateSettings for settings an administrator submits: they
@@ -285,6 +293,10 @@ func validateAndNormalizeHubAndAgentFields(m map[string]any) (bool, error) {
 			msg := k + " must not contain control characters / " + k + " 不能包含控制字符"
 			return false, fieldcheck.Check(nil).Add(k, "pattern", msg).Err()
 		}
+	}
+	if tz, ok := m["timezone"].(string); ok && !codexprim.ValidHubTimezone(tz) {
+		msg := "timezone must be server or an IANA time zone name such as Asia/Shanghai / timezone 必须是 server 或 IANA 时区名，例如 Asia/Shanghai"
+		return false, fieldcheck.Check(nil).Add("timezone", "enum", msg).Err()
 	}
 	return changed, nil
 }

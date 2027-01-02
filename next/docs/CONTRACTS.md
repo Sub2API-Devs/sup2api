@@ -12098,7 +12098,7 @@ var ErrKVCASUnsupported = errors.New("pluginsdk: KV compare-and-swap is not supp
   - 声明了 `platform.websocket.v1` 但不带本地 CLI 传输桥（未实现 `UpstreamTransportProvider`）的平台插件（如 `codex` 0.9.5）可实现可选接口 `pluginsdk.UpstreamWebSocketReporter`（`UpstreamWebSocket() bool`，`sdk/pluginsdk/host.go`）；`pluginsdk` 在每次接受的 `Configure` 响应中将 `UpstreamWebSocket()` 写入 `ConfigureResponse.upstream_websocket`（`sdk/pluginsdk/serve.go`）。
   - `grpcruntime` 在每个插件进程 `proc` 上维护 `upstreamWS atomic.Bool`（新进程与无桥 `InitHost` 默认 `true`，有桥进程默认 `InitHost` 的 `transportWS`），每次接受的 `Configure` 均刷新 `proc.upstreamWS`（有桥时同步调用 `transport.SetWebSocket`）；`platformAdapter.UpstreamWebSocket()` 调用 `Instance.upstreamWebSocket()`，先检查活跃进程的 `proc.upstreamWS`（为 `false` 时立即返回 `false`，网关 `core.ServesNatively` 按 §157.5 自动回退至 §154.3 核心 HTTP SSE 桥），再检查 `UpstreamTransports.UpstreamWebSocket(key)`。
 
-### 177.3 `codex` 0.9.11 瘦身适配插件与独立单实例服务 `codex-hub`（远端唯一权威配置源 Remote-SSOT、单客户端特征收敛与安全边界）
+### 177.3 `codex` 0.9.12 瘦身适配插件与独立单实例服务 `codex-hub`（远端唯一权威配置源 Remote-SSOT、单客户端特征收敛与安全边界）
 
 `codex-hub` 的源码现在在 `next/hubs/codex`（`codex` 0.9.7 及以前在 `next/plugins/codex/codex-hub`），通用部分移到 `next/subhub`，插件的 Hub 客户端移到 `next/subhub-client`（§179）。本节的行为约定不变，下文的 `internal/...` 路径相对 `next/hubs/codex`。
 
@@ -12122,7 +12122,7 @@ var ErrKVCASUnsupported = errors.New("pluginsdk: KV compare-and-swap is not supp
   - 已保存的设置里没有 `user_agent`（缺字段或空串，旧数据）时，用内置的 macOS Desktop（`persona.DefaultUserAgent` / `DefaultOriginator`），与升级前实际发出的相同，所以身份不需要迁移。有 `user_agent` 而没有 `originator` 时，`originator` 由 `user_agent` 推出。
   - `PUT /api/v1/settings` 显式提交空的 `user_agent` 返回 400；不提交则保持原值。插件的 `PUT /hub/settings` 和插件设置校验相同。
   - 新账号没有选身份就存空，即跟随全局，不再按 `installation_id` 从四个 macOS 版本里挑一个。已存了身份的账号不变。不指定账号的代理测试也用全局身份。
-- **时区设置**（只在 Hub 管理台或 Hub 接口设置，`sup2api` 插件页不提供，也不随账号同步下发）：
+- **时区设置**（在 Hub 管理台、Hub 接口或 `sup2api` 插件界面设置，后者从 `codex` 0.9.12 起，见下文；不随账号同步下发）：
 
   | 位置 | 取值 | 生效的时区 |
   |---|---|---|
@@ -12145,13 +12145,20 @@ var ErrKVCASUnsupported = errors.New("pluginsdk: KV compare-and-swap is not supp
 - **插件本地的遥测默认值改为关闭**，与 Hub 一致；连上 Hub 后仍以 Hub 的设置为准。插件没有数据库迁移，`hostCompat` 仍为 `>=0.3.34 <0.4.0`。
 - **升级顺序与回退**见 [PLUGIN-CODEX.md](PLUGIN-CODEX.md) §9。
 
+`codex` 0.9.12：在 `sup2api` 里设置时区与账号级在线会话（只改插件，`codex-hub` 不变）。
+
+- **插件设置**：`GET` / `PUT /hub/settings` 的 `settings` 增加 `timezone`，与 `settings` 并列返回只读的 `server_timezone`。Hub 没有该设置时两者都不返回，界面不显示，其他设置照常保存；直接向旧 Hub 提交 `timezone` 会被 Hub 拒绝，插件不悄悄丢弃。
+- **账号凭据**：提交的凭据可带 `timezone`（`proxy`、`global` 或 IANA 名）和 `telemetry_mode`（`inherit`、`on`、`off`）。插件校验后随 `PATCH` 发给 Hub，各自只在提交了时才发，归一化后的凭据里不留；非法值（含空串和 `null`）返回对应字段的错误，不发任何请求。
+- **账号读取**：`POST /account/remote` 增加 `timezone`、`effective_timezone`、`proxy_timezone`（未知时省略）、`has_proxy`、`telemetry_mode`；Hub 没返回的省略。
+- 界面规则见 [PLUGIN-CODEX.md](PLUGIN-CODEX.md) §4.4。
+
 其余约定：
 
 - **架构解耦与单实例单客户端收敛定位**：原 `codex` 0.8.x 内置的 `codex-rs` `rust-v0.180.0` 线级协议伪装、双栈 TLS/HTTP2/HTTP1.1/WebSocket 传输桥监管（`sub2api-codex-cli 0.180.0`）、OpenAI OAuth/设备码换令牌与单飞续期、有界会话槽池（`SessionPoolSize`）/ 根轮次池（`TurnPoolSize`）、RFC 6265 Cookie 罐、同号实时密文归属环（`hotEnc` + `cli:enc:<acct>`）、周配额 `auto_reset` 唯一执行及后台 Statsig / OTLP / Analytics 遥测（含 `6h..10h` 非滑动驻留窗口）全部下沉至独立部署的**单实例（single-instance）**单客户端特征收敛反代服务 **`codex-hub`**（源码位于独立 Go 模块 `next/hubs/codex`，使用自有 PostgreSQL 16 行主键绑定 AES-256-GCM AAD 存储上游令牌与账号身份，使用 Valkey 默认 DB 1 持久化 KV、刷新/重置锁与 `SingletonLeaseGuard` 失主自围栏，**严禁多实例双活共享同一客户端身份**；CI `plugins` 任务用 `next-check-hubs.sh` 在真实 PostgreSQL 16 上门禁验证）。
 - **远端唯一权威配置源（Remote-SSOT）与本地极简配置存储**：
   - `codex` 0.9.5 起移除宿主权限 `exec`、`net.direct`、`broadcast` 以及 `externalServices`、账号级 `refresh` 声明与逐账号 `base_url` 覆盖（`accountTypes[].upstreamFields` 为 `[]`，订阅事件为 `["account.created", "account.updated", "account.deleted"]`，0.9.7 起不再订阅 `account.status_changed`）。
-  - **`codex-hub` 为全局 16 项运行参数（清单见 [PLUGIN-CODEX.md](PLUGIN-CODEX.md) §2.2；其中 `timezone` 插件不读写）、客户端身份、代理与单号自动化策略的唯一权威配置源（SSOT）**：**无启动期设置反向推送与全量账号对账覆写**——`Plugin.Init` 与 `Plugin.Configure` 仅执行**只读拉取**（同步调用 `GET <hub_base_url>/api/v1/settings` 刷新单飞内存缓存 `remoteSettings`（TTL 15 秒，0.9.8 起 5 秒），并按需由 `POST <hub_base_url>/api/v1/accounts/summaries` 同步单号自动化策略快照；`UpstreamWebSocket()`、`GET /agent/default`、`GET /automation/defaults` 统一读取 `EffectiveRemoteSettings()`）；`POST /hub/test` 仅做只读连通性校验且禁止同主机 `https:// -> http://` 密钥降级重放。
-  - `sup2api` 本地插件设置（`ui.settings.upstreamFields: ["hub_base_url"]`、`ui.settings.secrets: ["hub_api_key"]`）**仅持久化连接凭证 `{"hub_base_url", "hub_api_key"}`**（历史调用方若在 `ValidateSettings` 显式携带 15 项远端设置字段且已配置连接，插件先同步推送至 `PUT <hub>/api/v1/settings`，随后仍仅返回连接字段落库；**只提交部分字段时，未提交的字段保持原值**——`PUT /api/v1/settings` 由 `codex-hub` 与已保存的设置合并，插件对旧版 `codex-hub` 也先读取现值再补全，读不到时不推送并报错），并提供管理路由 `GET /hub/settings`（`codex:view`，返回 `configured_user_agent`/`configured_originator`，不可达时降级 `200 {"reachable": false, "warning": ...}`）、`PUT /hub/settings`（`codex:manage`）与 `POST /account/remote`（`codex:view`，优先管理密钥读 `/api/v1/accounts/<remote_id>`，回退单号密钥 `/api/v1/account/info`）。
+  - **`codex-hub` 为全局 16 项运行参数（清单见 [PLUGIN-CODEX.md](PLUGIN-CODEX.md) §2.2）、客户端身份、代理与单号自动化策略的唯一权威配置源（SSOT）**：**无启动期设置反向推送与全量账号对账覆写**——`Plugin.Init` 与 `Plugin.Configure` 仅执行**只读拉取**（同步调用 `GET <hub_base_url>/api/v1/settings` 刷新单飞内存缓存 `remoteSettings`（TTL 15 秒，0.9.8 起 5 秒），并按需由 `POST <hub_base_url>/api/v1/accounts/summaries` 同步单号自动化策略快照；`UpstreamWebSocket()`、`GET /agent/default`、`GET /automation/defaults` 统一读取 `EffectiveRemoteSettings()`）；`POST /hub/test` 仅做只读连通性校验且禁止同主机 `https:// -> http://` 密钥降级重放。
+  - `sup2api` 本地插件设置（`ui.settings.upstreamFields: ["hub_base_url"]`、`ui.settings.secrets: ["hub_api_key"]`）**仅持久化连接凭证 `{"hub_base_url", "hub_api_key"}`**（历史调用方若在 `ValidateSettings` 显式携带 16 项远端设置字段且已配置连接，插件先同步推送至 `PUT <hub>/api/v1/settings`，随后仍仅返回连接字段落库；**只提交部分字段时，未提交的字段保持原值**——`PUT /api/v1/settings` 由 `codex-hub` 与已保存的设置合并，插件对旧版 `codex-hub` 也先读取现值再补全，读不到时不推送并报错），并提供管理路由 `GET /hub/settings`（`codex:view`，返回 `configured_user_agent`/`configured_originator`，不可达时降级 `200 {"reachable": false, "warning": ...}`）、`PUT /hub/settings`（`codex:manage`）与 `POST /account/remote`（`codex:view`，优先管理密钥读 `/api/v1/accounts/<remote_id>`，回退单号密钥 `/api/v1/account/info`）。
   - **私网部署与账号代理直连+同步模型**：私网/回环部署 `codex-hub` 时 `sup2api` 开启 `SUB2API_GATEWAY_ALLOW_PRIVATE_UPSTREAM=true`。`sup2api` 侧 `codex_oauth` / `codex_device` 账号可直接绑定 `accounts.proxy_id`：核心经 `pluginUsesDirectSettingsEgress` 保证 `sup2api -> codex-hub` 始终直连；`/auth/{codex,device}/{start,exchange,poll}` 通过 `X-Sub2API-Proxy-Ticket` + `ResolveProxyTicket` 将表单外层代理传给 `codex-hub` 发起 OAuth（拒绝绕过票据的未授信明文 JSON `proxy_url` 并校验公网/IMDS SSRF）。
 - **精简凭据落库、单号密钥归属强核验与按变更字段增量同步**：
   - **精简凭据与遗留脱敏兜底**：保存账号时（`ValidateAndPushCredentials`），仅提取请求中显式提交的远端归属字段（`installation_id`、客户端身份/`clear_client_identity`、`auto_reset_*`/`auto_credits_mode`）同步 `PATCH` 至 `codex-hub`，本地数据库收敛为**极简绑定 `NormalizedCredentialsJson: {"account_api_key", "remote_account_id"}`**（兼容迁移 `hub_api_key -> account_api_key` 并静默剥离 `0.8.x` 旧令牌字段）且 `SettingsJson` 统一归零为 `"{}"`；`manifest.json` 的 `sensitiveFields` 保留 `["account_api_key", "access_token", "refresh_token", "id_token"]` 以遮蔽升级前尚未重新保存的旧行。
@@ -12206,7 +12213,7 @@ var ErrKVCASUnsupported = errors.New("pluginsdk: KV compare-and-swap is not supp
 
 | 平台 | Hub 服务 | 薄插件 | 传输 CLI | 约定 |
 |---|---|---|---|---|
-| Codex | `codex-hub`（`next/hubs/codex`） | `codex` 0.9.11 | `sub2api-codex-cli` | §177.3 |
+| Codex | `codex-hub`（`next/hubs/codex`） | `codex` 0.9.12 | `sub2api-codex-cli` | §177.3 |
 | Grok Build | `grok-hub`（`next/hubs/grok`） | `grok_build` 0.4.2 | `sub2api-grok-cli` | §180 |
 | Google Antigravity | `antigravity-hub`（`next/hubs/antigravity`） | `antigravity` 0.1.2 | 官方 `agy` CLI 子进程 | §181 |
 

@@ -8,6 +8,23 @@
 
 记录已合入 `develop`（部分或全部生产环境已先行灰度上线核验、待晋升 `main` 打 tag 发 GitHub Release）或尚未上线的改动。晋升 `main` 发正式 Release 时改成对应发布日期的一节。
 
+### 核心 0.3.38（未发布；无核心与插件数据库迁移，多节点升级可走 rolling-v1；插件协议 4、Host API 11 不变，内置插件只有 `codex` 升到 0.9.12（见下一节））：Gemini 客户只写 includeThoughts 也能看到思考摘要
+
+- **Gemini 请求只写 `includeThoughts: true` 就会请求思考摘要**（`CONVERT-MATRIX.md` §9.4）：这是 Google 官方文档的写法，以前还要同时给出 `thinkingLevel` 或非 0 的 `thinkingBudget`，否则转换到 Responses 上游（含 Codex）时拿不到摘要。现在转换后的请求带 `reasoning: {"summary": "auto"}`，思考强度用上游模型的默认值。没写 `includeThoughts`、写了 `false`，或用 `thinkingBudget: 0` 关闭思考的请求不变；转换到 Chat、Anthropic 上游的请求也不变。
+- ⚠️ 把这类请求转给不支持推理的 OpenAI 模型（如 `gpt-4o`）时，上游可能因为 `reasoning.summary` 返回 400，与给了 `thinkingLevel` 时一样；去掉 `includeThoughts` 即可。
+
+### codex 0.9.12（未发布；无数据库迁移，只升级插件；核心与 `codex-hub` 都不用动）：在 sup2api 里设置 Codex 时区和单账号的在线会话保持
+
+- **在 sup2api 里就能设置 Codex 时区**（`PLUGIN-CODEX.md` §4.4）：插件设置里设全局时区（服务器时区或指定时区）；新建、编辑账号时可选跟随代理 IP、跟随全局或指定时区，编辑时显示当前生效的时区。以前只能在 Hub 管理台设置。
+- **账号表单新增“客户端在线会话保持”**：可选跟随全局、开启或关闭。
+- **只提交改过的项**：已有账号的时区不会因为改名称等操作而变化。`codex-hub` 版本较旧、没有这些设置时不显示，其他设置照常保存。
+
+### codex-hub（未发布；无数据库迁移，更新 `codex-hub` 生效；核心与插件都不用动）：同一条 WebSocket 连接换对话后不再沿用前一个对话的标识
+
+- **中途换成另一个对话时，不再沿用前一个对话的线程、turn 和 turn-state**：后续帧与握手的 `prompt_cache_key` 都有值且不同，就按另一个对话处理；相同或有一方没写时与以前一样。
+- **首轮被 Hub 拒绝后，迟到的上报不会再恢复它的 turn-state**。
+- 以上两种情况以前只影响同一客户的同一密钥。
+
 ### codex-hub 与 codex 0.9.11（2027-01-01 23:22–23:26 UTC 已在 server 环境上线（ec2pool 尚未升级），尚未晋升 main 发 Release；先升 `codex-hub`，自动执行自有迁移 0005，再升插件；无核心与插件数据库迁移；核心、其余插件与 `sub2api-codex-cli` 版本不变）：全局客户端身份必填，账号可以设置时区
 
 - **全局客户端身份必须填写**（CONTRACTS §177.3）：Hub 管理台和插件设置页不再有“跟随默认”，默认选中 `MacOS · Desktop`，提交空的 User-Agent 返回 400。以前没填过的，升级后仍按内置的 macOS Desktop 发送，与升级前相同，不用处理。
@@ -24,7 +41,7 @@
 
 - **`/v1/responses` 可以拿到网页搜索的结果和来源**（`PLUGIN-CODEX.md` §5.2）：出站请求顶层 `tools` 仍带托管 `web_search` 工具（含 `web_search_preview` 写法），并且客户在 `include` 里写 `web_search_call.results` 或 `web_search_call.action.sources` 时，`codex-hub` 把写了的值发给上游，结果随 `web_search_call` 原样返回，HTTP 与 WebSocket 相同。以前这两个值会被过滤。官方 CLI 不会发送这两个值，所以只在客户显式请求时放行；没有写的请求，发给上游的内容不因此改变，只有历史里带搜索结果的除外（见下一条）。
 - **下一轮不重复发送搜索结果**：客户把带 `results`、`action.sources` 的 `web_search_call` 放回 `input` 时，`codex-hub` 去掉这两个字段再发给上游，`id`、`status` 和 `action` 的其他字段按原有规则处理。
-- **第三方客户端可以拿到推理摘要**（`PLUGIN-CODEX.md` §5.2）：请求里的 `reasoning.summary` 是 `auto`、`concise` 或 `detailed`，又没传 `stream_options` 时，`codex-hub` 不再自动补 `sequential_cutoff`；实测补了它就没有返回摘要（2027-01-01，`gpt-6.2-astra` 与 `gpt-6.2-sol`，带与不带各 3 条）。HTTP 与 WebSocket 相同，多轮对话带回上一轮的回答、密文、压缩历史或 `x-codex-turn-state` 时同样有效。从 Chat 接口转换来的请求带了 effort 参数，或从 Messages、Gemini 接口转换来的请求要求返回思考内容时，也一样；Gemini 请求还要给出档位（`thinkingLevel`）或非 0 预算（`thinkingBudget`），只写 `includeThoughts: true` 不会带上 `summary`。官方 Codex 客户端的请求（判断方法见下文）、没写 `summary` 的请求和自己传了 `stream_options` 的请求不变。实测执行了网页搜索的那一轮没有返回 `reasoning` 项，也就没有摘要（15 条全部如此）。
+- **第三方客户端可以拿到推理摘要**（`PLUGIN-CODEX.md` §5.2）：请求里的 `reasoning.summary` 是 `auto`、`concise` 或 `detailed`，又没传 `stream_options` 时，`codex-hub` 不再自动补 `sequential_cutoff`；实测补了它就没有返回摘要（2027-01-01，`gpt-6.2-astra` 与 `gpt-6.2-sol`，带与不带各 3 条）。HTTP 与 WebSocket 相同，多轮对话带回上一轮的回答、密文、压缩历史或 `x-codex-turn-state` 时同样有效。从 Chat 接口转换来的请求带了 effort 参数，或从 Messages、Gemini 接口转换来的请求要求返回思考内容时，也一样；Gemini 请求只写 `includeThoughts: true`、不给档位（`thinkingLevel`）或预算（`thinkingBudget`）时，要核心 0.3.38 起才会带上 `summary`。官方 Codex 客户端的请求（判断方法见下文）、没写 `summary` 的请求和自己传了 `stream_options` 的请求不变。实测执行了网页搜索的那一轮没有返回 `reasoning` 项，也就没有摘要（15 条全部如此）。
   - ⚠️ **已知限制（只更新了 `codex-hub`、核心还没到 0.3.37 时存在）**：客户端关了思考、没要求返回思考或要求不返回，但带了思考或 effort 类参数时，可能收到思考内容，因为旧核心的协议转换器这时也会请求摘要。核心 0.3.37 起由协议转换器修正；`server` 已升到 0.3.37，不受影响。有四种情况：
     - Messages：`thinking: {"type": "disabled"}` 同时带 `output_config.effort`；
     - Messages：只写 `output_config.effort`，没写 `thinking`；

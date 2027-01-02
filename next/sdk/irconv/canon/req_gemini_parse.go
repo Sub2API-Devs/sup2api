@@ -513,14 +513,22 @@ func (p *geminiParser) genMember(k string, v any, path string) (err error) {
 }
 
 // thinkingConfig reads the effort, and whether the client wants to see the
-// thoughts: Gemini shows them for includeThoughts alone.
+// thoughts: Gemini shows them for includeThoughts alone. Without an effort
+// that is a request for the reasoning summary, unless a budget of 0 turns
+// thinking off. Its param has no client path: an upstream that cannot show
+// the thoughts (chat) is no loss, as with an effort.
 func (p *geminiParser) thinkingConfig(v any, path string) (err error) {
 	c := p.c
-	if c.Reasoning, err = readGeminiThinking(v, path, p.l); err != nil || c.Reasoning == nil {
+	if c.Reasoning, err = readGeminiThinking(v, path, p.l); err != nil {
 		return err
 	}
 	o, err := jobj(v, path) // readGeminiThinking left its names in camel case
-	c.Reply.ReasoningUnrequested = o["includeThoughts"] != true
+	shown := o["includeThoughts"] == true
+	if c.Reasoning != nil {
+		c.Reply.ReasoningUnrequested = !shown
+	} else if _, off := o["thinkingBudget"]; shown && !off {
+		c.param(ParamReasoningSummary, "", "auto")
+	}
 	return err
 }
 

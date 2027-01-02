@@ -187,6 +187,7 @@ type ThreadMeta struct {
 	LastFinalThreadID    string                `json:"last_final_thread_id,omitempty"`
 	LastSessionID        string                `json:"last_session_id,omitempty"`
 	LastTurnID           string                `json:"last_turn_id,omitempty"`
+	RefusedTurnID        string                `json:"refused_turn_id,omitempty"`
 	LastTurnFirstClaimed bool                  `json:"last_turn_first_claimed,omitempty"`
 	LastRootTurnID       string                `json:"last_root_turn_id,omitempty"`
 	LastParentTurnID     string                `json:"last_parent_turn_id,omitempty"`
@@ -205,6 +206,11 @@ type ThreadMeta struct {
 	TurnEpochs           []TurnEpoch           `json:"turn_epochs,omitempty"`
 	PendingTurn          *PendingTurnAggregate `json:"pending_turn,omitempty"`
 	UpdatedAtMs          int64                 `json:"updated_at_ms"`
+}
+
+// IgnoresObservationsOf reports whether turnID was refused before it ran: what the bridge still reports about it is stale.
+func (m *ThreadMeta) IgnoresObservationsOf(turnID string) bool {
+	return turnID != "" && strings.EqualFold(m.RefusedTurnID, turnID)
 }
 
 // ResponseLineage is stored at resp:<acct_id>:<response_id> (TTL 2h).
