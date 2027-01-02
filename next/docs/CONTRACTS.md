@@ -8013,7 +8013,7 @@ type Error string                           // ErrSelf, ErrCycle, ErrTooDeep, Er
 
 ### 109.5 保留键
 
-`azure_openai`、`bedrock`、`vertex` 加入保留的第一方插件键（`install/reserved.go` `reservedKeys`，规则见 §55.2：没有官方签名的手动上传不能新占用，403 `plugin_key_reserved`；内置安装和市场来源不受限）。新增第一方插件必须同时加保留键，`TestReservedCoverRepo` 双向核对。（2026-11-24 起键表删除，改为保留发布者 `sub2api`，§137.3。）
+`azure_openai`、`bedrock`、`vertex` 加入保留的第一方插件键（`install/reserved.go` `reservedKeys`，规则见 §55.2：没有官方签名的手动上传不能新占用，403 `plugin_key_reserved`；内置安装和市场来源不受限）。新增第一方插件必须同时加保留键，`TestReservedCoverRepo` 双向核对。（2026-11-24 起键表删除，改为保留发布者 `sub2api`，§137.3；0.3.38 起此处的签名要求与 `sub2api` 手动上传限制已被 §182 取代。）
 
 ### 109.6 插件
 
@@ -12130,11 +12130,11 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
   - 带旧 `signature.json`（含损坏、过期或未知密钥签名）的包照常安装，旧签名文件被忽略且不报错；
   - 历史上已安装的所有版本（`signature_status` 为 `valid`、`indexed`、`unsigned` 等，含 `publisher_id` 为 `NULL` 的早期无签名插件）在升级核心后均照常加载并支持继续手动升级；`publisher_id` 为 `NULL` 的早期无签名插件卸载后留下的退役记录在重装时也允许被新上传的发布者自动认领（不再报 `409 plugin_key_retired`）。
 - **第一方发布者手动上传与信任级别**：
-  - 清单 `publisher: "sub2api"` 的包支持手动上传，不再报 `403 plugin_publisher_reserved`，自动归入 `sub2api` 发布者并获得 `official` 信任级别；从商店安装 `sub2api` 包仍要求索引将其列为 `official`；
+  - 清单 `publisher: "sub2api"` 的包支持手动上传，不再报 `403 plugin_publisher_reserved`，自动归入 `sub2api` 发布者并获得 `official` 信任级别（满足平台注册、原生界面等信任门槛）；从商店安装 `sub2api` 包仍要求索引将其列为 `official`；但对于 `db.schema` 授权门禁，凡来源不是已验证商店索引（`signature_status = indexed`）且不是镜像内置包的版本，一律按未验证发布者处理——普通管理员手动安装或升级带 `db.schema` 的第一方 `sub2api` 包，必须由持有 `plugin:grant:db_schema_unconfined` 权限的人（默认是超级管理员）批准；同一个包若先被手动上传停在待批准、之后又从商店通过索引 `sha256` 校验安装，核心会将该未批准版本行的 `signature_status` 与 `trust_level` 更新为商店索引结果；
   - 其他发布者的手动上传包在首次登记 `publishers` 行时获得 `verified` 信任级别（存量 `publishers` 行保持已登记的 `trust_level` 不被覆盖，仍受操作者审查同意及 `plugin:grant:high` / `plugin:grant:critical` / `plugin:grant:db_schema_unconfined` 约束）；
   - 平台 ID 与通知渠道保留规则（`reservedPlatforms`、`reservedChannels`）及已删除第一方键（`removedKeys`）保持不变。
 - **保留的安全与完整性保护**：
-  - 上传要求 `plugin:install` 权限与二次验证（`plugin.install` / `plugin.grant`），以及安装前的宿主权限/用户权限矩阵审查与同意；手动上传（非商店、非内置）升级已持有高危/极高危宿主权限或非官方 `db.schema` 的插件时，沿用旧授权同样要求操作者持有对应的 `plugin:grant:high` / `plugin:grant:critical` / `plugin:grant:db_schema_unconfined`（防止仅持 `plugin:install` 的操作者通过无签名包升级接管高权限插件）；
+  - 上传要求 `plugin:install` 权限与二次验证（`plugin.install` / `plugin.grant`），以及安装前的宿主权限/用户权限矩阵审查与同意；手动上传（非商店、非内置）升级已持有高危/极高危宿主权限或 `db.schema` 的插件时，沿用旧授权同样要求操作者持有对应的 `plugin:grant:high` / `plugin:grant:critical` / `plugin:grant:db_schema_unconfined`（仅操作者宿主权限不足时无批准上传会停在 `awaiting_consent`，其他 `permission_denied` 照常拒绝；镜像内置包 `EnsureBuiltin` 遇到同版本不同内容的未批准抢占行时直接替换为镜像内置包，绝不以系统身份批准手动上传包，已批准的同版本则保持现状）。审查页对已处于 `consent_status = approved` 的版本不再因操作者缺少 `plugin:grant:*` 禁用升级按钮，与后端一致；
   - 归档解包校验（zip CRC32、文件数与大小上限、清单契约与各在线节点平台二进制完整性）、同版本不同内容 `409 conflict` 拒绝、跨节点传输与节点加载时的 `package_sha256` 强校验；
   - 商店下载按索引校验 `size`、`sha256`、HTTPS/GitHub Release 地址规则，以及商店索引中发布者为 `revoked` 时的 `403` 拦截；
   - 控制台手动上传审查页（`ConsentView` / `SourceCheck`）展示来源“手动上传”、包大小、核心兼容范围与完整可复制的 `package_sha256`，不显示“✓ 官方”信任徽章，并明确注明“发布者由安装包自行声明，未验证”（英文 `Publisher declared by the package, unverified`）。
@@ -12144,5 +12144,5 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
   - 旧部署环境中若仍留有 `SUB2API_PLUGIN_OFFICIAL_KEYS`、`SUB2API_BUILTIN_TRUST_KEY`、`SUB2API_PLUGIN_ALLOW_UNSIGNED`、`SUB2API_PLUGIN_VERIFY_SIGNATURES`，核心正常启动并在启动时打印一条 `INFO` 日志忽略它们；网关外壳将这些变量保留在 `supervisor.legacyCoreEnv` 中，以便托管的 `<0.3.38` 旧核心在回退时仍能收到。
 - **数据库向前兼容、滚动升级混跑与回退规则**：
   - **不删表、不删列**（`publishers`、`publisher_keys` 表与 `plugin_versions.signature_status`、`key_id`、`publisher_id`、`trust_level` 列原样保留，零迁移）；
-  - **升级前必设 `SUB2API_PLUGIN_ALLOW_UNSIGNED=true`（回退前提）**：`0.3.38` 的内置插件均已升版且无签名；升级到 `0.3.38` 完成后，`EnsureBuiltin` 会自动安装并升级这些无签名内置插件（`signature_status = unsigned`）。`<0.3.38` 旧核心默认 `SUB2API_PLUGIN_ALLOW_UNSIGNED=false`，`VerifyRecorded` 会以 `not signed` 拒绝加载它们——因此**只要升到过 `0.3.38`，回退就会受影响**。升级前必须先在各节点网关外壳环境（或 `core_env`；非托管部署设在核心环境）配置 `SUB2API_PLUGIN_ALLOW_UNSIGNED=true`（`0.3.38` 核心自动忽略，网关外壳 `0.1.141` 会经 `legacyCoreEnv` 原样透传给核心），并一直保留到确认不再回退 `<0.3.38` 为止；
+  - **升级前必设 `SUB2API_PLUGIN_ALLOW_UNSIGNED=true`（回退前提）**：`0.3.38` 的内置插件均已升版且无签名；升级到 `0.3.38` 完成后，`EnsureBuiltin` 会自动安装并升级这些无签名内置插件（`signature_status = unsigned`）。`<0.3.38` 旧核心默认 `SUB2API_PLUGIN_ALLOW_UNSIGNED=false`，`VerifyRecorded` 会以 `not signed` 拒绝加载它们——因此**只要升到过 `0.3.38`，回退就会受影响**。升级前必须先在各节点网关外壳环境（或 `core_env`；非托管部署设在核心环境）配置 `SUB2API_PLUGIN_ALLOW_UNSIGNED=true`（`0.3.38` 核心自动忽略，网关外壳 `0.1.141` 会经 `legacyCoreEnv` 原样透传给核心；**该变量要在网关外壳重启或容器重建后才生效，开始核心升级前必须逐个节点做完**），并一直保留到确认不再回退 `<0.3.38` 为止；
   - **混跑注意**：网关托管升级（`rolling-v1` / `primary-first-v1`）运行期间禁止插件变更，内置插件在全部节点升到 `0.3.38` 后才自动升级；在全部节点升完前不要手动上传无签名包。非托管多节点部署没有升级计划门禁，首个 `0.3.38` 节点启动后即会自动升级无签名内置插件，未预先设置 `SUB2API_PLUGIN_ALLOW_UNSIGNED=true` 的 `<0.3.38` 旧节点会拒绝加载。

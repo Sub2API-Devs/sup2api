@@ -3,6 +3,7 @@ package install
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"gorm.io/gorm"
 
@@ -75,6 +76,15 @@ func lockConsentableVersion(ctx context.Context, tx *gorm.DB, key, version strin
 	}
 	if v.SignatureStatus == pkg.SigRevoked {
 		return "", "", core.ErrPermissionDenied.WithMessage("the package signature has been revoked")
+	}
+	if wantSHA, ok := systemPackageSHA(ctx); ok {
+		var gotSHA string
+		if err := versionRow(store.G(ctx, tx), key, version).Select("package_sha256").Take(&gotSHA).Error; err != nil {
+			return "", "", err
+		}
+		if !strings.EqualFold(gotSHA, wantSHA) {
+			return "", "", core.ErrConflict.WithMessage("built-in package changed before approval")
+		}
 	}
 	return v.ManifestHash, v.SignatureStatus, nil
 }

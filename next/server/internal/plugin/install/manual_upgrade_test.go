@@ -163,3 +163,39 @@ func TestNullPublisherRetiredKeyReclaimedOnReinstall(t *testing.T) {
 		t.Fatalf("claimed retired publisher_id = %v, err=%v; want non-null", retiredPub, err)
 	}
 }
+
+// carryOverConsent converts only insufficient host grant permissions into
+// awaiting_consent; any other permission_denied error during auto-consent must
+// still be returned to the caller.
+func TestCarryOverConsentOnlyDefersInsufficientGrantRights(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+
+	v1 := pkgtest.Minimal("carry_err", "1.0.0", "sub2api")
+	if _, err := e.svc.Upload(ctx, pkgtest.Build(v1, pkgtest.Key{}), e.admin, UploadOptions{Source: "upload"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.Consent(ctx, "carry_err", "1.0.0", ConsentRequest{}, e.admin); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.db.SQL.ExecContext(ctx, `UPDATE plugins SET status = 'enabled', active_version = '1.0.0' WHERE key = 'carry_err'`); err != nil {
+		t.Fatal(err)
+	}
+
+	// Add a low-risk user permission with default role grant so RoleGrantsNeedConsent
+	// is false and carryOverConsent reaches checkGrantable -> CanGrantToRoles.
+	v2 := pkgtest.Minimal("carry_err", "1.0.1", "sub2api")
+	v2.UserPermissions = []manifest.UserPermission{{
+		Key:      "items:read",
+		Label:    manifest.LocalizedText{"en": "Read items"},
+		Risk:     manifest.RiskLow,
+		Defaults: map[string]manifest.RoleDefault{"operator": {Unscoped: true}},
+	}}
+	e.perms.denyRoles = core.ErrPermissionDenied.WithMessage("you cannot assign or revoke this role")
+	defer func() { e.perms.denyRoles = nil }()
+
+	_, err := e.svc.Upload(ctx, pkgtest.Build(v2, pkgtest.Key{}), e.admin, UploadOptions{Source: "upload"})
+	if ce := core.AsError(err); ce == nil || ce.Code != core.ErrPermissionDenied.Code {
+		t.Fatalf("Upload with non-grant permission_denied = %v; want permission_denied error", err)
+	}
+}

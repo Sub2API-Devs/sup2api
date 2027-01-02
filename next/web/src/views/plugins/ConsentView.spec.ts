@@ -418,6 +418,22 @@ describe('plugin consent page', () => {
     expect(w.text()).toContain('plugin:grant:critical')
   })
 
+  it('does not disable the upgrade button for an already-approved version when the caller lacks grant permissions', async () => {
+    mocks.lacks = new Set(['plugin:grant:critical', 'plugin:grant:db_schema_unconfined'])
+    const w = render(review({
+      consent_status: 'approved',
+      signature_status: 'unsigned',
+      needs_db_schema_unconfined: true,
+      host_permissions: [
+        { id: 'ui.native', risk: 'critical', current_status: 'granted', current_scope: null },
+        { id: 'db.schema', risk: 'high', current_status: 'granted', current_scope: null }
+      ] as never,
+      diff: { added: [], widened: [], removed: [] } as never
+    }))
+    await flushPromises()
+    expect((w.get('[data-testid="consent-approve"]').element as HTMLButtonElement).disabled).toBe(false)
+  })
+
   it('on an upgrade, grants a revoked permission only when ticked, low risk included', async () => {
     const w = render(review({
       host_permissions: [

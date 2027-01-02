@@ -136,6 +136,7 @@ type fakeRollout struct {
 	disabled []string
 	reasons  []string
 	enabled  []string
+	upgraded []string
 }
 
 func (f *fakeRollout) Enable(ctx context.Context, key string, _ int64) (*core.Rollout, error) {
@@ -146,8 +147,13 @@ func (f *fakeRollout) Enable(ctx context.Context, key string, _ int64) (*core.Ro
 	_, err := f.db.SQL.ExecContext(ctx, `UPDATE plugins SET status = 'enabled', active_version = (SELECT max(version) FROM plugin_versions WHERE plugin_key = $1 AND consent_status = 'approved') WHERE key = $1`, key)
 	return &core.Rollout{ID: 2, PluginKey: key, Action: "enable", Phase: "active"}, err
 }
-func (f *fakeRollout) Upgrade(context.Context, string, string, int64) (*core.Rollout, error) {
-	return nil, errors.New("n/a")
+func (f *fakeRollout) Upgrade(ctx context.Context, key, version string, _ int64) (*core.Rollout, error) {
+	if f.db == nil {
+		return nil, errors.New("n/a")
+	}
+	f.upgraded = append(f.upgraded, key+"@"+version)
+	_, err := f.db.SQL.ExecContext(ctx, `UPDATE plugins SET status = 'enabled', active_version = $2 WHERE key = $1`, key, version)
+	return &core.Rollout{ID: 3, PluginKey: key, Action: "upgrade", Phase: "active", TargetVersion: version}, err
 }
 func (f *fakeRollout) Disable(ctx context.Context, key string, _ int64, reason string) (*core.Rollout, error) {
 	f.disabled = append(f.disabled, key)
@@ -243,7 +249,7 @@ func newEnv(t *testing.T) *env {
 		}
 	}
 	e.authz = &fakeAuthz{perms: map[int64]map[string]bool{
-		e.admin:   {"plugin:install": true, PermGrantHigh: true, PermGrantCritical: true, "role:define": true, "role:read": true},
+		e.admin:   {"plugin:install": true, PermGrantHigh: true, PermGrantCritical: true, "plugin:grant:db_schema_unconfined": true, "role:define": true, "role:read": true},
 		e.limited: {"plugin:install": true, PermGrantHigh: true},
 	}}
 	e.svc = New(Deps{

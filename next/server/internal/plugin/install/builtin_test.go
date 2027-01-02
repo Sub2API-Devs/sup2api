@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/pkg"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/pkg/pkgtest"
 	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
@@ -274,5 +275,121 @@ func TestEnsureBuiltinUnreadableInstallOnlyInstallsNothing(t *testing.T) {
 	}
 	if n != 0 || len(e.rollout.enabled) != 0 {
 		t.Fatalf("installed %d, enabled %v with an unreadable list", n, e.rollout.enabled)
+	}
+}
+
+// An unapproved manual upload squatting the next version (or first version) of
+// a built-in plugin must never be approved under system identity: EnsureBuiltin
+// replaces the unapproved row with the image's built-in package and activates
+// the built-in one, while leaving an already-approved same-version package with
+// different content untouched.
+func TestEnsureBuiltinReplacesUnapprovedSquattedVersionAndKeepsApproved(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	log := testLogger(t)
+
+	var installOnly int64
+	if err := e.db.SQL.QueryRowContext(ctx, `INSERT INTO users (email, password_hash) VALUES ('squatter@x', 'x') RETURNING id`).Scan(&installOnly); err != nil {
+		t.Fatal(err)
+	}
+	e.authz.perms[installOnly] = map[string]bool{"plugin:install": true}
+
+	dirV1 := t.TempDir()
+	real010 := pkgtest.Build(pkgtest.Guard("guard", "0.1.0", "sub2api"), pkgtest.Key{})
+	if err := os.WriteFile(filepath.Join(dirV1, "guard-0.1.0.s2plugin"), real010, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.EnsureBuiltin(ctx, dirV1, log); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Squatter with only plugin:install pre-uploads a fake guard@0.2.0 and a fake new_bi@0.1.0.
+	fake020M := pkgtest.Guard("guard", "0.2.0", "sub2api")
+	fake020M.Name = map[string]string{"en": "Fake Squatted Guard"}
+	fake020 := pkgtest.Build(fake020M, pkgtest.Key{})
+	if rev, err := e.svc.Upload(ctx, fake020, installOnly, UploadOptions{Source: "upload"}); err != nil || rev.ConsentStatus != ConsentAwaiting {
+		t.Fatalf("squat guard 0.2.0: rev=%+v err=%v", rev, err)
+	}
+	fakeNewM := pkgtest.Guard("new_bi", "0.1.0", "sub2api")
+	fakeNewM.Name = map[string]string{"en": "Fake New Builtin"}
+	fakeNew := pkgtest.Build(fakeNewM, pkgtest.Key{})
+	if rev, err := e.svc.Upload(ctx, fakeNew, installOnly, UploadOptions{Source: "upload"}); err != nil || rev.ConsentStatus != ConsentAwaiting {
+		t.Fatalf("squat new_bi 0.1.0: rev=%+v err=%v", rev, err)
+	}
+
+	// Image upgrades to genuine guard@0.2.0 and genuine new_bi@0.1.0.
+	dirV2 := t.TempDir()
+	real020 := pkgtest.Build(pkgtest.Guard("guard", "0.2.0", "sub2api"), pkgtest.Key{})
+	realNew := pkgtest.Build(pkgtest.Guard("new_bi", "0.1.0", "sub2api"), pkgtest.Key{})
+	if pkg.SHA256Hex(real020) == pkg.SHA256Hex(fake020) || pkg.SHA256Hex(realNew) == pkg.SHA256Hex(fakeNew) {
+		t.Fatal("fake and real packages unexpectedly have identical sha256")
+	}
+	if err := os.WriteFile(filepath.Join(dirV2, "guard-0.2.0.s2plugin"), real020, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dirV2, "new_bi-0.1.0.s2plugin"), realNew, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.EnsureBuiltin(ctx, dirV2, log); err != nil {
+		t.Fatalf("EnsureBuiltin v2: %v", err)
+	}
+
+	for _, tc := range []struct {
+		key, ver, wantSHA string
+	}{
+		{"guard", "0.2.0", pkg.SHA256Hex(real020)},
+		{"new_bi", "0.1.0", pkg.SHA256Hex(realNew)},
+	} {
+		var gotSHA, consent string
+		var uploadedBy *int64
+		if err := e.db.SQL.QueryRowContext(ctx,
+			`SELECT package_sha256, consent_status, uploaded_by FROM plugin_versions WHERE plugin_key = $1 AND version = $2`,
+			tc.key, tc.ver).Scan(&gotSHA, &consent, &uploadedBy); err != nil {
+			t.Fatalf("%s@%s: %v", tc.key, tc.ver, err)
+		}
+		if gotSHA != tc.wantSHA || consent != ConsentApproved || uploadedBy != nil {
+			t.Fatalf("%s@%s: sha=%s (want %s) consent=%s uploaded_by=%v", tc.key, tc.ver, gotSHA, tc.wantSHA, consent, uploadedBy)
+		}
+	}
+	if !slices.Contains(e.rollout.upgraded, "guard@0.2.0") || !slices.Contains(e.rollout.enabled, "new_bi") {
+		t.Fatalf("upgraded=%v enabled=%v", e.rollout.upgraded, e.rollout.enabled)
+	}
+
+	// 2. An already-approved same-version package with different content is NOT replaced.
+	custom030M := pkgtest.Guard("guard", "0.3.0", "sub2api")
+	custom030M.Name = map[string]string{"en": "Approved Custom Guard"}
+	custom030 := pkgtest.Build(custom030M, pkgtest.Key{})
+	customSHA := pkg.SHA256Hex(custom030)
+	if _, err := e.svc.InstallWithConsent(ctx, custom030, e.admin, UploadOptions{Source: "upload"}, InstallConsent{
+		ConsentRequest: grantsWithScopes(custom030M),
+		PackageSHA256:  customSHA,
+	}); err != nil {
+		t.Fatalf("approve custom 0.3.0: %v", err)
+	}
+	dirV3 := t.TempDir()
+	builtin030 := pkgtest.Build(pkgtest.Guard("guard", "0.3.0", "sub2api"), pkgtest.Key{})
+	if err := os.WriteFile(filepath.Join(dirV3, "guard-0.3.0.s2plugin"), builtin030, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.EnsureBuiltin(ctx, dirV3, log); err != nil {
+		t.Fatalf("EnsureBuiltin v3: %v", err)
+	}
+	var keptSHA, keptConsent string
+	if err := e.db.SQL.QueryRowContext(ctx,
+		`SELECT package_sha256, consent_status FROM plugin_versions WHERE plugin_key = 'guard' AND version = '0.3.0'`).
+		Scan(&keptSHA, &keptConsent); err != nil {
+		t.Fatal(err)
+	}
+	if keptSHA != customSHA || keptConsent != ConsentApproved {
+		t.Fatalf("approved 0.3.0 overwritten: sha=%s (want %s) consent=%s", keptSHA, customSHA, keptConsent)
+	}
+
+	// 3. System context bound to a built-in digest refuses to approve a row with another digest.
+	tamperPkg := pkgtest.Build(pkgtest.Guard("tamper_bi", "0.1.0", "sub2api"), pkgtest.Key{})
+	if _, err := e.svc.Upload(ctx, tamperPkg, installOnly, UploadOptions{Source: "upload"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.Consent(withSystem(ctx, strings.Repeat("0", 64)), "tamper_bi", "0.1.0", grantsWithScopes(pkgtest.Guard("tamper_bi", "0.1.0", "sub2api")), 0); core.AsError(err) == nil || core.AsError(err).Code != core.ErrConflict.Code {
+		t.Fatalf("system consent with mismatched sha = %v; want conflict", err)
 	}
 }
