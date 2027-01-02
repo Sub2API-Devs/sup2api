@@ -3,6 +3,7 @@
 import { computed } from 'vue'
 import {
   SInput,
+  SSelect,
   SSettingRow,
   SSettingsGroup,
   SSwitch,
@@ -10,15 +11,20 @@ import {
 } from '@sub2api/ui'
 import { useCodexHost } from './host'
 import type { PresetIdentity } from './presets/catalog'
-import type { CodexSettingsValue } from './settings'
+import { TIMEZONE_OPTIONS, type CodexSettingsValue } from './settings'
 import UserAgentPresetPicker from './UserAgentPresetPicker.vue'
 
-const props = defineProps<{ settings: PluginSettingsForm<CodexSettingsValue>; canEdit: boolean }>()
+const props = defineProps<{ settings: PluginSettingsForm<CodexSettingsValue>; canEdit: boolean; hasTimezone: boolean; serverTimezone: string }>()
 const { t } = useCodexHost()
 
 const uaValue = computed(() => String(props.settings.get('user_agent') ?? ''))
 const originatorValue = computed(() => String(props.settings.get('originator') ?? ''))
 const identityError = computed(() => props.settings.error('user_agent') || props.settings.error('originator'))
+
+const timezoneOptions = computed(() => [
+  { value: 'server', label: t('settings.timezoneServer', { zone: props.serverTimezone || '—' }) },
+  ...TIMEZONE_OPTIONS
+])
 
 function onIdentityChange(next: PresetIdentity) {
   props.settings.set('user_agent', next.userAgent)
@@ -44,6 +50,15 @@ function onIdentityChange(next: PresetIdentity) {
           @change="onIdentityChange"
         />
       </div>
+    </SSettingRow>
+    <SSettingRow v-if="hasTimezone" prop="timezone" :label="t('timezone.label')" :description="t('settings.timezoneHint')">
+      <SSelect
+        v-bind="settings.bind('timezone')"
+        :options="timezoneOptions"
+        searchable
+        class="codex-timezone-select"
+        data-testid="codex-settings-timezone"
+      />
     </SSettingRow>
     <SSettingRow prop="session_pool_size" :label="t('settings.sessionPoolSize')" :description="t('settings.sessionPoolSizeHint')">
       <SInput

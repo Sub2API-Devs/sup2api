@@ -2,6 +2,7 @@ import type { Rules } from '@sub2api/ui'
 import { HEADER_VALUE, hubRules, type HubConnection } from '@subhub/plugin-ui'
 import type { AutomationDefaults, HubRemoteSettings } from './host'
 import { defaultPresetIdentity } from './presets/selector'
+import { IANA_TIMEZONES } from './timezones'
 
 // Codex plugin settings (Go: persona.Settings, validated by
 // persona.ParseAndValidateSettings and synced to Codex Hub PUT /api/v1/settings):
@@ -35,6 +36,7 @@ export const REMOTE_DEFAULTS: HubRemoteSettings = {
   telemetry_enabled: false,
   encrypted_rectify_enabled: true,
   require_proxy: false,
+  timezone: 'server',
   ...DEFAULT_AUTOMATION
 }
 
@@ -43,6 +45,18 @@ export const CODEX_HUB = hubRules({ adminPrefix: 'cxh_adm_', accountPrefix: 'cxh
 
 /** Canonical RFC 9562 UUID v4 string (Go: codexprim.IsUUIDv4). */
 export const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+
+export const TIMEZONE_OPTIONS = IANA_TIMEZONES.map((name) => ({ value: name, label: name }))
+
+/** Whether `name` is a time zone Codex Hub takes: an area and a city, or UTC (Go: codexprim.validTimezoneName). */
+export function isTimezone(name: unknown): boolean {
+  if (typeof name !== 'string' || (name !== 'UTC' && !name.includes('/'))) return false
+  try {
+    return Boolean(new Intl.DateTimeFormat('en', { timeZone: name }))
+  } catch {
+    return false
+  }
+}
 
 /** The rules of the settings Codex Hub owns; those of the connection are CODEX_HUB's. */
 export const REMOTE_SETTINGS_RULES: Rules<CodexSettingsValue> = {
@@ -57,6 +71,7 @@ export const REMOTE_SETTINGS_RULES: Rules<CodexSettingsValue> = {
   telemetry_enabled: { type: 'boolean' },
   encrypted_rectify_enabled: { type: 'boolean' },
   require_proxy: { type: 'boolean' },
+  timezone: { type: 'string' },
   auto_reset_enabled: { type: 'boolean' },
   auto_reset_threshold_dir: { type: 'string', enum: THRESHOLD_DIRS },
   auto_reset_days: { type: 'number', min: 0, max: 7 },

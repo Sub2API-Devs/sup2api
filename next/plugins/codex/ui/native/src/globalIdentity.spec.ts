@@ -5,7 +5,6 @@ import { SSettingsPage, type PluginSettingsForm } from '@sub2api/ui'
 import { cleanup, fakeCore, fakeHost } from '@sub2api/ui/testing'
 import CodexSettings from './CodexSettings.vue'
 import { setHost, type HubRemoteSettings } from './host'
-import messages from './messages'
 import { defaultPresetIdentity, formatPresetIdentity } from './presets/selector'
 import { REMOTE_DEFAULTS } from './settings'
 import UserAgentPresetPicker from './UserAgentPresetPicker.vue'
@@ -83,9 +82,4 @@ describe('the global client identity', () => {
     expect(puts).toMatchObject([{ session_pool_size: 6, originator: '' }])
     expect(settings.value().originator).toBe('')
   })
-})
-
-it('says in both languages where the time zones are set', () => {
-  expect(messages.zh.settings.clientGroupHint).toContain('账号时区和全局时区在 Codex Hub 管理台设置')
-  expect(messages.en.settings.clientGroupHint).toContain('time zone of each account and the global one are set in the Codex Hub console')
 })

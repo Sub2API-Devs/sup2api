@@ -91,7 +91,7 @@ afterEach(() => {
 })
 
 describe('CodexSettings', () => {
-  it('saves connection-only { hub_base_url, hub_api_key } locally and pushes edited 15 remote settings via PUT /hub/settings', async () => {
+  it('saves connection-only { hub_base_url, hub_api_key } locally and pushes edited 16 remote settings via PUT /hub/settings', async () => {
     const { w, core, settings, hubPuts } = await mountSettingsWithHub({ values: {} })
     expect(w.get('[data-testid="codex-settings-ua-preview-ua"]').text()).toBe(MAC_DESKTOP_UA)
     expect(settings.value()).toEqual(SETTINGS_DEFAULTS)
@@ -140,6 +140,7 @@ describe('CodexSettings', () => {
         telemetry_enabled: true,
         encrypted_rectify_enabled: false,
         require_proxy: true,
+        timezone: 'server',
         auto_reset_enabled: true,
         auto_reset_threshold_dir: 'lte',
         auto_reset_days: 2.5,
@@ -166,6 +167,7 @@ describe('CodexSettings', () => {
       telemetry_enabled: false,
       encrypted_rectify_enabled: true,
       require_proxy: true,
+      timezone: 'Asia/Tokyo',
       auto_reset_enabled: true,
       auto_reset_threshold_dir: 'lte',
       auto_reset_days: 1.5,

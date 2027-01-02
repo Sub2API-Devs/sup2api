@@ -156,6 +156,10 @@
   width: 100%;
   max-width: 44rem;
 }
+.codex-timezone-select {
+  width: 18rem;
+  max-width: 100%;
+}
 /* Locks every remote setting at once; laid out like the page around it. */
 .codex-remote-groups {
   display: flex;

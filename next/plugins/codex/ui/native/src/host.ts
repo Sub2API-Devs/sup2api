@@ -114,6 +114,8 @@ export interface HubRemoteSettings {
   auto_credits_enabled: boolean
   /** Accounts without a proxy may not connect at all. */
   require_proxy: boolean
+  /** 'server' or an IANA name: the time zone of accounts that follow the global one. */
+  timezone: string
 }
 
 export interface HubSettingsRouteResponse {
@@ -121,6 +123,8 @@ export interface HubSettingsRouteResponse {
   reachable: boolean
   warning?: string
   settings?: Partial<HubRemoteSettings>
+  /** The time zone 'server' stands for. */
+  server_timezone?: string
 }
 
 export interface RemoteAccountView {
@@ -140,6 +144,13 @@ export interface RemoteAccountView {
   auto_reset_days: number | null
   auto_credits_mode: AutoMode
   credits?: CreditsSnapshot
+  /** 'proxy', 'global' or an IANA name; missing, like telemetry_mode, when the Hub does not have the setting. */
+  timezone?: string
+  effective_timezone?: string
+  /** Missing while unknown. */
+  proxy_timezone?: string
+  has_proxy?: boolean
+  telemetry_mode?: AutoMode
 }
 
 export interface AccountRemoteResponse {

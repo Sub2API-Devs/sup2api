@@ -17,7 +17,7 @@ import (
 )
 
 // ValidateAndPushCredentials validates submitted account credentials & settings, pushes any
-// explicitly submitted remote-owned fields (installation_id, client identity, automation overrides)
+// explicitly submitted remote-owned fields (installation_id, client identity, automation overrides, hubOnlyFields)
 // synchronously to codex-hub when configured, and strips local DB storage down to thin binding
 // ({"account_api_key","remote_account_id"} and "{}").
 func (s *Service) ValidateAndPushCredentials(
@@ -49,11 +49,12 @@ type validatedSubmission struct {
 	rawCreds        map[string]any
 	rawSettings     map[string]any
 	combinedAutoRaw string
+	hubOnly         map[string]string // hubOnlyFields
 	creds           Credentials
 }
 
 func buildSubmittedRemotePatch(sub validatedSubmission) map[string]any {
-	remotePatch := make(map[string]any, 9)
+	remotePatch := make(map[string]any, 11)
 	if _, hasInst := sub.rawCreds[installationIDField]; hasInst && sub.creds.InstallationID != "" {
 		remotePatch["installation_id"] = sub.creds.InstallationID
 	}
@@ -79,6 +80,9 @@ func buildSubmittedRemotePatch(sub validatedSubmission) map[string]any {
 			remotePatch["auto_reset_days"] = nil
 		}
 		remotePatch["auto_credits_mode"] = ov.AutoCreditsMode
+	}
+	for k, v := range sub.hubOnly {
+		remotePatch[k] = v
 	}
 	return remotePatch
 }
@@ -271,12 +275,16 @@ func validateSubmittedCredentialsAndSettings(
 		delete(m, ak)
 	}
 	_ = m.migrateLegacyCredentialFields()
+	_ = m.trimStrings()
+	hubOnly, bad := m.takeHubOnlyFields()
+	if bad != nil {
+		return validatedSubmission{}, bad
+	}
 	for k := range m {
 		if !slices.Contains(knownCredentialKeys, k) {
 			return validatedSubmission{}, invalidCredField(k, "unknown", k+" is not a known credential field / "+k+" 不是可识别的凭证字段")
 		}
 	}
-	_ = m.trimStrings()
 	if bad := m.checkStrings(); bad != nil {
 		return validatedSubmission{}, bad
 	}
@@ -296,6 +304,7 @@ func validateSubmittedCredentialsAndSettings(
 		rawCreds:        rawCreds,
 		rawSettings:     rawSettings,
 		combinedAutoRaw: combinedAutoRaw,
+		hubOnly:         hubOnly,
 		creds:           creds,
 	}, nil
 }

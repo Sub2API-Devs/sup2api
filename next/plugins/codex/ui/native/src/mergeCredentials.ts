@@ -1,6 +1,13 @@
 // How the credentials of a fresh authorization replace the old ones while the account keeps its own client identity and
 // automation settings.
-import { AGENT_FIELDS, AUTOMATION_FIELDS, CODEX_FIELDS, hasAccountKey, normalizeLegacyCredentials } from './credentials'
+import {
+  AGENT_FIELDS,
+  AUTOMATION_FIELDS,
+  CODEX_FIELDS,
+  hasAccountKey,
+  HUB_ONLY_FIELDS,
+  normalizeLegacyCredentials
+} from './credentials'
 import type { CodexCredentials } from './host'
 
 function applyClientFields(out: Record<string, unknown>, src: Record<string, unknown> | null | undefined) {
@@ -17,6 +24,13 @@ function applyClientFields(out: Record<string, unknown>, src: Record<string, unk
     out.installation_id = src.installation_id
   } else {
     delete out.installation_id
+  }
+}
+
+/** Keeps what the operator picked, a time zone still to be chosen ('') included. */
+function applyHubOnlyFields(out: Record<string, unknown>, src: Record<string, unknown> | null | undefined) {
+  for (const k of HUB_ONLY_FIELDS) {
+    if (src?.[k] !== undefined) out[k] = src[k]
   }
 }
 
@@ -46,6 +60,7 @@ export function withAccountSettings(
   const settingsSrc = from ? normalizeLegacyCredentials(from) : normBase
   applyClientFields(out, settingsSrc)
   applyAutomationFields(out, settingsSrc)
+  applyHubOnlyFields(out, settingsSrc)
   return out
 }
 
@@ -92,6 +107,7 @@ export function mergeCredentials(
   }
 
   applyAutomationFields(out, normCurrent)
+  applyHubOnlyFields(out, normCurrent)
   return out
 }
 
