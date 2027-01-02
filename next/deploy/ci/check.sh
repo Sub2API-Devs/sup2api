@@ -1,5 +1,5 @@
 #!/bin/sh
-# Runs inside the isolated gotest container (/src = approved OVH test dir).
+# Runs inside the isolated gotest container (/src = approved test dir).
 # Usage: sh /src/next/deploy/ci/check.sh modules|plugins|realcore|mutation
 set -u
 phase=${1:?phase}

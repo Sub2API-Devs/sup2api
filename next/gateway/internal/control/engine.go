@@ -164,7 +164,7 @@ func (e *Engine) Run(ctx context.Context) error {
 }
 
 // Yield makes this node send its new requests to the other serving nodes,
-// for an operator who is about to restart the shell (deploy/gateway/*/README):
+// for an operator who is about to restart the shell (deploy/gateway/README.md):
 // the heartbeat marks the node offloading, the router forwards, and the
 // readiness probe answers 503 when drain is set so that an ingress with a
 // health check moves on. Yield fails, and changes nothing, when no other

@@ -94,7 +94,7 @@ func TestMigrationAndPluginPreparationDoNotAdmitBusiness(t *testing.T) {
 // productionSchema is the schema contract of core 0.1.290, the release in
 // production: the migrations through 0102, as `sub2api schema-contract`
 // prints it and the next upgrade's plan expects as its source schema
-// (deploy/gateway/ovh/README.md, d78ba831…333c). A change to any released
+// (d78ba831…333c). A change to any released
 // migration changes it, and a database that applied the old bytes would
 // refuse the new core.
 const productionSchema = "d78ba831a99f861b9be6ce3b8e1f5b698f9dcb5bd3a6d0734584c086bdfe333c"
