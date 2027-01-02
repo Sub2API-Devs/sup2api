@@ -109,7 +109,7 @@ usage and runner options.
 |---|---|
 | `E2E_BASE_URL` | **required, no default** — `Setup` fails with instructions when it is unset. A stale default (it used to be `http://127.0.0.1:3120`) makes every case skip as "unreachable" and the suite read as green |
 | `E2E_ADMIN_EMAIL` / `E2E_ADMIN_PASSWORD` | `admin@sub2api.test` / (required beyond AC 1) |
-| `E2E_DOCKER_HOST` | empty; `ovh` runs `ssh ovh docker ...`, `local` runs docker locally. Needed to kill nodes/plugins and to query PG/Redis |
+| `E2E_DOCKER_HOST` | empty; an ssh host name runs `ssh <host> docker ...`, `local` runs docker locally. Needed to kill nodes/plugins and to query PG/Redis |
 | `E2E_MOCK_URL`, `E2E_MOCK_INTERNAL_URL`, `E2E_NODE_URLS` | Caddy helper routes / `http://mock-upstream:8080` |
 | `E2E_PROJECT` | Set to the dedicated Compose project, `sub2api-next-e2e` in the supplied `.env`; container inspection must target that same project |
 

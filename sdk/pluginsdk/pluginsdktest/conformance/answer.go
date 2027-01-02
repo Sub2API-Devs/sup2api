@@ -37,19 +37,17 @@ type Answer struct {
 	ErrorFirst *pluginsdktest.Upstream
 }
 
-const design25 = "design #25 (protocol conversion) "
-
 // answerChecks are the rules of the manifest's answer declaration and of a
-// plugin that answers (§PA.5).
+// plugin that answers (CONTRACTS §151).
 var answerChecks = []check{
-	{"13_answer_declared", "every platform entry of an account type declares answer, \"passthrough\" or \"plugin\", and the plugin implements pluginsdk.Answerer exactly when one says \"plugin\" (" + design25 + "§D.1, §PA.5)", answerDeclaredItems},
-	{"14_answer_protocol", "a 2xx upstream answer is answered in the declared protocol: the content type of the request's form, and bytes the protocol's own reader reads to a finished reply (" + design25 + "§PA.5 ①)", perAnswered(checkAnswerProtocol)},
-	{"15_answer_usage", "the usage of the answer can be read by the manifest's usage rules from the bytes the plugin wrote, and the plugin returns none: the host ignores AnswerDone.Usage (" + design25 + "§PA.5 ②, §G)", perAnswered(checkAnswerUsage)},
-	{"16_answer_upstream_error", "a non-2xx upstream answer is failed before the commit point with a classification, a status and an error body in the declared protocol's shape (" + design25 + "§PA.5 ③)", perAnswered(checkAnswerUpstreamError)},
-	{"17_answer_error_first", "a 2xx upstream answer that starts with an error is not committed: it fails with a classification, so that the host can move to another account (" + design25 + "§PA.5 ④)", perAnswered(checkAnswerErrorFirst)},
-	{"18_answer_cut_upstream", "an upstream answer cut in transport: a committed stream ends with the declared protocol's error event; nothing else is committed, the attempt fails with a classification (" + design25 + "§PA.5 ⑤)", perAnswered(checkAnswerCutUpstream)},
-	{"19_answer_cancellation", "after the host cancels the call (cancel without keep_reading) the plugin's ExecuteStream returns promptly, within the suite's cancelWait (" + design25 + "§PA.5 ⑥)", perAnswered(checkAnswerCancellation)},
-	{"20_answer_any_cut", "the same upstream bytes give the same answer however they are cut: whole, byte by byte, at random (" + design25 + "§PA.5 ⑦)", perAnswered(checkAnswerAnyCut)},
+	{"13_answer_declared", "every platform entry of an account type declares answer, \"passthrough\" or \"plugin\", and the plugin implements pluginsdk.Answerer exactly when one says \"plugin\" (CONTRACTS §151)", answerDeclaredItems},
+	{"14_answer_protocol", "a 2xx upstream answer is answered in the declared protocol: the content type of the request's form, and bytes the protocol's own reader reads to a finished reply (CONTRACTS §151)", perAnswered(checkAnswerProtocol)},
+	{"15_answer_usage", "the usage of the answer can be read by the manifest's usage rules from the bytes the plugin wrote, and the plugin returns none: the host ignores AnswerDone.Usage (CONTRACTS §151)", perAnswered(checkAnswerUsage)},
+	{"16_answer_upstream_error", "a non-2xx upstream answer is failed before the commit point with a classification, a status and an error body in the declared protocol's shape (CONTRACTS §151)", perAnswered(checkAnswerUpstreamError)},
+	{"17_answer_error_first", "a 2xx upstream answer that starts with an error is not committed: it fails with a classification, so that the host can move to another account (CONTRACTS §151)", perAnswered(checkAnswerErrorFirst)},
+	{"18_answer_cut_upstream", "an upstream answer cut in transport: a committed stream ends with the declared protocol's error event; nothing else is committed, the attempt fails with a classification (CONTRACTS §151)", perAnswered(checkAnswerCutUpstream)},
+	{"19_answer_cancellation", "after the host cancels the call (cancel without keep_reading) the plugin's ExecuteStream returns promptly, within the suite's cancelWait (CONTRACTS §151)", perAnswered(checkAnswerCancellation)},
+	{"20_answer_any_cut", "the same upstream bytes give the same answer however they are cut: whole, byte by byte, at random (CONTRACTS §151)", perAnswered(checkAnswerAnyCut)},
 }
 
 // perAnswered makes one item of fn per case of an endpoint the plugin

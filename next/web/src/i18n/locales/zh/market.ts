@@ -97,7 +97,7 @@ export default {
     homepage: '主页',
     github: 'GitHub',
     identity: '插件身份',
-    identityHint: '发布者 + key。官方插件显示裸 key（codex）；第三方显示“发布者/key”，例如 erio/codex。'
+    identityHint: '发布者 + key。官方插件显示裸 key（gemini）；第三方显示“发布者/key”，例如 erio/gemini。'
   },
   publisherStatus: { active: '正常', revoked: '已吊销', missing: '不在索引中' },
   origin: {
@@ -144,5 +144,5 @@ export default {
   source: { title: '来源', builtin: '内置', market: '商店', upload: '手动上传' },
   upgradeBadge: '可升级 v{version}',
   sourceNote: '“来源”指当前版本从哪来：内置（随核心镜像）、商店、手动上传。同一插件（发布者 + key 相同）可以从商店升级，与来源无关。',
-  identityNote: 'codex 与 erio/codex 是两个插件：发布者不同，互不影响。'
+  identityNote: 'gemini 与 erio/gemini 是两个插件：发布者不同，互不影响。'
 }

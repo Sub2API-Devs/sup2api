@@ -21,15 +21,11 @@ const pgxModule = "github.com/jackc/" + "pgx"
 // gateway and the SDK alike.
 const pgxDir = "runtime-contract/gormpg/"
 
-// noGoDirs hold dependencies, build output, Rust or web sources.
-var noGoDirs = map[string]bool{
-	"node_modules": true, "vendor": true, "target": true,
-	"rust-bridge": true, "web-kit": true, "plugin-ui": true,
-}
+// noGoDirs hold dependencies or build output.
+var noGoDirs = map[string]bool{"node_modules": true, "vendor": true, "target": true}
 
 // No Go file of the SDK, the plugins, the gateway, the tools, the end-to-end
-// tests, protocol-codec, runtime-contract, the shared Hub modules or the Hubs
-// imports pgx but those of pgxDir,
+// tests or runtime-contract imports pgx but those of pgxDir,
 // test files, testdata and overlays included (CONTRACTS §2, "插件数据库"):
 // plugins speak GORM through Host.DB. The core has its own rule
 // ([pgx-import] in internal/store/gormguard). The sibling directories are
@@ -43,7 +39,7 @@ func TestNoPgxImports(t *testing.T) {
 	fset := token.NewFileSet()
 	seen, roots := 0, 0
 	pluginsSeen := map[string]bool{}
-	for _, dir := range []string{"sdk", "runtime-contract", "next/plugins", "next/gateway", "next/tools", "next/e2e", "next/protocol-codec", "next/subhub", "next/subhub-client", "next/hubs"} {
+	for _, dir := range []string{"sdk", "runtime-contract", "next/plugins", "next/gateway", "next/tools", "next/e2e"} {
 		root := filepath.Join(repo, dir)
 		if _, err := os.Stat(root); err != nil {
 			continue
@@ -91,8 +87,8 @@ func TestNoPgxImports(t *testing.T) {
 		t.Fatal("no Go file found")
 	case roots > 1 && seen < 100:
 		t.Fatalf("only %d Go files in the repository: the walk missed the tree", seen)
-	case roots > 1 && len(pluginsSeen) < 17:
-		t.Fatalf("only %d plugins scanned under next/plugins, want at least 17", len(pluginsSeen))
+	case roots > 1 && len(pluginsSeen) < 15:
+		t.Fatalf("only %d plugins scanned under next/plugins, want at least 15", len(pluginsSeen))
 	}
 }
 
@@ -123,21 +119,21 @@ func TestIsNestedPluginModule(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	mustWrite("codex/go.mod")
-	mustWrite("codex/internal/svc.go")
-	mustWrite("codex/codex-hub/go.mod")
-	mustWrite("codex/companions/worker/go.mod")
+	mustWrite("acme/go.mod")
+	mustWrite("acme/internal/svc.go")
+	mustWrite("acme/hub/go.mod")
+	mustWrite("acme/companions/worker/go.mod")
 
 	for _, tc := range []struct {
 		rel  string
 		want bool
 	}{
 		{".", false},
-		{"codex", false},
-		{"codex/internal", false},
-		{"codex/codex-hub", true},
-		{"codex/companions", false},
-		{"codex/companions/worker", true},
+		{"acme", false},
+		{"acme/internal", false},
+		{"acme/hub", true},
+		{"acme/companions", false},
+		{"acme/companions/worker", true},
 	} {
 		got := isNestedPluginModule(pluginsRoot, filepath.Join(pluginsRoot, filepath.FromSlash(tc.rel)))
 		if got != tc.want {

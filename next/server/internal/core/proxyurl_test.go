@@ -79,9 +79,9 @@ func TestFormatMaskedProxyURL(t *testing.T) {
 		user, masked   string
 		want           string
 	}{
-		{"http", "proxy.example.com", 10148, "", "", "http://proxy.example.com:10148"},
-		{"http", "proxy.example.com", 10148, "erio", "", "http://erio@proxy.example.com:10148"},
-		{"http", "proxy.example.com", 10148, "erio", "pa****rd", "http://erio:pa****rd@proxy.example.com:10148"},
+		{"http", "proxy.example.com", 8080, "", "", "http://proxy.example.com:8080"},
+		{"http", "proxy.example.com", 8080, "user", "", "http://user@proxy.example.com:8080"},
+		{"http", "proxy.example.com", 8080, "user", "pa****rd", "http://user:pa****rd@proxy.example.com:8080"},
 		{"socks5", "proxy.example.com", 1080, "", "pa****rd", "socks5://:pa****rd@proxy.example.com:1080"},
 		{"http", "::1", 8080, "u@x", "p#****1", "http://u%40x:p%23****1@[::1]:8080"},
 	}

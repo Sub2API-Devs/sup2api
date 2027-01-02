@@ -324,16 +324,14 @@ func TestPluginDigestHashesSharedUI(t *testing.T) {
 	}
 }
 
-// The codex plugin of this repository builds the shared UI in.
-func TestSharedUIDirOfCodex(t *testing.T) {
-	want, err := filepath.Abs(filepath.Join("..", "..", "subhub", "plugin-ui"))
+func TestSharedUIDir(t *testing.T) {
+	f := newSharedUIFixture(t)
+	f.write(demoUIFile, demoUIImport)
+	want, err := filepath.EvalSymlinks(filepath.Join(f.root, "subhub", "plugin-ui"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want, err = filepath.EvalSymlinks(want); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := sharedUIDir(filepath.Join("..", "..", "plugins", "codex")); err != nil || got != want {
+	if got, err := sharedUIDir(filepath.Join(f.root, "plugins", "demo")); err != nil || got != want {
 		t.Fatalf("%q (%v), want %q", got, err, want)
 	}
 }
