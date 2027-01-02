@@ -28,7 +28,7 @@ const zh = {
     filtered: '立即检测筛选结果',
     noAccounts: '没有账号符合搜索条件',
     queued: '已加入检测队列：{n} 项',
-    nothingQueued: '没有可入队的检测项，请检查检测总开关、账号状态开关或检测规则'
+    nothingQueued: '没有可入队的检测项，请检查检测总开关、账号状态或检测规则'
   },
   source: { account: '单账号配置', group: '分组 {name}' },
   stats: { total: '纳管总数', matched: '指纹相符', mismatched: '指纹不符', low_confidence: '置信度不足', insufficient: '样本不足', pending: '待检测' },
@@ -89,15 +89,9 @@ const zh = {
       triggerOnAdd: '新纳入规则时自动首检一次',
       triggerOnAddHint: '新增分组规则、单账号配置或新模型后，立即为新纳入的账号与模型排队检测一次。',
       autoDisable: '自动停用指纹不符账号',
-      autoDisableHint: '开启后，检测到某个模型指纹不符时自动将该账号置为自动停用；重测全部相符后自动解除。遵守账号与全局的自动停用开关，不覆盖手动停用。'
-    },
-    statuses: {
-      active: '检测「启用」状态的账号',
-      activeHint: '账号状态为启用时参与定时巡检和手动检测。',
-      disabled: '检测「禁用」状态的账号',
-      disabledHint: '管理员手动禁用的账号。关闭时不排队、不发探测。',
-      auto_disabled: '检测「自动禁用」状态的账号',
-      auto_disabledHint: '被系统自动停用的账号，如用量达到上限、到点自动启用的 Codex 账号，以及本插件因指纹不符停用的账号。关闭后这些账号不再检测，本插件做的停用也不会在重测相符后自动解除。'
+      autoDisableHint: '开启后，检测到某个模型指纹不符时自动将该账号置为自动停用。遵守账号与全局的自动停用开关，不覆盖手动停用。',
+      autoRecover: '自动恢复因模型检测停用的账号',
+      autoRecoverHint: '开启定时检测周期后，按检测周期只重测被本插件因模型不符而自动停用的账号，全部模型相符就自动启用；有任一不符、无法判定或请求失败则保持停用（定时周期关闭时不会自动重测）。关闭本开关后不再自动重测也不自动恢复。其他情况下禁用或自动禁用的账号一律不检测、不恢复。'
     },
     everyN: '每 {every}',
     schedule: {
@@ -270,7 +264,7 @@ const en: typeof zh = {
     filtered: 'Check filtered now',
     noAccounts: 'No account matches the search',
     queued: 'Queued for checking: {n}',
-    nothingQueued: 'Nothing to queue; check that verification, the account status switches and the rules cover eligible accounts'
+    nothingQueued: 'Nothing to queue; check that verification is enabled and the rules cover eligible accounts'
   },
   source: { account: 'Account override', group: 'Group {name}' },
   stats: {
@@ -338,15 +332,9 @@ const en: typeof zh = {
       triggerOnAdd: 'Check once when newly covered',
       triggerOnAddHint: 'After a new group rule, account override or model, queue one check of the accounts and models it newly covers.',
       autoDisable: 'Disable mismatched accounts automatically',
-      autoDisableHint: 'On: an account with a model whose fingerprint does not match is disabled automatically, and enabled again once a recheck matches every model. Follows the account and global automatic-disable switches and never overrides a manual disable.'
-    },
-    statuses: {
-      active: 'Check enabled accounts',
-      activeHint: 'Accounts in the enabled status join the scheduled and manual checks.',
-      disabled: 'Check disabled accounts',
-      disabledHint: 'Accounts an administrator disabled. Off: they are neither queued nor probed.',
-      auto_disabled: 'Check automatically disabled accounts',
-      auto_disabledHint: 'Accounts the system disabled, such as a Codex account at its usage limit until its window resets, and those this plugin disabled on a mismatch. Off: they are not checked, and this plugin’s disable is no longer lifted by a matching recheck.'
+      autoDisableHint: 'On: an account with a model whose fingerprint does not match is disabled automatically. Follows the account and global automatic-disable switches and never overrides a manual disable.',
+      autoRecover: 'Recover accounts disabled by model verification automatically',
+      autoRecoverHint: 'When a schedule is enabled, rechecks only accounts this plugin automatically disabled for a model mismatch on that schedule, and enables them again once every model matches; any mismatch, inconclusive result or failed request leaves them disabled (no automatic recheck runs while the schedule is off). Off: no automatic recheck or recovery. Accounts disabled manually or automatically for other reasons are neither checked nor recovered.'
     },
     everyN: 'Every {every}',
     schedule: {

@@ -31,10 +31,6 @@ export interface AccountOverride {
   verifier?: string
 }
 
-/** The account statuses the core writes; each has its own switch in account_statuses. */
-export const accountStatuses = ['active', 'disabled', 'auto_disabled'] as const
-export type AccountStatus = (typeof accountStatuses)[number]
-
 export interface ModelCheckConfig {
   enabled: boolean
   verifier: string
@@ -45,8 +41,8 @@ export interface ModelCheckConfig {
   cron: string
   trigger_on_add: boolean
   auto_disable_on_mismatch: boolean
-  /** Whether accounts of each status are verified (queued and probed). */
-  account_statuses: Record<AccountStatus, boolean>
+  /** Periodically recheck and re-enable accounts this plugin disabled for a mismatch. */
+  auto_recover_disabled: boolean
   groups: GroupRule[]
   accounts: Record<string, AccountOverride>
 }
@@ -607,19 +603,40 @@ export const defaultConfig = (): ModelCheckConfig => ({
   cron: '',
   trigger_on_add: false,
   auto_disable_on_mismatch: false,
-  // As before the setting: an automatic disable is verified still, so that the plugin can lift its own.
-  account_statuses: { active: true, disabled: false, auto_disabled: true },
+  auto_recover_disabled: true,
   groups: [],
   accounts: {}
 })
 
-/** A configuration as the plugin may answer it, with the fields it left out. */
-export const normalizeConfig = (c: Partial<ModelCheckConfig> | null | undefined): ModelCheckConfig => {
-  const out = { ...defaultConfig(), ...(c ?? {}) }
-  out.groups = (out.groups ?? []).map(g => ({ ...g, account_ids: g.account_ids ?? [], models: g.models ?? [] }))
-  out.accounts = out.accounts ?? {}
-  out.account_statuses = { ...defaultConfig().account_statuses, ...(out.account_statuses ?? {}) }
-  return out
+// Removal condition for the legacy account_statuses fallback below: delete once
+// every environment has upgraded to 0.3.10, saved its configuration at least
+// once, and will no longer roll back to 0.3.9 (CONTRACTS §164.17).
+type RawConfig = Partial<ModelCheckConfig> & {
+  rounds?: unknown
+  account_statuses?: { active?: boolean; disabled?: boolean; auto_disabled?: boolean } | null
+}
+
+/** A configuration as the plugin (including an older node during a rolling upgrade) may answer it. */
+export const normalizeConfig = (c: RawConfig | null | undefined): ModelCheckConfig => {
+  const base = defaultConfig()
+  const autoRecover =
+    typeof c?.auto_recover_disabled === 'boolean'
+      ? c.auto_recover_disabled
+      : typeof c?.account_statuses?.auto_disabled === 'boolean'
+        ? c.account_statuses.auto_disabled
+        : base.auto_recover_disabled
+  return {
+    enabled: typeof c?.enabled === 'boolean' ? c.enabled : base.enabled,
+    verifier: c?.verifier ?? base.verifier,
+    schedule_mode: c?.schedule_mode ?? base.schedule_mode,
+    every: c?.every ?? base.every,
+    cron: c?.cron ?? base.cron,
+    trigger_on_add: typeof c?.trigger_on_add === 'boolean' ? c.trigger_on_add : base.trigger_on_add,
+    auto_disable_on_mismatch: typeof c?.auto_disable_on_mismatch === 'boolean' ? c.auto_disable_on_mismatch : base.auto_disable_on_mismatch,
+    auto_recover_disabled: autoRecover,
+    groups: (c?.groups ?? []).map(g => ({ ...g, account_ids: g.account_ids ?? [], models: g.models ?? [] })),
+    accounts: c?.accounts ?? {}
+  }
 }
 
 /** The schedule as one select value: 'off', 'cron' or an `every` duration. */

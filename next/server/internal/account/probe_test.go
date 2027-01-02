@@ -302,7 +302,7 @@ func TestListInspectableAccounts(t *testing.T) {
 		t.Fatalf("accounts: %v", out.GetAccounts())
 	}
 	c := byID[codex]
-	if c.GetPluginKey() != "codex" || c.GetType() != "oauth" || c.GetStatus() != "active" || !slices.Equal(c.GetGroupIds(), []int64{g1, g2}) ||
+	if c.GetPluginKey() != "codex" || c.GetType() != "oauth" || c.GetStatus() != "active" || c.GetAutoDisabledSource() != "" || !slices.Equal(c.GetGroupIds(), []int64{g1, g2}) ||
 		len(c.GetModels()) != 0 || !slices.Equal(c.GetDefaultModels(), []string{"gpt-5", "gpt-image-2"}) ||
 		!slices.Equal(c.GetNativeProtocols(), []string{"openai.responses"}) || !slices.Equal(c.GetNonInspectableModels(), []string{"gpt-image-2"}) {
 		t.Fatalf("codex account: %v", c)
@@ -319,6 +319,253 @@ func TestListInspectableAccounts(t *testing.T) {
 		if strings.Contains(string(raw), secret) {
 			t.Fatalf("%q leaked: %s", secret, raw)
 		}
+	}
+}
+
+// SetInspectedAccountAutoState stamps auto_disabled_source = pluginKey on
+// ACTION_DISABLE (keeping "<pluginKey>: " on status_reason for rollback),
+// lifts by status='auto_disabled' AND auto_disabled_source=pluginKey on
+// ACTION_CLEAR without matching status_reason, stops recovering once a manual
+// disable, usage limit or failure policy overwrites the source, and preserves
+// the source across a usage-limit deferral and handover; ListInspectableAccounts
+// reports auto_disabled_source without exposing status_reason.
+func TestInspectedAccountAutoDisabledSourceAndDeferredHandover(t *testing.T) {
+	pe := setupProbe(t)
+	ctx := context.Background()
+	disable := pluginv1.AccountAutomaticState_ACTION_DISABLE
+	clear := pluginv1.AccountAutomaticState_ACTION_CLEAR
+
+	setInspected := func(caller string, id int64, action pluginv1.AccountAutomaticState_Action, reason string) *pluginv1.SetAccountAutomaticStateResponse {
+		t.Helper()
+		out, err := pe.svc.SetInspectedAccountAutoState(ctx, caller, &pluginv1.SetInspectedAccountAutoStateRequest{
+			AccountId: id, Action: action, Reason: reason,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	rowState := func(id int64) string {
+		return strings.Join(pe.accountRow(id, "status", "auto_disabled_source", "status_reason"), "|")
+	}
+	listSources := func() (*pluginv1.ListInspectableAccountsResponse, map[int64]*pluginv1.InspectableAccount) {
+		t.Helper()
+		out, err := pe.svc.ListInspectableAccounts(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := map[int64]*pluginv1.InspectableAccount{}
+		for _, a := range out.GetAccounts() {
+			m[a.GetId()] = a
+		}
+		return out, m
+	}
+
+	// 1. DISABLE writes auto_disabled_source = "modelcheck" and prefixes reason.
+	own := pe.account("codex", "oauth", probeKey, "")
+	if out := setInspected("modelcheck", own, disable, "secret-mismatch-reason"); !out.GetChanged() ||
+		rowState(own) != "auto_disabled|modelcheck|modelcheck: secret-mismatch-reason" {
+		t.Fatalf("disable own: %v %s", out, rowState(own))
+	}
+
+	// 2. CLEAR judges strictly by status='auto_disabled' AND auto_disabled_source=pluginKey,
+	// never by status_reason prefix:
+	//   - reason without prefix + source='modelcheck' IS cleared;
+	//   - reason starting with 'modelcheck: ' + source='' (failure policy / old write) is NOT cleared.
+	noPrefixOwn := pe.account("codex", "oauth", probeKey, "")
+	setInspected("modelcheck", noPrefixOwn, disable, "mismatch")
+	tx, err := pe.db.SQL.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(ctx, `SELECT set_config('sup2api.auto_disabled_source', 'written', true)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE accounts SET status_reason = 'plain reason without prefix', auto_disabled_source = 'modelcheck' WHERE id = $1`, noPrefixOwn); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if out := setInspected("modelcheck", noPrefixOwn, clear, ""); !out.GetChanged() || rowState(noPrefixOwn) != "active||" {
+		t.Fatalf("clear by source without reason prefix failed: %v %s", out, rowState(noPrefixOwn))
+	}
+
+	prefixWithoutSource := pe.account("codex", "oauth", probeKey, `status = 'auto_disabled', status_reason = 'modelcheck: lookalike without source'`)
+	if out := setInspected("modelcheck", prefixWithoutSource, clear, ""); out.GetChanged() ||
+		rowState(prefixWithoutSource) != "auto_disabled||modelcheck: lookalike without source" {
+		t.Fatalf("clear must not match reason prefix when source is empty: %v %s", out, rowState(prefixWithoutSource))
+	}
+
+	// 3. Overwritten disables change auto_disabled_source and are no longer recovered:
+	//   (a) overwritten by manual disable;
+	//   (b) overwritten by usage_limit;
+	//   (c) overwritten by failure policy (ApplyAccountAutomaticState).
+	overManual := pe.account("codex", "oauth", probeKey, "")
+	overLimit := pe.account("codex", "oauth", probeKey, "")
+	overPolicy := pe.account("codex", "oauth", probeKey, "")
+	otherPlugin := pe.account("codex", "oauth", probeKey, "")
+	for _, id := range []int64{overManual, overLimit, overPolicy} {
+		setInspected("modelcheck", id, disable, "initial mismatch")
+	}
+	setInspected("otherprobe", otherPlugin, disable, "other plugin disable")
+
+	// (a) Manual disable via PATCH -> trigger clears auto_disabled_source to ''.
+	if code, body := pe.do("PATCH", "/accounts/"+itoa(overManual), map[string]any{"status": "disabled", "schedulable": false}); code != 200 {
+		t.Fatalf("PATCH disabled: %d %s", code, body)
+	}
+	// (b) Re-enabled then disabled by usage_limit -> auto_disabled_source = 'usage_limit'.
+	if code, body := pe.do("PATCH", "/accounts/"+itoa(overLimit), map[string]any{"status": "active", "schedulable": true}); code != 200 {
+		t.Fatalf("PATCH active: %d %s", code, body)
+	}
+	pe.exec1(`INSERT INTO usage_logs (request_id, user_id, api_key_id, group_id, account_id, protocol, endpoint, status_code, success,
+		total_cost, billing_status, billing_detail, rate_multiplier, input_tokens, output_tokens)
+		VALUES ('u-over', 1, 1, 1, $1, 'openai.responses', '/v1/responses', 200, true, 10, 'billed', '{"cost":"10"}', 1, 10, 10) RETURNING id`, overLimit)
+	if err := foldUsage(ctx, pe.db.Gorm); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := pe.do("PUT", "/accounts/"+itoa(overLimit)+"/usage-limit", map[string]any{
+		"enabled": true, "amount": "5", "period": "none", "period_count": 1, "timezone": "UTC",
+	}); code != 200 {
+		t.Fatalf("PUT usage-limit: %d %s", code, body)
+	}
+	// (c) Overwritten by failure policy (unlimited automatic disable) -> auto_disabled_source = ''.
+	if _, err := pe.svc.ApplyAccountAutomaticState(ctx, overPolicy, &pluginv1.AccountAutomaticState{
+		Action: disable, Reason: "failure policy: token revoked",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	resp, byID := listSources()
+	wantSource := map[int64]string{
+		own:                 "modelcheck",
+		overManual:          "",
+		overLimit:           "usage_limit",
+		overPolicy:          "",
+		otherPlugin:         "otherprobe",
+		prefixWithoutSource: "",
+	}
+	for id, w := range wantSource {
+		if got := byID[id].GetAutoDisabledSource(); got != w {
+			t.Fatalf("account %d (status=%s): auto_disabled_source = %q, want %q", id, byID[id].GetStatus(), got, w)
+		}
+	}
+	raw, _ := json.Marshal(resp)
+	for _, reasonText := range []string{"secret-mismatch-reason", "token revoked", "lookalike"} {
+		if strings.Contains(string(raw), reasonText) {
+			t.Fatalf("reason text %q leaked in ListInspectableAccounts: %s", reasonText, raw)
+		}
+	}
+
+	// None of the overwritten or other-plugin accounts can be cleared by modelcheck,
+	// nor can another platform plugin's SetAccountAutomaticState lift modelcheck's disable.
+	for _, id := range []int64{overManual, overLimit, overPolicy, otherPlugin} {
+		before := rowState(id)
+		if out := setInspected("modelcheck", id, clear, ""); out.GetChanged() || rowState(id) != before {
+			t.Fatalf("modelcheck CLEAR must not touch account %d: got %v %s, want %s", id, out, rowState(id), before)
+		}
+	}
+	if out, err := pe.svc.ApplyPluginAccountAutomaticState(ctx, "codex", own, &pluginv1.AccountAutomaticState{Action: clear}); err != nil || out.GetChanged() ||
+		byID[own].GetAutoDisabledSource() != "modelcheck" {
+		t.Fatalf("platform plugin CLEAR must not lift modelcheck disable: %v %v %s", out, err, rowState(own))
+	}
+
+	// 4. Deferred handover under usage_limit:
+	// Account overLimit is currently disabled by a lifetime usage limit ('usage_limit').
+	// modelcheck disables it -> held back with deferred_auto_disable_source = 'modelcheck';
+	// raising the limit hands the account over with auto_disabled_source = 'modelcheck',
+	// after which modelcheck's CLEAR recovers it to 'active'.
+	setInspected("modelcheck", overLimit, disable, "mismatch while limited")
+	if got := strings.Join(pe.accountRow(overLimit, "status", "auto_disabled_source", "deferred_auto_disable::text", "deferred_auto_disable_source"), "|"); got != "auto_disabled|usage_limit|true|modelcheck" {
+		t.Fatalf("while held back by usage_limit: %s", got)
+	}
+	if _, byID = listSources(); byID[overLimit].GetAutoDisabledSource() != "usage_limit" {
+		t.Fatalf("while limited, exposed source = %q", byID[overLimit].GetAutoDisabledSource())
+	}
+
+	// Raise the limit so usage_limit lets go -> handover restores source='modelcheck'!
+	if code, body := pe.do("PUT", "/accounts/"+itoa(overLimit)+"/usage-limit", map[string]any{
+		"enabled": true, "amount": "100", "period": "none", "period_count": 1, "timezone": "UTC",
+	}); code != 200 {
+		t.Fatalf("raise usage-limit: %d %s", code, body)
+	}
+	if got := strings.Join(pe.accountRow(overLimit, "status", "auto_disabled_source", "status_reason", "deferred_auto_disable::text", "deferred_auto_disable_source"), "|"); got != "auto_disabled|modelcheck|modelcheck: mismatch while limited|false|" {
+		t.Fatalf("after usage_limit handover: %s", got)
+	}
+	if _, byID = listSources(); byID[overLimit].GetAutoDisabledSource() != "modelcheck" {
+		t.Fatalf("after handover, exposed source = %q, want modelcheck", byID[overLimit].GetAutoDisabledSource())
+	}
+	if out := setInspected("modelcheck", overLimit, clear, ""); !out.GetChanged() || rowState(overLimit) != "active||" {
+		t.Fatalf("recover after deferred handover failed: %v %s", out, rowState(overLimit))
+	}
+
+	// 5. Reverse cases: an inspecting plugin's ACTION_DISABLE never overwrites
+	// an active auto_disabled state from another source (failure policy '' or
+	// another plugin, whether timed or unlimited), nor a still-running deferred
+	// disable from another source under usage_limit.
+	policyFirst := pe.account("codex", "oauth", probeKey, "")
+	if _, err := pe.svc.ApplyAccountAutomaticState(ctx, policyFirst, &pluginv1.AccountAutomaticState{
+		Action: disable, Reason: "failure policy: 429 cooldown", Release: &pluginv1.AccountAutomaticState_DurationSeconds{DurationSeconds: 3600},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	policySnap := strings.Join(pe.accountRow(policyFirst, "status", "auto_disabled_source", "status_reason", "COALESCE(auto_disabled_until::text, '')"), "|")
+	if out := setInspected("modelcheck", policyFirst, disable, "mismatch during check"); out.GetChanged() ||
+		strings.Join(pe.accountRow(policyFirst, "status", "auto_disabled_source", "status_reason", "COALESCE(auto_disabled_until::text, '')"), "|") != policySnap {
+		t.Fatalf("modelcheck DISABLE overwrote failure policy disable: %v (before=%s)", out, policySnap)
+	}
+	if out := setInspected("modelcheck", otherPlugin, disable, "mismatch on other plugin's disable"); out.GetChanged() ||
+		rowState(otherPlugin) != "auto_disabled|otherprobe|otherprobe: other plugin disable" {
+		t.Fatalf("modelcheck DISABLE overwrote otherprobe disable: %v %s", out, rowState(otherPlugin))
+	}
+
+	// Deferred reverse case under both lifetime and timed usage_limit:
+	// while a deferred disable from failure policy (source='') is still running,
+	// modelcheck's DISABLE leaves it untouched; once expired, modelcheck may record its own.
+	for _, period := range []string{"none", "day"} {
+		limAcct := pe.account("codex", "oauth", probeKey, "")
+		pe.exec1(`INSERT INTO usage_logs (request_id, user_id, api_key_id, group_id, account_id, protocol, endpoint, status_code, success,
+			total_cost, billing_status, billing_detail, rate_multiplier, input_tokens, output_tokens)
+			VALUES ($1, 1, 1, 1, $2, 'openai.responses', '/v1/responses', 200, true, 10, 'billed', '{"cost":"10"}', 1, 10, 10) RETURNING id`,
+			"u-def-"+period, limAcct)
+		if err := foldUsage(ctx, pe.db.Gorm); err != nil {
+			t.Fatal(err)
+		}
+		if code, body := pe.do("PUT", "/accounts/"+itoa(limAcct)+"/usage-limit", map[string]any{
+			"enabled": true, "amount": "5", "period": period, "period_count": 1, "timezone": "UTC",
+		}); code != 200 {
+			t.Fatalf("PUT usage-limit (%s): %d %s", period, code, body)
+		}
+		// Failure policy records a shorter (60s) deferred disable under the usage limit.
+		if _, err := pe.svc.ApplyAccountAutomaticState(ctx, limAcct, &pluginv1.AccountAutomaticState{
+			Action: disable, Reason: "failure policy: upstream ban", Release: &pluginv1.AccountAutomaticState_DurationSeconds{DurationSeconds: 60},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		defCols := []string{"status", "auto_disabled_source", "deferred_auto_disable::text", "deferred_auto_disable_source", "deferred_auto_disable_reason", "COALESCE(deferred_auto_disabled_until::text, '')"}
+		defSnap := strings.Join(pe.accountRow(limAcct, defCols...), "|")
+		if !strings.HasPrefix(defSnap, "auto_disabled|usage_limit|true||failure policy: upstream ban|") {
+			t.Fatalf("expected running policy deferred disable (%s), got %s", period, defSnap)
+		}
+		if out := setInspected("modelcheck", limAcct, disable, "mismatch while policy deferred"); out.GetChanged() ||
+			strings.Join(pe.accountRow(limAcct, defCols...), "|") != defSnap {
+			t.Fatalf("modelcheck DISABLE overwrote running policy deferred disable (%s): %v (before=%s)", period, out, defSnap)
+		}
+		if period == "none" {
+			// Once the other source's deferred disable has expired, modelcheck can record its deferred disable.
+			pe.exec1(`UPDATE accounts SET deferred_auto_disabled_until = now() - interval '1 minute' WHERE id = $1 RETURNING id`, limAcct)
+			setInspected("modelcheck", limAcct, disable, "mismatch after policy deferred expired")
+			if got := strings.Join(pe.accountRow(limAcct, "deferred_auto_disable::text", "deferred_auto_disable_source", "deferred_auto_disable_reason"), "|"); got != "true|modelcheck|modelcheck: mismatch after policy deferred expired" {
+				t.Fatalf("after expired deferred disable: %s", got)
+			}
+		}
+	}
+
+	// Reserved source "usage_limit" cannot be impersonated as a pluginKey.
+	if _, err := pe.svc.SetInspectedAccountAutoState(ctx, "usage_limit", &pluginv1.SetInspectedAccountAutoStateRequest{
+		AccountId: own, Action: disable, Reason: "x",
+	}); core.AsError(err).Code != "invalid_argument" {
+		t.Fatalf("usage_limit pluginKey should be rejected: %v", err)
 	}
 }
 

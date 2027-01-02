@@ -902,15 +902,15 @@ func (s *Service) enforceUsageLimit(ctx context.Context, c usageCandidate, st *U
 func (s *Service) writeUsageLimitState(ctx context.Context, c usageCandidate, ch automaticChange) error {
 	changed := false
 	err := s.d.DB.Tx(ctx, func(tx *gorm.DB) error {
-		var status, reason, source, deferredReason string
+		var status, reason, source, deferredReason, deferredSource string
 		var until, deferredUntil, saved, waived *time.Time
 		var deferred bool
 		var now time.Time
 		g := store.G(ctx, tx)
 		err := g.Model(&model.Account{}).Select(`status, status_reason, auto_disabled_source, auto_disabled_until,
-				deferred_auto_disable, deferred_auto_disable_reason, deferred_auto_disabled_until, clock_timestamp()`).
+				deferred_auto_disable, deferred_auto_disable_reason, deferred_auto_disable_source, deferred_auto_disabled_until, clock_timestamp()`).
 			Where("id = ? AND deleted_at IS NULL", c.id).Clauses(store.ForUpdate()).Row().
-			Scan(&status, &reason, &source, &until, &deferred, &deferredReason, &deferredUntil, &now)
+			Scan(&status, &reason, &source, &until, &deferred, &deferredReason, &deferredSource, &deferredUntil, &now)
 		if store.IsNoRows(err) {
 			return nil
 		}
@@ -930,7 +930,7 @@ func (s *Service) writeUsageLimitState(ctx context.Context, c usageCandidate, ch
 		}
 		running := deferred && (deferredUntil == nil || deferredUntil.After(now))
 		if running && (ch.to == "active" || ch.until != nil && (deferredUntil == nil || deferredUntil.After(*ch.until))) {
-			ch.to, ch.reason, ch.until, ch.source, ch.eventReason = "auto_disabled", deferredReason, deferredUntil, "", ""
+			ch.to, ch.reason, ch.until, ch.source, ch.eventReason = "auto_disabled", deferredReason, deferredUntil, deferredSource, ""
 			ch.audit = map[string]any{"deferred_disable": true}
 		}
 		changed = true

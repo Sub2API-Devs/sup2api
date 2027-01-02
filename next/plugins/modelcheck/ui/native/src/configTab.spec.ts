@@ -68,19 +68,25 @@ describe('ConfigTab', () => {
     expect(w.find('[data-testid="mc-save"]').exists()).toBe(false)
   })
 
-  it('saves the account status switches, defaulting a configuration without them', async () => {
+  it('saves the automatic-recovery switch and migrates legacy account_statuses without writing them back', async () => {
     const { w, api } = await mountTab()
-    const sw = (label: string) => byLabel(w, 'SSwitch', label)
-    expect([sw('Check enabled accounts'), sw('Check disabled accounts'), sw('Check automatically disabled accounts')].map((x) => x.props('modelValue'))).toEqual([true, false, true])
-    sw('Check disabled accounts').vm.$emit('update:modelValue', true)
-    sw('Check automatically disabled accounts').vm.$emit('update:modelValue', false)
+    expect(w.find('[data-testid="mc-status-active"]').exists()).toBe(false)
+    expect(w.find('[data-testid="mc-status-disabled"]').exists()).toBe(false)
+    expect(w.find('[data-testid="mc-status-auto_disabled"]').exists()).toBe(false)
+    const sw = byLabel(w, 'SSwitch', 'Recover accounts disabled by model verification automatically')
+    expect(sw.props('modelValue')).toBe(true)
+    sw.vm.$emit('update:modelValue', false)
     await flushPromises()
     await w.get('[data-testid="mc-save"]').trigger('click')
     await flushPromises()
-    expect(api.put.mock.calls[0][1].config.account_statuses).toEqual({ active: true, disabled: true, auto_disabled: false })
+    const savedCfg = api.put.mock.calls[0][1].config as Record<string, unknown>
+    expect(savedCfg.auto_recover_disabled).toBe(false)
+    expect('account_statuses' in savedCfg).toBe(false)
     const { normalizeConfig } = await import('./host')
-    expect(normalizeConfig({ enabled: true }).account_statuses).toEqual({ active: true, disabled: false, auto_disabled: true })
-    expect(normalizeConfig({ account_statuses: { active: false } as never }).account_statuses).toEqual({ active: false, disabled: false, auto_disabled: true })
+    expect(normalizeConfig({ enabled: true }).auto_recover_disabled).toBe(true)
+    expect(normalizeConfig({ account_statuses: { active: false, disabled: true, auto_disabled: true } }).auto_recover_disabled).toBe(true)
+    expect(normalizeConfig({ account_statuses: { active: true, disabled: false, auto_disabled: false } }).auto_recover_disabled).toBe(false)
+    expect('account_statuses' in normalizeConfig({ account_statuses: { auto_disabled: false } })).toBe(false)
   })
 
   it('lists a period the console does not offer as is', async () => {
