@@ -17,7 +17,7 @@ import (
 	"sync"
 	"time"
 
-	rc "github.com/Sub2API-Devs/sup2api/next/runtime-contract"
+	rc "github.com/Sub2API-Devs/sup2api/runtime-contract"
 )
 
 type Spec struct {
@@ -190,24 +190,27 @@ var inheritedEnv = append([]string{
 	"SUB2API_BOOTSTRAP_ADMIN_EMAIL", "SUB2API_BOOTSTRAP_ADMIN_PASSWORD",
 	"SUB2API_GATEWAY_ALLOW_PRIVATE_UPSTREAM", "SUB2API_TRUSTED_PROXIES", "SUB2API_PG_MAX_CONNS", "SUB2API_BILLING_WORKERS", "SUB2API_BILLING_QUEUE",
 	"SUB2API_BILLING_BREAKER_FAILURES", "SUB2API_BILLING_BREAKER_PROBE",
-	"SUB2API_PLUGIN_DIR", "SUB2API_PLUGIN_DEV_MODE", "SUB2API_PLUGIN_ALLOW_UNSIGNED",
-	"SUB2API_PLUGIN_VERIFY_SIGNATURES", "SUB2API_PLUGIN_OFFICIAL_KEYS", "SUB2API_BUILTIN_TRUST_KEY",
+	"SUB2API_PLUGIN_DIR", "SUB2API_PLUGIN_DEV_MODE",
 	"SUB2API_PLUGIN_STRICT_NETWORK", "SUB2API_PLUGIN_SECCOMP", "SUB2API_PLUGIN_LANDLOCK",
 	"SUB2API_PLUGIN_MAX_PACKAGE_BYTES", "SUB2API_PLUGIN_MAX_MEMORY_MB",
 	"SUB2API_PLUGIN_EGRESS_ALLOW_PRIVATE", "SUB2API_PLUGIN_RUN_DIR", "SUB2API_MARKET_BASE_URL", "SUB2API_MARKET_ALLOW_HTTP",
 }, legacyCoreEnv...)
 
-// legacyCoreEnv is read only by cores before 0.1.304, which this shell still
-// starts: the shell is replaced independently of the core, so a cluster that
-// takes this shell first keeps running its 0.1.303 core under it until the
-// core is redeployed. SUB2API_PLUGIN_DB_ROLE_ISOLATION=false is how such a
-// core runs on a database user without CREATEROLE; without it the old core
-// turns role isolation back on and its db.schema plugins fail to start.
-// Cores from 0.1.304 ignore it: every plugin with a database has its own
-// identity and the core's user needs CREATEROLE (CONTRACTS §130, plugin
-// database isolation). Delete it in the first shell release after every
-// cluster runs core 0.1.304 or later.
-var legacyCoreEnv = []string{"SUB2API_PLUGIN_DB_ROLE_ISOLATION"}
+// legacyCoreEnv are variables read only by older cores that this shell may
+// still supervise during a rolling upgrade or rollback:
+//   - SUB2API_PLUGIN_DB_ROLE_ISOLATION: cores before 0.1.304 (CONTRACTS §130).
+//   - SUB2API_PLUGIN_ALLOW_UNSIGNED, SUB2API_PLUGIN_VERIFY_SIGNATURES,
+//     SUB2API_PLUGIN_OFFICIAL_KEYS, SUB2API_BUILTIN_TRUST_KEY: cores before
+//     0.3.38 verified plugin signatures; 0.3.38+ ignores them and logs once.
+//     Delete after every cluster runs core 0.3.38 or later and can no longer
+//     roll back to <0.3.38.
+var legacyCoreEnv = []string{
+	"SUB2API_PLUGIN_DB_ROLE_ISOLATION",
+	"SUB2API_PLUGIN_ALLOW_UNSIGNED",
+	"SUB2API_PLUGIN_VERIFY_SIGNATURES",
+	"SUB2API_PLUGIN_OFFICIAL_KEYS",
+	"SUB2API_BUILTIN_TRUST_KEY",
+}
 
 // coreEnvironment builds a core's environment: the allowlisted part of the
 // inherited environment, then the explicit entries (which win, being last).

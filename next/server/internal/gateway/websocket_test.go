@@ -20,12 +20,12 @@ import (
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/observation"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/account"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/snapshot"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/sdk/observation"
 )
 
 const (
@@ -1515,10 +1515,29 @@ func TestWebSocketUnauthorizedDropsTheUpstream(t *testing.T) {
 // serve the WebSocket upgrade (core.UpstreamWebSocketer).
 type gatedWSPlatform struct {
 	*wsPlatform
-	can atomic.Bool
+	can   atomic.Bool
+	asked atomic.Int64 // calls of UpstreamWebSocket
 }
 
-func (p *gatedWSPlatform) UpstreamWebSocket() bool { return p.can.Load() }
+func (p *gatedWSPlatform) UpstreamWebSocket() bool {
+	p.asked.Add(1)
+	return p.can.Load()
+}
+
+// awaitUpstreamEnd waits until c's native session has noticed that its
+// upstream connection ended, which is a moment after the upstream closed it
+// (a turn sent in between fails, CONTRACTS §142.3). Only then does a message
+// make the session ask whether the type still serves natively
+// (nativeRouteGone); the messages sent here start no turn.
+func (p *gatedWSPlatform) awaitUpstreamEnd(c *wsClient) {
+	c.t.Helper()
+	asked := p.asked.Load()
+	waitFor(c.t, func() bool {
+		c.sendRaw("{}")
+		c.until("error")
+		return p.asked.Load() > asked
+	})
+}
 
 // A type declaring platform.websocket.v1 whose bridge cannot dial a
 // WebSocket now is as if it did not declare the endpoint; it is native

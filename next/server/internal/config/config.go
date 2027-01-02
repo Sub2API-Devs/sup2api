@@ -11,9 +11,9 @@ import (
 	"strings"
 	"time"
 
-	rc "github.com/Sub2API-Devs/sup2api/next/runtime-contract"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
+	rc "github.com/Sub2API-Devs/sup2api/runtime-contract"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
 // SensitiveEnv are the variables Load reads that carry secrets (database and
@@ -131,17 +131,14 @@ func readUpdaterToken() (string, error) {
 }
 
 type PluginConfig struct {
-	DataDir          string   // SUB2API_PLUGIN_DIR, default "/var/lib/sub2api/plugins"
-	DevMode          bool     // SUB2API_PLUGIN_DEV_MODE: allow non-Linux, no sandbox
-	AllowUnsigned    bool     // SUB2API_PLUGIN_ALLOW_UNSIGNED
-	VerifySignatures bool     // SUB2API_PLUGIN_VERIFY_SIGNATURES, default true
-	OfficialRootKeys []string // SUB2API_PLUGIN_OFFICIAL_KEYS: comma separated "keyId=base64pub"
-	StrictNetwork    bool     // SUB2API_PLUGIN_STRICT_NETWORK, default true on linux
-	Seccomp          bool     // SUB2API_PLUGIN_SECCOMP, default true on linux
-	MaxPackageBytes  int64    // SUB2API_PLUGIN_MAX_PACKAGE_BYTES, default rc.PluginPackageMaxBytes (64 MiB)
-	MaxMemoryMB      int      // SUB2API_PLUGIN_MAX_MEMORY_MB, node cap on per-plugin memory; default 0 = no cap
-	Landlock         bool     // SUB2API_PLUGIN_LANDLOCK: Landlock (files, unix sockets, signals), default true on linux (CONTRACTS §43.8)
-	MarketBaseURL    string   // SUB2API_MARKET_BASE_URL: base of the official store's channel indexes, "" = its GitHub repository; local markets of test stacks only (CONTRACTS §137.6)
+	DataDir         string // SUB2API_PLUGIN_DIR, default "/var/lib/sub2api/plugins"
+	DevMode         bool   // SUB2API_PLUGIN_DEV_MODE: allow non-Linux, no sandbox
+	StrictNetwork   bool   // SUB2API_PLUGIN_STRICT_NETWORK, default true on linux
+	Seccomp         bool   // SUB2API_PLUGIN_SECCOMP, default true on linux
+	MaxPackageBytes int64  // SUB2API_PLUGIN_MAX_PACKAGE_BYTES, default rc.PluginPackageMaxBytes (64 MiB)
+	MaxMemoryMB     int    // SUB2API_PLUGIN_MAX_MEMORY_MB, node cap on per-plugin memory; default 0 = no cap
+	Landlock        bool   // SUB2API_PLUGIN_LANDLOCK: Landlock (files, unix sockets, signals), default true on linux (CONTRACTS §43.8)
+	MarketBaseURL   string // SUB2API_MARKET_BASE_URL: base of the official store's channel indexes, "" = its GitHub repository; local markets of test stacks only (CONTRACTS §137.6)
 	// MarketAllowHTTP accepts http:// market sources and package URLs
 	// besides https:// (SUB2API_MARKET_ALLOW_HTTP, default false): local
 	// markets of test stacks and development only (CONTRACTS §136).
@@ -259,8 +256,6 @@ func Load(goos string) (*Config, error) {
 	p := &c.Plugins
 	p.DataDir = env("SUB2API_PLUGIN_DIR", "/var/lib/sub2api/plugins")
 	p.DevMode = boolEnv("SUB2API_PLUGIN_DEV_MODE", false)
-	p.AllowUnsigned = boolEnv("SUB2API_PLUGIN_ALLOW_UNSIGNED", false)
-	p.VerifySignatures = boolEnv("SUB2API_PLUGIN_VERIFY_SIGNATURES", true)
 	p.StrictNetwork = boolEnv("SUB2API_PLUGIN_STRICT_NETWORK", linux)
 	p.Seccomp = boolEnv("SUB2API_PLUGIN_SECCOMP", linux)
 	p.Landlock = boolEnv("SUB2API_PLUGIN_LANDLOCK", linux)
@@ -268,30 +263,6 @@ func Load(goos string) (*Config, error) {
 	p.EgressAllowPrivate = boolEnv("SUB2API_PLUGIN_EGRESS_ALLOW_PRIVATE", false)
 	p.loadMarket()
 	p.BuiltinDir = env("SUB2API_BUILTIN_PLUGIN_DIR", "/opt/sub2api/builtin")
-	if s := os.Getenv("SUB2API_PLUGIN_OFFICIAL_KEYS"); s != "" {
-		for _, k := range strings.Split(s, ",") {
-			if k = strings.TrimSpace(k); k != "" {
-				p.OfficialRootKeys = append(p.OfficialRootKeys, k)
-			}
-		}
-	}
-	// The key that signed the built-in packages of this core is always
-	// trusted as official: SUB2API_BUILTIN_TRUST_KEY ("keyId=base64pub") when
-	// set, otherwise builtin/trust.pub + trust.keyid shipped next to the
-	// packages (every image and release bundle carries them, so gateway-managed
-	// cores need no extra configuration).
-	if k := builtinTrustKey(p.BuiltinDir); k != "" {
-		id, _, _ := strings.Cut(k, "=")
-		dup := false
-		for _, have := range p.OfficialRootKeys {
-			if hid, _, _ := strings.Cut(have, "="); hid == id {
-				dup = true
-			}
-		}
-		if !dup {
-			p.OfficialRootKeys = append(p.OfficialRootKeys, k)
-		}
-	}
 	if p.MaxPackageBytes, err = int64Env("SUB2API_PLUGIN_MAX_PACKAGE_BYTES", rc.PluginPackageMaxBytes); err != nil {
 		return nil, err
 	}
@@ -389,26 +360,23 @@ func int64Env(k string, def int64) (int64, error) {
 	return n, nil
 }
 
-// builtinTrustKey returns "keyId=base64pub" for the key that signed the
-// built-in plugin packages in dir, or "" when neither the environment nor the
-// directory names one.
-func builtinTrustKey(dir string) string {
-	if k := strings.TrimSpace(os.Getenv("SUB2API_BUILTIN_TRUST_KEY")); k != "" {
-		return k
-	}
-	pub, err := os.ReadFile(filepath.Join(dir, "trust.pub"))
-	if err != nil {
-		return ""
-	}
-	key := strings.Join(strings.Fields(string(pub)), "")
-	if key == "" {
-		return ""
-	}
-	id := "sub2api-dev"
-	if b, err := os.ReadFile(filepath.Join(dir, "trust.keyid")); err == nil {
-		if v := strings.Join(strings.Fields(string(b)), ""); v != "" {
-			id = v
+// deprecatedPluginEnv are plugin signature environment variables removed in
+// 0.3.38. Deployments that still carry them start normally and log once.
+var deprecatedPluginEnv = []string{
+	"SUB2API_PLUGIN_OFFICIAL_KEYS",
+	"SUB2API_BUILTIN_TRUST_KEY",
+	"SUB2API_PLUGIN_ALLOW_UNSIGNED",
+	"SUB2API_PLUGIN_VERIFY_SIGNATURES",
+}
+
+// DeprecatedPluginEnv returns the names of removed plugin signature
+// environment variables that are non-empty in the process environment.
+func DeprecatedPluginEnv() []string {
+	var set []string
+	for _, name := range deprecatedPluginEnv {
+		if strings.TrimSpace(os.Getenv(name)) != "" {
+			set = append(set, name)
 		}
 	}
-	return id + "=" + key
+	return set
 }

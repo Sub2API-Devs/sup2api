@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# deploy.sh [branch]  -  run ON the server (e.g. ssh ovh 'bash -s' < deploy.sh)
+# deploy.sh [branch]  -  run ON the server (e.g. ssh my-server 'bash -s' < deploy.sh)
 #
-# Pulls the code from GitHub into ~/sup2api/src (sparse: next/ only), creates
+# Pulls the code from GitHub into ~/sup2api/src (sparse: next/ and the
+# modules beside it), creates
 # ~/sup2api/.env with random secrets on the first run, then builds and starts
 # the "sup2api" compose project and waits for /healthz.
 #
@@ -14,11 +15,11 @@ PORT=${SUP2API_PORT:-3130}
 PORT2=${SUP2API_PORT_2:-3131}
 SRC=$DIR/src
 
-# A host migrated to the gateway-managed cluster (deploy/gateway/ovh) uses the same
+# A host migrated to the gateway-managed cluster (deploy/gateway) uses the same
 # ports and database; starting the single-stack app containers there would run
 # unmanaged cores next to it.
 if docker ps -a --format '{{.Names}}' | grep -q '^sup2api-managed-'; then
-  echo "this host runs the gateway-managed sup2api cluster; see next/deploy/gateway/ovh/README.md" >&2
+  echo "this host runs the gateway-managed sup2api cluster; see next/deploy/gateway/README.md" >&2
   exit 1
 fi
 
@@ -26,12 +27,12 @@ mkdir -p "$DIR"
 if [ ! -d "$SRC/.git" ]; then
   echo "==> cloning $REPO ($BRANCH)"
   git clone --depth 1 --filter=blob:none --sparse --branch "$BRANCH" "$REPO" "$SRC"
-  git -C "$SRC" sparse-checkout set next
 else
   echo "==> updating $SRC to origin/$BRANCH"
   git -C "$SRC" fetch --depth 1 origin "$BRANCH"
   git -C "$SRC" checkout -q -B "$BRANCH" FETCH_HEAD
 fi
+git -C "$SRC" sparse-checkout set next sdk runtime-contract
 echo "    at $(git -C "$SRC" log -1 --format='%h %s')"
 
 ENV_FILE=$DIR/.env

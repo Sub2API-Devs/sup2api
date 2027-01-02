@@ -3,14 +3,14 @@ import { formatProxyDisplayURL } from './proxyUrl'
 
 describe('formatProxyDisplayURL', () => {
   it('omits userinfo altogether when neither username nor password is set', () => {
-    expect(formatProxyDisplayURL({ protocol: 'http', host: 'proxy.example.com', port: 10148, username: '', has_password: false })).toBe(
-      'http://proxy.example.com:10148'
+    expect(formatProxyDisplayURL({ protocol: 'http', host: 'proxy.example.com', port: 8080, username: '', has_password: false })).toBe(
+      'http://proxy.example.com:8080'
     )
   })
 
   it('formats username without trailing colon when no password is stored', () => {
-    expect(formatProxyDisplayURL({ protocol: 'http', host: 'proxy.example.com', port: 10148, username: 'erio', has_password: false })).toBe(
-      'http://erio@proxy.example.com:10148'
+    expect(formatProxyDisplayURL({ protocol: 'http', host: 'proxy.example.com', port: 8080, username: 'user', has_password: false })).toBe(
+      'http://user@proxy.example.com:8080'
     )
   })
 
@@ -19,12 +19,12 @@ describe('formatProxyDisplayURL', () => {
       formatProxyDisplayURL({
         protocol: 'http',
         host: 'proxy.example.com',
-        port: 10148,
+        port: 8080,
         username: 'user_us1',
         has_password: true,
         password_masked: 'pa****rd'
       })
-    ).toBe('http://user_us1:pa****rd@proxy.example.com:10148')
+    ).toBe('http://user_us1:pa****rd@proxy.example.com:8080')
 
     expect(
       formatProxyDisplayURL({

@@ -4,7 +4,7 @@ import (
 	"context"
 	"strings"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
 // What the console shows of a protocol beside its id (design #25 §H): a

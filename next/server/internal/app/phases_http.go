@@ -10,7 +10,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/audit"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/httpapi"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/lookup"
@@ -19,6 +18,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/updater"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/webui"
 	"github.com/Sub2API-Devs/sup2api/next/server/web"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
 // registerRoutes mounts every module's console API and the gateway.

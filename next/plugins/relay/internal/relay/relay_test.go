@@ -6,11 +6,11 @@ import (
 	"strings"
 	"testing"
 
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/providers/anthropic"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/standard"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/standard/goldentest"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/standard/standardtest"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/providers/anthropic"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/standard"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/standard/goldentest"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/standard/standardtest"
 )
 
 // TestGolden replays the frozen answers of the released plugin, all of

@@ -23,8 +23,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/Sub2API-Devs/sup2api/next/runtime-contract/secret"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	authzsvc "github.com/Sub2API-Devs/sup2api/next/server/internal/authz"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/config"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
@@ -39,6 +37,8 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/task"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/testutil"
+	"github.com/Sub2API-Devs/sup2api/runtime-contract/secret"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
 // ---------------------------------------------------------------- fakes
@@ -296,11 +296,7 @@ func newHarness(t *testing.T, guardConflicts ...core.ResourceConflict) (*harness
 			t.Fatal(err)
 		}
 	}
-	root := pkgtest.NewKey("root-1")
-	ts, err := pkg.NewTrustStore([]string{root.ID + "=" + root.PubB64()}, false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	root := pkgtest.Key{}
 	cfg := config.PluginConfig{MaxPackageBytes: 10 << 20, MaxMemoryMB: 1024}
 	cipher, _ := secret.New(bytes.Repeat([]byte{7}, 32))
 	m := pkgtest.Guard("guard", "0.1.0", "sub2api")
@@ -308,7 +304,7 @@ func newHarness(t *testing.T, guardConflicts ...core.ResourceConflict) (*harness
 	reg := registry{gen{plugins: []core.PluginInfo{{Key: "guard", Version: "0.1.0", Manifest: m, Trust: "official", AssetBase: "/plugin-ui/guard/0.1.0-abc",
 		Conflicts: guardConflicts}}, settings: validators}}
 	conv := converters.New(converters.Deps{DB: db, Registry: reg, Usage: protocolUsage{}})
-	svc := install.New(install.Deps{DB: db, Trust: ts, Authz: authz{}, Permissions: noopPerms{},
+	svc := install.New(install.Deps{DB: db, Authz: authz{}, Permissions: noopPerms{},
 		Defaults: install.NewDefaultsApplier(noopPerms{}), Rollout: rollout{db}, Nodes: emptyLifecycleNodes{}, Packages: registrytest.Source(),
 		Converters: conv},
 		install.Options{HostVersion: testHostVersion, Plugins: cfg})
@@ -359,7 +355,7 @@ func TestAPIFlow(t *testing.T) {
 		t.Fatalf("list = %d %v", code, out)
 	}
 	item := list[0].(map[string]any)
-	if item["current_version"] != "0.1.0" || item["signature_status"] != "valid" {
+	if item["current_version"] != "0.1.0" || item["signature_status"] != "unsigned" {
 		t.Fatalf("item = %v", item)
 	}
 	if rc, ok := item["resource_conflicts"].([]any); !ok || len(rc) != 0 {
@@ -529,19 +525,6 @@ func TestAPIFlow(t *testing.T) {
 	u := ui[0].(map[string]any)
 	if len(u["menus"].([]any)) != 1 || u["native_entry"] != "ui/native/entry.js" || u["host_ui_compat"] != "^4.0" {
 		t.Fatalf("ui item = %v", u)
-	}
-
-	// Publishers.
-	k := pkgtest.NewKey("acme-1")
-	if code, out = h.do("POST", "/publishers", "admin", map[string]any{"name": "acme", "trust_level": "verified",
-		"keys": []any{map[string]any{"key_id": k.ID, "public_key": k.PubB64()}}}); code != 201 {
-		t.Fatalf("create publisher = %d %v", code, out)
-	}
-	if code, out = h.do("GET", "/publishers", "admin", nil); code != 200 || len(out["data"].([]any)) != 2 {
-		t.Fatalf("publishers = %d %v", code, out)
-	}
-	if code, out = h.do("POST", "/publisher-keys/acme-1/revoke", "admin", map[string]any{"reason": "test"}); code != 200 {
-		t.Fatalf("revoke key = %d %v", code, out)
 	}
 
 	// Uninstall (disables first).

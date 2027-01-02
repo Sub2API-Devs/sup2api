@@ -14,9 +14,9 @@ import (
 	"sync"
 	"time"
 
-	runtimecontract "github.com/Sub2API-Devs/sup2api/next/runtime-contract"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/protocol"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/config"
+	runtimecontract "github.com/Sub2API-Devs/sup2api/runtime-contract"
+	"github.com/Sub2API-Devs/sup2api/sdk/protocol"
 )
 
 // managedCore owns a single, non-resumable process lifetime. Drain shuts down
@@ -354,7 +354,7 @@ func (m *managedCore) drainLocked() {
 // the shell stops the core, and every path that revokes an admission (an
 // upgrade's stop step, disabling a node, identity revocation) tells the shell
 // directly. A core-side poll that stopped the core on its own took
-// sup2api-ccp down 16 times in one day on slow queries from a saturated pool
+// a production node down 16 times in one day on slow queries from a saturated pool
 // (2026-11-08); it was first made report-only, then removed.
 
 func runManaged(ctx context.Context, cfg *config.Config, version string, log *slog.Logger) error {

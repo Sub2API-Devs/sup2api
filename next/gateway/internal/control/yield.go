@@ -8,7 +8,7 @@ import (
 )
 
 // yieldHandlers serve the node's traffic handover on its own management
-// socket (deploy/gateway/*/README, "shell restart"):
+// socket (deploy/gateway/README.md, "shell restart"):
 //
 //	GET    /system/nodes/{id}/yield  the handover state
 //	POST   /system/nodes/{id}/yield  {"drain":true} hands new requests to

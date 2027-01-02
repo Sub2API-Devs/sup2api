@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/modelcheck/internal/verifier"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/modelcheck/internal/verifier/ikale"

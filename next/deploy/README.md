@@ -6,8 +6,7 @@ local core (listening on loopback only) and installs SHA-256-verified core relea
 the primary-first or rolling upgrade flow and Redis per-node peer keys described
 in the [multi-node protocol](../docs/MULTINODE-SYNC-PROTOCOL.md). Core and
 gateway releases are built by GitHub Actions with unsigned JSON manifests
-verified by SHA-256 digest (bundled and uploaded `.s2plugin` plugin packages remain
-Ed25519-signed; CONTRACTS §102.10); the gateway detects new releases
+verified by SHA-256 digest (CONTRACTS §102.10); the gateway detects new releases
 from the configured update source and applies them when an administrator
 clicks "update" in the console (CONTRACTS §102). Publishing releases and
 configuring nodes: [gateway/README.md](gateway/README.md);
@@ -44,22 +43,19 @@ deploy/
 `/__node1`, `/__node2`, `/__mock` and `/market` routes expected by the suite,
 using the dedicated Compose project `sub2api-next-e2e` by default.
 
-## Image (`next/Dockerfile`, context `next/`)
+## Image (`next/Dockerfile`, context: the repository root)
 
 - `node:24` builds `web/` into `server/web/dist` and every `plugins/*/ui/native`
   (`docker/build-ui.sh`).
 - `golang:1.27-trixie` builds `sub2api` (`-X main.Version=$VERSION`),
   `tools/sub2api-plugin` and the plugins (`docker/build-go.sh`). Every
-  `plugins/*/manifest.json` is packed by `tools/sub2api-plugin/scripts/build-demo.sh`
-  and signed with a **dev key** created on the first build and kept in the
-  BuildKit cache mount `sub2api-next-devkeys` (stable across rebuilds, never in
-  the image). `sub2api-plugin pack` refuses a plugin whose manifest declares a
+  `plugins/*/manifest.json` is packed unsigned by `tools/sub2api-plugin/scripts/build-demo.sh`.
+  `sub2api-plugin pack` refuses a plugin whose manifest declares a
   native UI without `ui/native/dist/entry.js`, which fails the build (the forms
   and settings pages exist only as that UI).
 - Runtime `debian:trixie-slim`, user `sub2api` (1000), `/usr/local/bin/sub2api`,
   `/usr/local/bin/sub2api-plugin`, `/opt/sub2api/market/`, data in `/var/lib/sub2api`.
-- The entrypoint derives `SUB2API_PLUGIN_OFFICIAL_KEYS=sub2api-dev=<pub>` from
-  the dev public key unless it is set. The e2e and single stacks point the
+- The e2e and single stacks point the
   official plugin store's base at the bundled market with
   `SUB2API_MARKET_BASE_URL` (and `SUB2API_MARKET_ALLOW_HTTP=true`, since that
   market is plain http; CONTRACTS §137.6); the market serves the same index
@@ -68,7 +64,7 @@ using the dedicated Compose project `sub2api-next-e2e` by default.
   and `index --dev` (CONTRACTS §135).
 
 Node settings live in each stack's `compose.yml`. The E2E stack explicitly
-enables package signature checks, plugin seccomp and strict networking. Its
+enables plugin seccomp and strict networking. Its
 private-address exceptions (`SUB2API_GATEWAY_ALLOW_PRIVATE_UPSTREAM` for the
 upstreams, `SUB2API_PLUGIN_EGRESS_ALLOW_PRIVATE` for the plugins' own egress)
 are only for the mock on that stack's internal network.
@@ -113,7 +109,7 @@ usage and runner options.
 |---|---|
 | `E2E_BASE_URL` | **required, no default** — `Setup` fails with instructions when it is unset. A stale default (it used to be `http://127.0.0.1:3120`) makes every case skip as "unreachable" and the suite read as green |
 | `E2E_ADMIN_EMAIL` / `E2E_ADMIN_PASSWORD` | `admin@sub2api.test` / (required beyond AC 1) |
-| `E2E_DOCKER_HOST` | empty; `ovh` runs `ssh ovh docker ...`, `local` runs docker locally. Needed to kill nodes/plugins and to query PG/Redis |
+| `E2E_DOCKER_HOST` | empty; an ssh host name runs `ssh <host> docker ...`, `local` runs docker locally. Needed to kill nodes/plugins and to query PG/Redis |
 | `E2E_MOCK_URL`, `E2E_MOCK_INTERNAL_URL`, `E2E_NODE_URLS` | Caddy helper routes / `http://mock-upstream:8080` |
 | `E2E_PROJECT` | Set to the dedicated Compose project, `sub2api-next-e2e` in the supplied `.env`; container inspection must target that same project |
 
@@ -127,5 +123,4 @@ Request bodies the contract leaves open are assumed as follows (adjust in
 `e2e/resources.go` if the modules differ): `POST /roles {key, name, description}`,
 `POST /groups {name, description, visibility, rate_multiplier, model_allowlist}`,
 `POST /me/api-keys {name, group_id}`, model price `POST /model-prices` (`mode: "visual"` or `mode: "expression"`, e.g. `{"model": "...", "mode": "expression", "expression": "p*3 + c*15"}`, CONTRACTS §131.2),
-publisher `POST /publishers {name, trust_level}`, `POST /publishers/:id/keys {key_id, public_key}`,
 plugin detail node states under `nodes[].{node_id,state}`.

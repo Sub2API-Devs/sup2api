@@ -10,13 +10,13 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/Sub2API-Devs/sup2api/next/runtime-contract/gormpg"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/audit"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/pkg"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store/model"
+	"github.com/Sub2API-Devs/sup2api/runtime-contract/gormpg"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
 // UploadOptions constrain an upload (market installs pin plugin id and
@@ -29,8 +29,8 @@ type UploadOptions struct {
 	// from it. Empty for uploads, which nodes fetch from a node holding them.
 	PackageURL string
 	// Indexed is what the market index says of the package's publisher: a
-	// market install takes its trust level from it, not from the package
-	// signature (TrustStore.VerifyIndexed, CONTRACTS §136). Nil otherwise.
+	// market install takes its trust level from it (pkg.VerifyIndexed,
+	// CONTRACTS §136). Nil otherwise.
 	Indexed *pkg.IndexedPublisher
 	// Artifacts are the version's packages by platform from the market
 	// index (the package uploaded is this node's); recorded in
@@ -266,6 +266,10 @@ func writeUpload(ctx context.Context, tx *gorm.DB, p *pkg.Package, actorID int64
 		if err := g.Create(newPlugin(m, ver.PublisherID, actorID)).Error; err != nil {
 			return err
 		}
+	} else if rec.claimPublisher && ver.PublisherID != nil {
+		if err := pluginRow(g, m.ID()).Update("publisher_id", ver.PublisherID).Error; err != nil {
+			return err
+		}
 	}
 	inserted, prior, err := insertVersionRow(ctx, tx, p, ver, opt, actorID)
 	if err != nil {
@@ -300,6 +304,23 @@ func insertVersionRow(ctx context.Context, tx *gorm.DB, p *pkg.Package, ver *pkg
 			return false, priorUpload{}, err
 		}
 	case prior.found:
+		if opt.Indexed != nil && prior.consent != ConsentApproved {
+			updates := map[string]any{
+				"signature_status": ver.SignatureStatus,
+				"trust_level":      versionTrust(ver, opt),
+			}
+			if opt.PackageURL != "" {
+				updates["package_url"] = opt.PackageURL
+			}
+			if len(opt.Artifacts) > 0 {
+				updates["artifacts"] = artifactsJSON(opt.Artifacts)
+			}
+			if err := versionRow(g, p.Manifest.ID(), p.Manifest.Version).
+				Where("consent_status <> ?", ConsentApproved).
+				Updates(updates).Error; err != nil {
+				return false, priorUpload{}, err
+			}
+		}
 		return false, prior, nil // idempotent re-upload
 	}
 	return true, priorUpload{}, g.Create(newVersion(p, ver, opt, actorID)).Error
@@ -369,7 +390,7 @@ func newVersion(p *pkg.Package, ver *pkg.Verification, opt UploadOptions, actorI
 		PluginKey: m.ID(), Version: m.Version, Manifest: p.ManifestRaw, ManifestHash: p.ManifestHash,
 		PackageSha256: p.SHA256, PackageURL: opt.PackageURL, PackageSize: int64(len(p.Raw)),
 		PublisherID: ver.PublisherID, KeyID: nullStr(ver.KeyID), SignatureStatus: ver.SignatureStatus,
-		TrustLevel: versionTrust(ver), ConsentStatus: &consent, UploadedBy: nullID(actorID),
+		TrustLevel: versionTrust(ver, opt), ConsentStatus: &consent, UploadedBy: nullID(actorID),
 		Artifacts: artifactsJSON(opt.Artifacts),
 	}
 }
@@ -383,13 +404,14 @@ func artifactsJSON(a pkg.Artifacts) json.RawMessage {
 	return b
 }
 
-// versionTrust is the trust level a version records of its own: the index's
-// for a market install (SigIndexed), nil (its publisher's) otherwise.
-func versionTrust(ver *pkg.Verification) *string {
-	if ver.SignatureStatus != pkg.SigIndexed {
+// versionTrust is the trust level a market install records on its version
+// row (CONTRACTS §136); nil for manual and built-in uploads, whose trust comes
+// from their publisher row.
+func versionTrust(ver *pkg.Verification, opt UploadOptions) *string {
+	if opt.Indexed == nil {
 		return nil
 	}
-	return &ver.Trust
+	return nullStr(ver.Trust)
 }
 
 // carryOverConsent approves an upgrade that neither adds nor widens host

@@ -10,7 +10,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
 
-	"github.com/Sub2API-Devs/sup2api/next/runtime-contract/secret"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/account"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/apikey"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/authz"
@@ -45,6 +44,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/task"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/usage"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/webui"
+	"github.com/Sub2API-Devs/sup2api/runtime-contract/secret"
 )
 
 // boot is one core process being brought up: the dependencies each phase

@@ -15,9 +15,8 @@ import (
 	"github.com/hashicorp/go-hclog"
 	"github.com/hashicorp/go-plugin"
 
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pkgsig"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/protocol"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/sdk/protocol"
 )
 
 func runOK(t *testing.T, args ...string) string {
@@ -100,9 +99,8 @@ func demoPlugin(t *testing.T) string {
 	return dir
 }
 
-func TestPackSignVerify(t *testing.T) {
+func TestPackDeterministicAndOverlay(t *testing.T) {
 	dir, market := demoPlugin(t), t.TempDir()
-	priv, pub := keygenDev(t)
 	pkg1 := strings.TrimSpace(runOK(t, "pack", "--dir", dir, "--out-dir", market))
 	if filepath.Base(pkg1) != "demo-0.1.0-linux-amd64.s2plugin" {
 		t.Fatalf("pkg1 = %s", pkg1)
@@ -116,21 +114,11 @@ func TestPackSignVerify(t *testing.T) {
 	if !bytes.Equal(a, b) {
 		t.Error("pack output is not deterministic")
 	}
-	pkg2 := checkOverlayPack(t, dir, market)
-	checkSignVerify(t, priv, pub, pkg1, pkg2)
-	checkTamperDetected(t, pub, pkg1)
-}
-
-// keygenDev creates the key dev-1 and returns its private and public files.
-func keygenDev(t *testing.T) (string, string) {
-	t.Helper()
-	keys := t.TempDir()
-	out := runOK(t, "keygen", "--key-id", "dev-1", "--out", keys)
-	if !strings.Contains(out, "public_key:") {
-		t.Fatalf("keygen output: %s", out)
+	_ = checkOverlayPack(t, dir, market)
+	// Removed signing commands are rejected cleanly.
+	for _, cmd := range []string{"keygen", "sign", "verify"} {
+		runFail(t, cmd)
 	}
-	runFail(t, "keygen", "--key-id", "dev-1", "--out", keys) // no overwrite
-	return filepath.Join(keys, "dev-1.key"), filepath.Join(keys, "dev-1.pub")
 }
 
 func checkPackedFiles(t *testing.T, pkg string) {
@@ -173,42 +161,6 @@ func checkOverlayPack(t *testing.T, dir, market string) string {
 		t.Fatalf("patched manifest = %v", m2)
 	}
 	return pkg2
-}
-
-// checkSignVerify: unsigned verify fails; sign; verify ok; re-signing
-// replaces the signature.
-func checkSignVerify(t *testing.T, priv, pub, pkg1, pkg2 string) {
-	t.Helper()
-	runFail(t, "verify", "--pub", pub, pkg1)
-	runOK(t, "sign", pkg1, pkg2, "--key", priv, "--key-id", "dev-1")
-	if out := runOK(t, "verify", "--pub", pub, pkg1, pkg2); strings.Count(out, "OK ") != 2 {
-		t.Fatalf("verify output: %s", out)
-	}
-	files, _ := readPackage(pkg1)
-	var sig pkgsig.Signature
-	_ = json.Unmarshal(files[pkgsig.SignatureFile], &sig)
-	if sig.Publisher != "tester" || sig.KeyID != "dev-1" || sig.Algorithm != "ed25519" {
-		t.Fatalf("signature = %+v", sig)
-	}
-	runOK(t, "sign", "--key", priv, "--key-id", "dev-1", pkg1)
-	runOK(t, "verify", "--pub", pub, pkg1)
-}
-
-// checkTamperDetected: a changed file or another key fails verification.
-func checkTamperDetected(t *testing.T, pub, pkg string) {
-	t.Helper()
-	files, _ := readPackage(pkg)
-	files["runtimes/linux-amd64/plugin"] = []byte("evil")
-	tampered := filepath.Join(t.TempDir(), "tampered.s2plugin")
-	if err := writePackage(tampered, files); err != nil {
-		t.Fatal(err)
-	}
-	if msg := runFail(t, "verify", "--pub", pub, tampered); !strings.Contains(msg, "digest mismatch") {
-		t.Fatalf("tamper message: %s", msg)
-	}
-	other := t.TempDir()
-	runOK(t, "keygen", "--key-id", "other", "--out", other)
-	runFail(t, "verify", "--pub", filepath.Join(other, "other.pub"), pkg)
 }
 
 func TestPackChecks(t *testing.T) {
@@ -312,10 +264,6 @@ func TestPackExecHelpers(t *testing.T) {
 			t.Fatalf("the linux-amd64 package holds %s", name)
 		}
 	}
-	keys := t.TempDir()
-	runOK(t, "keygen", "--key-id", "dev-exec", "--out", keys)
-	runOK(t, "sign", "--key", filepath.Join(keys, "dev-exec.key"), "--key-id", "dev-exec", pkg)
-	runOK(t, "verify", "--pub", filepath.Join(keys, "dev-exec.pub"), pkg)
 }
 
 // Account types are top-level (ARCHITECTURE 6.6): their form is a native
@@ -418,20 +366,11 @@ func TestOutdatedContract(t *testing.T) {
 			for _, args := range [][]string{
 				{"build", "--dir", dir},
 				{"pack", "--dir", dir, "--out-dir", t.TempDir()},
+				{"validate", "--dir", dir},
 			} {
 				if msg := runFail(t, args...); !strings.Contains(msg, want) {
 					t.Errorf("%s: %s", args[0], msg)
 				}
-			}
-			// A package packed by an older CLI.
-			pkg := filepath.Join(t.TempDir(), "old.s2plugin")
-			if err := writePackage(pkg, map[string][]byte{"manifest.json": []byte(old)}); err != nil {
-				t.Fatal(err)
-			}
-			keys := t.TempDir()
-			runOK(t, "keygen", "--key-id", "k1", "--out", keys)
-			if msg := runFail(t, "sign", "--key", filepath.Join(keys, "k1.key"), "--key-id", "k1", pkg); !strings.Contains(msg, want) {
-				t.Errorf("sign: %s", msg)
 			}
 		})
 	}

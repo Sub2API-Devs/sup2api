@@ -37,7 +37,6 @@ const (
 	StepUpUserDelete         = "user.delete"
 	StepUpPluginInstall      = "plugin.install"
 	StepUpPluginGrant        = "plugin.grant"
-	StepUpPublisherManage    = "publisher.manage"
 	StepUpSystemUpdate       = "system.update"
 	// StepUpAccessKeyWrite: creating an access key or changing one
 	// (login sessions only), which signs out a credential with the

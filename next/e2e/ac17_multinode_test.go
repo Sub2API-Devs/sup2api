@@ -99,7 +99,7 @@ func TestAC17_MixedPlatformInstall(t *testing.T) {
 
 	dp := e.NewDerivedPlugin(admin, "platpkg")
 	ch := e.NewPlatformChannel(admin, dp)
-	pub := dp.Signer.Publisher
+	pub := dp.Publisher
 
 	// 1.0.0 is released for node-1's platform only.
 	ch.AddVersion("1.0.0", e.PlatformBuilds(dp, "1.0.0", own, other, own))

@@ -4,9 +4,9 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
 // gradedConv is a fakeConv of another grade.

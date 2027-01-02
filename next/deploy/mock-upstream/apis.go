@@ -281,9 +281,9 @@ func (s *server) responses(w http.ResponseWriter, r *http.Request) {
 		openaiError(w, 400, "invalid_request_error", "model", "mock: missing required parameter: 'model'")
 		return
 	}
-	if msg := codexReject(r, req); msg != "" {
+	if msg := hubReject(r, req); msg != "" {
 		s.setStatus(id, 400)
-		writeJSON(w, 400, map[string]any{"detail": msg})
+		writeJSON(w, 400, map[string]any{"error": map[string]any{"code": "invalid_request", "message": msg}})
 		return
 	}
 	s.setStatus(id, 200)
@@ -292,10 +292,10 @@ func (s *server) responses(w http.ResponseWriter, r *http.Request) {
 	created := time.Now().Unix()
 	w.Header().Set("x-request-id", fmt.Sprintf("req_mock_%d", id))
 	w.Header().Set("x-mock-request-id", strconv.FormatInt(id, 10))
-	codexHTTPAnswerHeaders(w, r, id)
+	hubAnswerHeaders(w, r, id)
 	message := responsesMessageItem(msgID, "completed", []any{responsesTextPart(b.text)})
 	// With the image_generation tool the image call comes first, the
-	// assistant's message after it (the Codex backend's order).
+	// assistant's message after it (the OpenAI API's order).
 	tools, image := imageToolOf(body, "ig_"+msgID)
 	output, msgIndex := []any{message}, 0
 	if image != nil {
@@ -309,8 +309,8 @@ func (s *server) responses(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, final)
 		return
 	}
-	if strings.HasPrefix(r.URL.Path, "/backend-api/") {
-		// The Codex backend's completed response lists no output: the items
+	if isHubRequest(r) {
+		// The hub's completed response lists no output: the items
 		// are only in the output_item.done events.
 		final["output"] = []any{}
 	}
@@ -351,21 +351,6 @@ func (s *server) responses(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ev("response.completed", map[string]any{"response": final})
-}
-
-// codexReject is why the Codex backend (paths under /backend-api/) refuses a
-// Responses request, "" when it does not: it stores nothing and only
-// streams. It answers ChatGPT's {"detail": ...} errors.
-func codexReject(r *http.Request, req *openaiRequest) string {
-	switch {
-	case !strings.HasPrefix(r.URL.Path, "/backend-api/"):
-		return ""
-	case req.Store == nil || *req.Store:
-		return "Store must be set to false"
-	case !req.Stream:
-		return "Stream must be set to true"
-	}
-	return ""
 }
 
 // responsesTextPart is the output_text part shared by the SSE and WebSocket

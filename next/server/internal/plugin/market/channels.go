@@ -2,7 +2,6 @@ package market
 
 import (
 	"context"
-	"errors"
 	"regexp"
 	"strconv"
 	"strings"
@@ -118,34 +117,6 @@ func takeSource(q *gorm.DB) (*Source, error) {
 		return nil, core.ErrNotFound.WithMessage("market channel is disabled")
 	}
 	return &src, nil
-}
-
-// ListsPublisher reports whether the index of an enabled channel of the
-// official store, fetched afresh, lists publisher id
-// (install.StorePublishers): a publisher of the test channel reaches
-// production when its branch is merged. A channel whose index is not
-// published (404) lists no one; any other failure to read one refuses.
-func (s *Service) ListsPublisher(ctx context.Context, id string) (bool, error) {
-	var ids []int64
-	g := store.G(ctx, s.db.Gorm)
-	official := g.Model(&model.MarketStore{}).Select("id").Where("official")
-	err := g.Model(&model.MarketSource{}).Where("enabled AND store_id IN (?)", official).Pluck("id", &ids).Error
-	if err != nil {
-		return false, err
-	}
-	for _, src := range ids {
-		idx, _, err := s.Index(ctx, src, true)
-		switch {
-		case errors.Is(err, ErrNotPublished):
-			continue // a channel without an index yet lists no one
-		case err != nil:
-			return false, err
-		}
-		if _, ok := idx.publisher(id); ok {
-			return true, nil
-		}
-	}
-	return false, nil
 }
 
 // ChannelInput is the body of POST /market/stores/:id/sources.

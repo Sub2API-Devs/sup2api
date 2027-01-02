@@ -8,9 +8,9 @@ import (
 	"sync/atomic"
 	"testing"
 
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/observation"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/sdk/observation"
 )
 
 // localRefusingProxies hands out clients whose handshakes for the API key
@@ -121,6 +121,7 @@ func TestWebSocketSwitchedOffSessionReconnectAsksToRestart(t *testing.T) {
 			c.until("error")
 			e.record()
 			waitFor(t, func() bool { return e.wsUp.open.Load() == 0 })
+			gated.awaitUpstreamEnd(c)
 			// What the ending turn itself did to the account (a 401 rule)
 			// is not the reconnect's.
 			e.accounts.mu.Lock()

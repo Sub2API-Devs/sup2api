@@ -9,14 +9,14 @@ import (
 
 	"github.com/tidwall/gjson"
 
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/apikey"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/fieldcheck"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/providers/anthropic"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/providers/gemini"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/providers/openai"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/providers/typesafe"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/standard"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/apikey"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/fieldcheck"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/providers/anthropic"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/providers/gemini"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/providers/openai"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/providers/typesafe"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/standard"
 )
 
 // TypeAPIKey is the account type id (manifest.json accountTypes[0].id).

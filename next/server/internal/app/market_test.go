@@ -4,10 +4,10 @@ import (
 	"context"
 	"testing"
 
-	rc "github.com/Sub2API-Devs/sup2api/next/runtime-contract"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/config"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/market"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/testutil"
+	rc "github.com/Sub2API-Devs/sup2api/runtime-contract"
 )
 
 // marketCase is one start of ensureMarket: the node's managed state, its

@@ -15,7 +15,7 @@ import (
 )
 
 // sdkPkg is the package whose build-time variables carry key and version.
-const sdkPkg = "github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+const sdkPkg = "github.com/Sub2API-Devs/sup2api/sdk/pluginsdk"
 
 // binaryName returns the runtime binary name for an OS. The manifest
 // template is runtimes/{os}-{arch}/plugin; Windows (dev mode only) needs the
@@ -126,7 +126,7 @@ func buildRuntimes(dir, outDir, key, version string, targets, tags []string, pkg
 // canonPkg is the internal IR of the conversion library. The core changes it
 // freely between releases; a plugin converts through sdk/irconv and
 // sdk/pluginsdk/converter, whose API only grows.
-const canonPkg = "github.com/Sub2API-Devs/sup2api/next/sdk/irconv/canon"
+const canonPkg = "github.com/Sub2API-Devs/sup2api/sdk/irconv/canon"
 
 // listedPackage is what unstableImports reads of `go list -deps -json`.
 type listedPackage struct {

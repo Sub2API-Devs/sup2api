@@ -88,6 +88,7 @@ export interface PluginReview {
   host_compat?: string
   /** The package reviewed: an install sends it back in its consent (package_sha256). */
   package_sha256?: string
+  package_size?: number
   /** An upgrade: the version installed now. */
   upgrade_from?: string
   capabilities: Array<string | { id: string }>

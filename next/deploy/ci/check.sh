@@ -1,5 +1,5 @@
 #!/bin/sh
-# Runs inside the isolated gotest container (/src = approved OVH test dir).
+# Runs inside the isolated gotest container (/src = approved test dir).
 # Usage: sh /src/next/deploy/ci/check.sh modules|plugins|realcore|mutation
 set -u
 phase=${1:?phase}
@@ -10,7 +10,7 @@ cd /src/next
 modules() {
   status=0
   : > "$out/modules.summary"
-  for dir in runtime-contract sdk protocol-codec tools/sub2api-plugin deploy/mock-upstream gateway server plugins/*/; do
+  for dir in ../runtime-contract ../sdk tools/sub2api-plugin deploy/mock-upstream gateway server plugins/*/; do
     dir=${dir%/}
     [ -f "$dir/go.mod" ] || continue
     name=$(echo "$dir" | tr '/' '_')
@@ -52,7 +52,7 @@ modules() {
 # removed; otherwise it would not prove anything about the race.
 mutation() {
   tmp=/tmp/s2-mutation
-  rm -rf "$tmp" && cp -a /src/next "$tmp" && cd "$tmp"
+  rm -rf "$tmp" && mkdir "$tmp" && cp -a /src/next /src/sdk /src/runtime-contract "$tmp/" && cd "$tmp/next"
   sed -i 's/^\t\tif err := e.planAuthorizesTx(ctx, tx, digest); err != nil {$/\t\tif err := error(nil); err != nil {/' gateway/internal/control/engine.go
   # A pattern that no longer matches would leave the recheck in place and
   # make the mutation prove nothing.
@@ -68,7 +68,7 @@ mutation() {
   [ "$rc" -ne 0 ]
 }
 
-# Signed test packages for the bundled-plugin bootstrap (anthropic, openai,
+# Test packages for the bundled-plugin bootstrap (anthropic, openai,
 # dynweight).
 plugins() {
   set -e
@@ -83,10 +83,8 @@ plugins() {
   # each plugins/*/ui/native/dist in place, which pack reads.
   : "${TEST_DATABASE_URL:?pack runs sub2api-plugin db check: run this phase in the gotest container of isolated-compose.yml}"
   checks=/src/checks
-  mkdir -p "$checks/builtin"
+  mkdir -p "$checks/builtin" "$checks/upload" "$checks/market"
   CGO_ENABLED=0 go build -o "$checks/sub2api-plugin" ./tools/sub2api-plugin
-  [ -f "$checks/keys/managed-test.key" ] || "$checks/sub2api-plugin" keygen --key-id managed-test --out "$checks/keys" > "$out/plugin-keygen.log"
-  mkdir -p "$checks/upload" "$checks/market"
   # Every package carries both store platforms, named <key>-<version>.s2plugin
   # (pack --all-platforms, as build-demo.sh): build defaults to the local
   # platform only.
@@ -96,16 +94,14 @@ plugins() {
   for spec in anthropic:builtin openai:builtin dynweight:builtin guard:upload relay:market; do
     p=${spec%%:*}; dest="$checks/${spec#*:}"
     "$checks/sub2api-plugin" build --dir "plugins/$p" --out "$checks/$p-runtime" --platforms "$platforms" > "$out/plugin-build-$p.log"
-    pkg=$("$checks/sub2api-plugin" pack --dir "plugins/$p" --runtimes "$checks/$p-runtime" --all-platforms --out-dir "$dest")
-    "$checks/sub2api-plugin" sign --key "$checks/keys/managed-test.key" --key-id managed-test --publisher sub2api "$pkg" >> "$out/plugin-build-$p.log"
+    "$checks/sub2api-plugin" pack --dir "plugins/$p" --runtimes "$checks/$p-runtime" --all-platforms --out-dir "$dest" >/dev/null
   done
-  # R2 alone bundles a newer dynweight (the 0.9.4-test overlay, which adds a
+  # R2 alone bundles a newer dynweight (the 0.9.5-test overlay, which adds a
   # migration), so updating the core must update it.
   mkdir -p "$checks/builtin-next"
   "$checks/sub2api-plugin" build --dir plugins/dynweight --overlay testdata/upgrade --out "$checks/dynweight-next-runtime" --platforms "$platforms" >> "$out/plugin-build-dynweight.log"
   # The overlay's migration has no model on purpose: no db check for it.
-  pkg=$("$checks/sub2api-plugin" pack --dir plugins/dynweight --runtimes "$checks/dynweight-next-runtime" --overlay testdata/upgrade --skip-db-check --all-platforms --out-dir "$checks/builtin-next")
-  "$checks/sub2api-plugin" sign --key "$checks/keys/managed-test.key" --key-id managed-test --publisher sub2api "$pkg" >> "$out/plugin-build-dynweight.log"
+  "$checks/sub2api-plugin" pack --dir plugins/dynweight --runtimes "$checks/dynweight-next-runtime" --overlay testdata/upgrade --skip-db-check --all-platforms --out-dir "$checks/builtin-next" >/dev/null
   # The market's unsigned index v2, from a registry of its packages.
   rm -rf "$checks/registry"
   "$checks/sub2api-plugin" registry import --registry "$checks/registry" --repo touwaeriol/sup2api --trust official "$checks"/market/*.s2plugin > "$out/plugin-market-index.log"
@@ -123,7 +119,10 @@ realcore() {
   # never added to the application's migration inventory.
   target="$checks/target-next"
   case "$target" in /src/checks/target-next) rm -rf "$target" ;; *) exit 1 ;; esac
+  # The modules beside next/ are found at ../ of the copy.
+  rm -rf "$checks/sdk" "$checks/runtime-contract"
   cp -a /src/next "$target"
+  cp -a /src/sdk /src/runtime-contract "$checks/"
   cat > "$target/server/internal/migrations/9999_managed_upgrade_probe.sql" <<'SQL'
 CREATE TABLE managed_upgrade_probe (id integer PRIMARY KEY, migrated_at timestamptz NOT NULL DEFAULT now());
 -- Long enough for the fault test to interrupt the running migration.
@@ -136,10 +135,8 @@ SQL
   sha256sum "$checks/core-r1" "$checks/core-r2" "$checks"/builtin/*.s2plugin "$checks"/upload/*.s2plugin "$checks"/market/*.s2plugin > "$out/artifact-digests.txt"
   export TEST_CORE_V1="$checks/core-r1" TEST_CORE_V2="$checks/core-r2" TEST_SHELL_NODES=3
   export TEST_BUILTIN_DIR="$checks/builtin" TEST_BUILTIN_NEXT_DIR="$checks/builtin-next" TEST_EXPECT_MIGRATION=9999_managed_upgrade_probe.sql TEST_MOCK_URL=http://mock:8080
-  TEST_BUILTIN_KEY="managed-test=$(cat "$checks/keys/managed-test.pub")"
   TEST_UPLOAD_PACKAGE=$(ls "$checks"/upload/*.s2plugin) TEST_MARKET_DIR="$checks/market"
   export TEST_UPLOAD_PACKAGE TEST_MARKET_DIR
-  export TEST_BUILTIN_KEY
   set +e
   go test -race -count=1 -timeout 45m -v ./gateway/internal/control -run "${REALCORE_RUN:-TestRealCore}" > "$out/realcore.log" 2>&1
   rc=$?

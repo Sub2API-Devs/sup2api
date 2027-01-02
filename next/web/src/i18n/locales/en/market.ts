@@ -97,7 +97,7 @@ export default {
     homepage: 'Homepage',
     github: 'GitHub',
     identity: 'Plugin identity',
-    identityHint: 'Publisher + key. Official plugins show the bare key (codex); third-party ones show "publisher/key", such as erio/codex.'
+    identityHint: 'Publisher + key. Official plugins show the bare key (gemini); third-party ones show "publisher/key", such as erio/gemini.'
   },
   publisherStatus: { active: 'Active', revoked: 'Revoked', missing: 'Not in the index' },
   origin: {
@@ -105,9 +105,11 @@ export default {
     source: 'Source',
     sourceValue: '{store} · {channel} (branch {branch})',
     publisher: 'Publisher',
+    publisherUnverified: 'Publisher declared by the package, unverified',
     release: 'Release',
     size: 'Size',
     sha256: 'sha256 (matches the index)',
+    sha256Manual: 'sha256',
     hostCompat: 'Needs core',
     satisfied: 'Satisfied',
     unsatisfied: 'Not satisfied'
@@ -143,5 +145,5 @@ export default {
   source: { title: 'Source', builtin: 'Built-in', market: 'Store', upload: 'Manual upload' },
   upgradeBadge: 'v{version} available',
   sourceNote: '"Source" is where the current version came from: built-in (with the core image), a store, or a manual upload. The same plugin (same publisher and key) can be upgraded from the store whatever its source.',
-  identityNote: 'codex and erio/codex are two plugins: different publishers, independent of each other.'
+  identityNote: 'gemini and erio/gemini are two plugins: different publishers, independent of each other.'
 }

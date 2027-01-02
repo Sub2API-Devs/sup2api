@@ -4,9 +4,9 @@ import (
 	"testing"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/gemini/internal/gemini"
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/pluginsdktest/conformance"
-	providers "github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/providers/gemini"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/pluginsdktest/conformance"
+	providers "github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/providers/gemini"
 )
 
 // TestConformance runs the platform plugin rules (design §14.1) over every

@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	rc "github.com/Sub2API-Devs/sup2api/next/runtime-contract"
+	rc "github.com/Sub2API-Devs/sup2api/runtime-contract"
 )
 
 // gcRelease is one release (its manifest bytes) with its own bundle (body

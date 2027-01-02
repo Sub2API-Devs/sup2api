@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Sub2API-Devs/sup2api/next/runtime-contract/gormpg/sqlcheck"
+	"github.com/Sub2API-Devs/sup2api/runtime-contract/gormpg/sqlcheck"
 )
 
 // [casbin-api]: Casbin never writes the policy, which the core writes with

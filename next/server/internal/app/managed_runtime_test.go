@@ -17,12 +17,12 @@ import (
 
 	"github.com/alicebob/miniredis/v2"
 
-	runtimecontract "github.com/Sub2API-Devs/sup2api/next/runtime-contract"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/protocol"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/config"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/migrations"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/testutil"
+	runtimecontract "github.com/Sub2API-Devs/sup2api/runtime-contract"
+	"github.com/Sub2API-Devs/sup2api/sdk/protocol"
 )
 
 // This exercises the actual app.Run and its private control listener with a
@@ -97,7 +97,7 @@ func testManagedRuntime(t *testing.T, migrate bool) {
 		// A drained core must not wait this out (the shell already moved its traffic).
 		ShutdownDelay: 5 * time.Second,
 		Managed:       config.ManagedConfig{Enabled: true, Socket: filepath.Join(dir, "control.sock"), Token: strings.Repeat("t", 32), ReleaseDigest: "release", BootID: "boot"},
-		Plugins:       config.PluginConfig{DataDir: filepath.Join(dir, "plugins"), BuiltinDir: dir, DevMode: true, AllowUnsigned: true}}
+		Plugins:       config.PluginConfig{DataDir: filepath.Join(dir, "plugins"), BuiltinDir: dir, DevMode: true}}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
