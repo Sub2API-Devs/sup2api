@@ -55,8 +55,6 @@ export const P = {
   PluginGrantDbSchemaUnconfined: 'plugin:grant:db_schema_unconfined',
   PluginEgressRead: 'plugin:egress:read',
   PluginMarketRead: 'plugin:market:read',
-  PublisherRead: 'publisher:read',
-  PublisherManage: 'publisher:manage',
   NodeRead: 'node:read',
   AuditRead: 'audit:read',
   TaskRead: 'task:read',
@@ -620,26 +618,6 @@ export const PERMISSIONS: Record<PermKey, PermMeta> = {
     description: {
       en: 'Browse the plugin market.',
       zh: '浏览插件市场。'
-    }
-  },
-  'publisher:read': {
-    module: 'publisher',
-    risk: 'low',
-    stepUp: false,
-    requires: [],
-    description: {
-      en: 'View trusted publishers and their keys.',
-      zh: '查看受信任的发布者与密钥。'
-    }
-  },
-  'publisher:manage': {
-    module: 'publisher',
-    risk: 'critical',
-    stepUp: true,
-    requires: ['publisher:read'],
-    description: {
-      en: 'Add, edit and revoke publishers and their signing keys.',
-      zh: '新增、修改、吊销发布者及其签名密钥。'
     }
   },
   'node:read': {

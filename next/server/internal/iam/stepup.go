@@ -63,7 +63,6 @@ var stepUpScopes = map[string]bool{
 	core.StepUpUserDelete:         false,
 	core.StepUpPluginInstall:      false,
 	core.StepUpPluginGrant:        false,
-	core.StepUpPublisherManage:    false,
 	core.StepUpSystemUpdate:       false,
 	core.StepUpAccessKeyWrite:     false,
 	core.StepUpSuperAdminIdentity: false,

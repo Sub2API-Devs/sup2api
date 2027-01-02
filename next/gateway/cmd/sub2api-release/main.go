@@ -7,9 +7,7 @@ import (
 	"archive/tar"
 	"archive/zip"
 	"compress/gzip"
-	"crypto/ed25519"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -28,10 +26,9 @@ import (
 	rc "github.com/Sub2API-Devs/sup2api/runtime-contract"
 )
 
-const usage = "usage: sub2api-release pubkey|pack|pack-gateway|mirror [flags]"
+const usage = "usage: sub2api-release pack|pack-gateway|mirror [flags]"
 
 var commands = map[string]func([]string, io.Writer) error{
-	"pubkey":       pubkey,
 	"pack":         pack,
 	"pack-gateway": packGateway,
 	"mirror":       mirror,
@@ -53,25 +50,6 @@ func run(args []string, out io.Writer) error {
 		return errors.New("unknown command; " + usage)
 	}
 	return cmd(args[1:], out)
-}
-
-// pubkey prints the base64 public half of a plugin signing key file
-// (sub2api-plugin keygen): the content of a core bundle's builtin/trust.pub.
-func pubkey(args []string, out io.Writer) error {
-	f := flag.NewFlagSet("pubkey", flag.ContinueOnError)
-	key := f.String("key", "", "base64 Ed25519 private key or seed file")
-	if err := f.Parse(args); err != nil {
-		return err
-	}
-	if *key == "" {
-		return errors.New("--key is required")
-	}
-	priv, err := loadKey(*key)
-	if err != nil {
-		return err
-	}
-	_, err = fmt.Fprintln(out, base64.StdEncoding.EncodeToString(priv.Public().(ed25519.PublicKey)))
-	return err
 }
 
 func pack(args []string, out io.Writer) error {
@@ -183,23 +161,6 @@ func encodeManifest(m any) ([]byte, string, error) {
 	raw = append(raw, '\n')
 	digest := sha256.Sum256(raw)
 	return raw, hex.EncodeToString(digest[:]), nil
-}
-
-// loadKey reads a base64 Ed25519 32-byte seed (sub2api-plugin keygen) or
-// 64-byte private key, as sub2api-plugin sign does.
-func loadKey(path string) (ed25519.PrivateKey, error) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(b)))
-	switch {
-	case err == nil && len(decoded) == ed25519.PrivateKeySize:
-		return ed25519.PrivateKey(decoded), nil
-	case err == nil && len(decoded) == ed25519.SeedSize:
-		return ed25519.NewKeyFromSeed(decoded), nil
-	}
-	return nil, errors.New("invalid Ed25519 private key")
 }
 
 func fileDigest(path string) (string, int64, error) {

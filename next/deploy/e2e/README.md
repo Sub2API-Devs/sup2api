@@ -1,6 +1,6 @@
 # 隔离双节点 E2E 环境
 
-这套 Compose 专供 `next/e2e`。它创建自己的 PostgreSQL、Redis、应用数据卷、签名插件市场和网络，默认项目名 `sub2api-next-e2e`，唯一宿主端口是 `127.0.0.1:3120`。Caddy 同时连接项目专用的 `edge` 网桥与 `internal: true` 的 `e2e` 内网；后端容器仅连接内网，一次性测试 runner 只连接 `edge`。不得使用业务项目名 `sup2api`、业务 `.env` 或单测项目 `sub2api-next-testdb` 的数据库和网络。
+这套 Compose 专供 `next/e2e`。它创建自己的 PostgreSQL、Redis、应用数据卷、本地插件市场和网络，默认项目名 `sub2api-next-e2e`，唯一宿主端口是 `127.0.0.1:3120`。Caddy 同时连接项目专用的 `edge` 网桥与 `internal: true` 的 `e2e` 内网；后端容器仅连接内网，一次性测试 runner 只连接 `edge`。不得使用业务项目名 `sup2api`、业务 `.env` 或单测项目 `sub2api-next-testdb` 的数据库和网络。
 
 需要 Linux Docker Engine 与 Docker Compose v2。全部服务由 Compose 启动；推荐在 Docker 主机上通过 `test.sh` 的 Go 1.27 容器运行测试，也可以使用自备 Go 工具链通过 SSH 隧道访问远端环境。测试会创建账号、扣费、停止容器、杀插件进程和触发 OOM，因此仅运行在本目录提供的专用环境。
 
@@ -38,14 +38,14 @@ docker compose -f next/deploy/e2e/compose.yml --env-file next/deploy/e2e/.env ru
 docker compose -f next/deploy/e2e/compose.yml --env-file next/deploy/e2e/.env up -d --no-build --wait --wait-timeout 240
 ```
 
-使用预先构建的镜像时跳过 `build`。`market-init` 会检查市场索引（`index.json` v2，不签名，由 `build-demo.sh` 经 `sub2api-plugin registry import` 与 `index --dev` 生成，CONTRACTS §135）和公钥存在，随后复制镜像内市场到本项目的数据卷；配置错误或市场缺失会阻止节点启动。官方插件商店的 base 经 `SUB2API_MARKET_BASE_URL`（与 `SUB2API_MARKET_ALLOW_HTTP=true`）指向这个市场，市场在 `index-main/`、`index-develop/` 下给每个频道同一份索引（CONTRACTS §137.6），应用入口脚本从同一镜像的公钥配置插件信任（市场里的包仍带开发密钥的签名，上传与内置包照常验签）；不会关闭签名验证。
+使用预先构建的镜像时跳过 `build`。`market-init` 会检查市场索引（`index.json` v2，不签名，由 `build-demo.sh` 经 `sub2api-plugin registry import` 与 `index --dev` 生成，CONTRACTS §135）存在，随后复制镜像内市场到本项目的数据卷；配置错误或市场缺失会阻止节点启动。官方插件商店的 base 经 `SUB2API_MARKET_BASE_URL`（与 `SUB2API_MARKET_ALLOW_HTTP=true`）指向这个市场，市场在 `index-main/`、`index-develop/` 下给每个频道同一份索引（CONTRACTS §137.6）；插件包均不签名，市场安装按索引 `sha256` 校验，上传、内置包与节点加载按归档和 `package_sha256` 校验（CONTRACTS §182）。
 
 Caddy 路由：
 
 - `/`：按最少在途请求选择节点，按 `/healthz` 的 200 状态做主动健康检查，网络失败后暂时被动剔除节点。只有 GET/HEAD 分支启用 5 秒的选择重试窗口；POST、PUT、DELETE 等写请求不启用重试，业务 503 不触发被动摘除。
 - `/__node1/*`、`/__node2/*`：去掉前缀后固定访问指定节点，保留原响应与健康状态。
 - `/__mock/*`：去掉前缀后访问 mock 的控制和观测接口。
-- `/market/*`：只读提供索引、公钥和插件包。
+- `/market/*`：只读提供索引和插件包。
 
 容器内 mock 地址为 `http://mock-upstream:8080`；Caddy 内部地址为 `http://caddy:3120`，用于测试的自调用保护检查。PG 用户和数据库均为 `sub2api`，SQL/Redis 检查通过专用容器的 `docker exec` 完成，无需发布数据库端口。
 
@@ -112,7 +112,7 @@ export E2E_LONG=1
 
 节点采用 `restart: "no"`，保证 SIGKILL 后不会自动复活干扰接管断言；测试负责重启，测试异常退出后可重新 `up -d`。节点内存固定为 1 GiB，匹配 AC14 的 1500 MiB OOM 场景。插件内存默认不限（不设 `SUB2API_PLUGIN_MAX_MEMORY_MB`），需要上限的用例（AC14）自己经 `PUT /plugins/:key/resources` 设插件上限。节点停止宽限为 180 秒，允许 HTTP、后台工作和账务完成排空。
 
-插件的 strict network、seccomp、Landlock（核心默认开启，CONTRACTS §43.8；生效到哪一层看节点日志里的 `plugin sandbox:` 几行，Docker 默认的 seccomp 配置放行它的系统调用）和签名校验全部开启，开发模式及未签名包关闭。插件数据库隔离（每个插件一个数据库身份，CONTRACTS §130）始终开启：栈里的 `POSTGRES_USER` 是超级用户，也是库的属主。网络策略例外只有两项：`SUB2API_GATEWAY_ALLOW_PRIVATE_UPSTREAM=true` 与 `SUB2API_PLUGIN_EGRESS_ALLOW_PRIVATE=true`（插件自己的出口，如 guard 的 webhook、moderation 的审核模型调用），因为 mock 位于专用容器私网；这两项只适合隔离测试，不应复制到生产。
+插件的 strict network、seccomp 和 Landlock（核心默认开启，CONTRACTS §43.8；生效到哪一层看节点日志里的 `plugin sandbox:` 几行，Docker 默认的 seccomp 配置放行它的系统调用）全部开启，开发模式关闭。插件数据库隔离（每个插件一个数据库身份，CONTRACTS §130）始终开启：栈里的 `POSTGRES_USER` 是超级用户，也是库的属主。网络策略例外只有两项：`SUB2API_GATEWAY_ALLOW_PRIVATE_UPSTREAM=true` 与 `SUB2API_PLUGIN_EGRESS_ALLOW_PRIVATE=true`（插件自己的出口，如 guard 的 webhook、moderation 的审核模型调用），因为 mock 位于专用容器私网；这两项只适合隔离测试，不应复制到生产。
 
 其他与生产不同、只为这套环境存在的安排：
 

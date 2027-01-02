@@ -10,16 +10,11 @@
 #   ui     - builds web/ -> server/web/dist and plugins/*/ui/native -> dist
 #            (the plugin UIs build with web/'s toolchain, so web/ must be
 #            there; see deploy/docker/build-ui.sh)
-#   build  - builds server, tools/sub2api-plugin and the plugins; packs and
-#            signs plugins with a dev key and writes the (unsigned) market index
+#   build  - builds server, tools/sub2api-plugin and the plugins; packs
+#            plugins and writes the market index
 #   final  - debian:trixie-slim runtime
 #
-# The dev signing key is generated on first build and kept in a BuildKit cache
-# mount (id=sub2api-next-devkeys) so rebuilds keep the same key and installed
-# plugins stay verifiable. Only the PUBLIC key is copied into the image
-# (/opt/sub2api/market/dev-official.pub); the entrypoint turns it into
-# SUB2API_PLUGIN_OFFICIAL_KEYS unless set. Stacks that serve the bundled
-# market point SUB2API_MARKET_BASE_URL at it.
+# Stacks that serve the bundled market point SUB2API_MARKET_BASE_URL at it.
 # =============================================================================
 
 ARG NODE_IMAGE=node:24
@@ -48,7 +43,6 @@ ARG TARGETOS=linux
 ARG TARGETARCH=amd64
 ARG VERSION=0.3.38
 ARG GOPROXY=
-ARG REQUIRE_EXISTING_DEV_KEY=0
 ARG BUILD_MAX_PROCS=
 ENV CGO_ENABLED=0 GOFLAGS=-buildvcs=false
 WORKDIR /src
@@ -58,9 +52,8 @@ COPY runtime-contract /runtime-contract
 COPY --from=ui /out/ /src/
 RUN --mount=type=cache,id=sub2api-next-gomod,target=/go/pkg/mod \
     --mount=type=cache,id=sub2api-next-gobuild,target=/root/.cache/go-build \
-    --mount=type=cache,id=sub2api-next-devkeys,target=/devkeys \
     if [ -n "${GOPROXY}" ]; then export GOPROXY="${GOPROXY}"; fi && \
-    TARGETOS="${TARGETOS}" TARGETARCH="${TARGETARCH}" VERSION="${VERSION}" REQUIRE_EXISTING_DEV_KEY="${REQUIRE_EXISTING_DEV_KEY}" BUILD_MAX_PROCS="${BUILD_MAX_PROCS}" sh deploy/docker/build-go.sh /src /out /devkeys
+    TARGETOS="${TARGETOS}" TARGETARCH="${TARGETARCH}" VERSION="${VERSION}" BUILD_MAX_PROCS="${BUILD_MAX_PROCS}" sh deploy/docker/build-go.sh /src /out
 
 # -----------------------------------------------------------------------------
 FROM ${RUNTIME_IMAGE}

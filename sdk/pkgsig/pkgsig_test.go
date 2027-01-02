@@ -13,7 +13,6 @@ func TestSharedDigest(t *testing.T) {
 		ManifestFile:                  []byte(`{"key":"demo"}`),
 		"ui/native/entry.js":          []byte("export default {}"),
 		"runtimes/linux-arm64/plugin": []byte("ELF arm64"),
-		SignatureFile:                 []byte(`{"sig":"b"}`),
 	}
 	a, err := SharedDigest(amd)
 	if err != nil {
@@ -26,14 +25,15 @@ func TestSharedDigest(t *testing.T) {
 	if a != b {
 		t.Fatalf("platform packages of one version: %s != %s", a, b)
 	}
-	full, _ := Digest(amd)
-	if full == a {
-		t.Fatal("the shared digest must not equal the package digest")
-	}
 	arm["ui/native/entry.js"] = []byte("export default {x: 1}")
 	if c, _ := SharedDigest(arm); c == a {
 		t.Fatal("a changed UI file must change the shared digest")
 	}
+	arm["../escape"] = []byte("bad")
+	if _, err := SharedDigest(arm); err == nil {
+		t.Fatal("invalid path must fail")
+	}
+	delete(arm, "../escape")
 	delete(arm, ManifestFile)
 	if _, err := SharedDigest(arm); err == nil {
 		t.Fatal("no manifest.json must fail")

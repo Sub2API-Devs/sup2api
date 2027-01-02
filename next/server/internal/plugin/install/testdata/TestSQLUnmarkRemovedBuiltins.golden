@@ -1,0 +1,5 @@
+-- sql
+UPDATE "plugins" SET "builtin"=$1,"updated_at"=now() WHERE builtin AND NOT (key = ANY($2))
+-- vars
+$1 bool false
+$2 store.Strings [anthropic openai]
