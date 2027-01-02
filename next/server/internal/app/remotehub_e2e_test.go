@@ -34,10 +34,10 @@ const hubImageModel = "gpt-image-2"
 func startHubCluster(t *testing.T, nodes int, hub *stubHub, models ...string) *hubCluster {
 	t.Helper()
 	db, mr := testutil.DB(t), miniredis.RunT(t)
-	builtin, trust := remoteHubBuiltin(t)
+	builtin := remoteHubBuiltin(t)
 	c := &hubCluster{t: t, hub: hub}
 	for i := range nodes {
-		n := startCoreNode(t, db, mr, builtin, trust, fmt.Sprintf("hub-node-%d", i+1), "admin@remotehub.test", "Remote-Hub-Pass-123!")
+		n := startCoreNode(t, db, mr, builtin, fmt.Sprintf("hub-node-%d", i+1), "admin@remotehub.test", "Remote-Hub-Pass-123!")
 		api := n.admin()
 		c.adminID = api.login()
 		c.nodes, c.admins = append(c.nodes, n), append(c.admins, api)

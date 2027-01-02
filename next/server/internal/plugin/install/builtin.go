@@ -21,6 +21,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/pkg"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store/model"
+	"github.com/Sub2API-Devs/sup2api/runtime-contract/gormpg"
 )
 
 // Built-in plugins ship inside the image (config Plugins.BuiltinDir). The
@@ -88,9 +89,34 @@ func readInstallOnly(dir string) (map[string]bool, error) {
 	return keys, sc.Err()
 }
 
+// builtinPackagePaths lists the *.s2plugin files in dir via os.ReadDir so
+// unreadable directories fail explicitly instead of looking empty
+// (filepath.Glob ignores directory read errors). A missing directory returns
+// an empty slice without error so local runs without /opt/sub2api/builtin
+// still become ready while never clearing existing builtin flags.
+func builtinPackagePaths(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".s2plugin") {
+			paths = append(paths, filepath.Join(dir, e.Name()))
+		}
+	}
+	sort.Strings(paths)
+	return paths, nil
+}
+
 // EnsureBuiltin installs, marks and enables (or upgrades) every package in
-// dir. Errors of one package are logged and do not stop the others. Run it on
-// one node at a time (cluster lock); it is idempotent.
+// dir, and clears builtin=true on installed plugins no longer present in dir
+// once the directory was read completely and every live core node runs this
+// node's version. Errors of one package are logged and do not stop the others.
+// Run it on one node at a time (cluster lock); it is idempotent.
 func (s *Service) EnsureBuiltin(ctx context.Context, dir string, log *slog.Logger) error {
 	ctx = audit.WithSource(ctx, "builtin")
 	if dir == "" {
@@ -103,26 +129,31 @@ func (s *Service) EnsureBuiltin(ctx context.Context, dir string, log *slog.Logge
 		log.Error("builtin plugins: read "+InstallOnlyFile+"; no built-in plugin is installed", "err", err)
 		return err
 	}
-	paths, err := filepath.Glob(filepath.Join(dir, "*.s2plugin"))
+	paths, err := builtinPackagePaths(dir)
 	if err != nil {
+		log.Error("builtin plugins: read directory", "dir", dir, "err", err)
 		return err
 	}
 	// Newest version per plugin id.
 	latest := map[string]*builtinPkg{}
+	scanErr := false
 	for _, p := range paths {
 		data, err := os.ReadFile(p)
 		if err != nil {
 			log.Error("builtin plugin: read", "path", p, "err", err)
+			scanErr = true
 			continue
 		}
 		pk, err := pkg.Open(data, s.Limits())
 		if err != nil {
 			log.Error("builtin plugin: invalid package", "path", p, "err", err)
+			scanErr = true
 			continue
 		}
 		v, err := semver.NewVersion(pk.Manifest.Version)
 		if err != nil {
 			log.Error("builtin plugin: invalid version", "path", p, "version", pk.Manifest.Version)
+			scanErr = true
 			continue
 		}
 		if cur := latest[pk.Manifest.ID()]; cur == nil || v.GreaterThan(cur.version) {
@@ -139,6 +170,15 @@ func (s *Service) EnsureBuiltin(ctx context.Context, dir string, log *slog.Logge
 		if err := s.ensureBuiltin(withSystem(ctx), latest[k], installOnly[k], log); err != nil {
 			log.Error("builtin plugin", "plugin", k, "version", latest[k].version.Original(), "err", err)
 			failures = append(failures, fmt.Errorf("%s: %w", k, err))
+		}
+	}
+	if !scanErr && len(keys) > 0 && s.canUnmarkRemovedBuiltins(ctx) {
+		res := unmarkRemovedBuiltins(store.G(ctx, s.d.DB.Gorm), keys)
+		if res.Error != nil {
+			log.Error("builtin plugins: clear removed builtin flag", "err", res.Error)
+			failures = append(failures, fmt.Errorf("unmark removed builtins: %w", res.Error))
+		} else if res.RowsAffected > 0 {
+			log.Info("cleared builtin flag for plugins no longer bundled", "count", res.RowsAffected)
 		}
 	}
 	return errors.Join(failures...)
@@ -220,4 +260,36 @@ func (s *Service) ensureBuiltin(ctx context.Context, b *builtinPkg, installOnly 
 func markBuiltin(db *gorm.DB, key string) *gorm.DB {
 	return pluginRow(db, key).Where("NOT builtin").
 		Updates(map[string]any{"builtin": true, "updated_at": gorm.Expr("now()")})
+}
+
+// unmarkRemovedBuiltins clears builtin=true on plugins absent from keys
+// (keys must be non-empty), leaving status and active_version untouched.
+func unmarkRemovedBuiltins(db *gorm.DB, keys []string) *gorm.DB {
+	return db.Model(&model.Plugin{}).Where("builtin AND NOT (key = ANY(?))", store.Strings(keys)).
+		Updates(map[string]any{"builtin": false, "updated_at": gorm.Expr("now()")})
+}
+
+// removedBuiltinsQuery checks whether any plugin outside keys still has builtin=true.
+func removedBuiltinsQuery(db *gorm.DB, keys []string) *gorm.DB {
+	return gormpg.ExistsQuery(db, db.Model(&model.Plugin{}).Where("builtin AND NOT (key = ANY(?))", store.Strings(keys)))
+}
+
+// canUnmarkRemovedBuiltins reports whether every live core node in the cluster
+// runs this node's HostVersion. While any live node runs a different core
+// version (older or newer, during upgrade or rollback), skipping unmark
+// prevents oscillation between differing bundled sets.
+func (s *Service) canUnmarkRemovedBuiltins(ctx context.Context) bool {
+	if s.d.Nodes == nil {
+		return true
+	}
+	nodes, err := s.d.Nodes.LiveNodes(ctx)
+	if err != nil {
+		return false
+	}
+	for _, n := range nodes {
+		if n.HostVersion == "" || n.HostVersion != s.opt.HostVersion {
+			return false
+		}
+	}
+	return true
 }

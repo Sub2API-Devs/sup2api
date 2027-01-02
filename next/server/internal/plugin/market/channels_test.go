@@ -2,7 +2,6 @@ package market
 
 import (
 	"context"
-	"net/http"
 	"testing"
 
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
@@ -123,24 +122,5 @@ func TestConcurrentDefault(t *testing.T) {
 	}
 	if defaults != 1 {
 		t.Fatalf("%d defaults, want 1", defaults)
-	}
-}
-
-// The official store lists a publisher when an enabled channel's index
-// does; a channel whose index is not published (develop here) lists no
-// one, and a channel that cannot be read refuses.
-func TestListsPublisher(t *testing.T) {
-	ctx := context.Background()
-	s, _, _, _, _ := newMarket(t)
-	for id, want := range map[string]bool{"acme": true, "nobody": false} {
-		if got, err := s.ListsPublisher(ctx, id); err != nil || got != want {
-			t.Errorf("%s: %v %v, want %v", id, got, err, want)
-		}
-	}
-	s.client.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
-		return &http.Response{StatusCode: http.StatusBadGateway, Body: http.NoBody, Header: http.Header{}, Request: r}, nil
-	})
-	if _, err := s.ListsPublisher(ctx, "acme"); err == nil {
-		t.Fatal("an unreadable index lists no one")
 	}
 }

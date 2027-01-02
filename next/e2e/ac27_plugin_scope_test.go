@@ -20,7 +20,6 @@ func (e *Env) scopePlugin(admin *Session) string {
 	dp := e.NewDerivedPlugin(admin, "e2esc")
 	pkg := dp.Package(e, scopedGuardManifest)
 	pkg[statsPage] = []byte(`<!doctype html><title>stats</title>`)
-	pkg.Sign(e.T, dp.Signer)
 	e.InstallVersion(admin, pkg, nil)
 	return dp.ID
 }

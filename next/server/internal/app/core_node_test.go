@@ -4,9 +4,6 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -32,7 +29,6 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/testutil"
 	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
-	"github.com/Sub2API-Devs/sup2api/sdk/pkgsig"
 )
 
 // The tests of this file's users run whole core nodes, each with its own
@@ -74,17 +70,16 @@ func runResponsesWSTurns(t *testing.T, coreBaseURL, gatewayAPIKey string, payloa
 }
 
 var (
-	remoteHubOnce  sync.Once
-	cachedPkgName  string
-	cachedPkgZip   []byte
-	cachedTrustKey string
-	cachedPkgErr   error
+	remoteHubOnce sync.Once
+	cachedPkgName string
+	cachedPkgZip  []byte
+	cachedPkgErr  error
 )
 
-func buildRemoteHub(t *testing.T, builtinDir string) string {
+func buildRemoteHub(t *testing.T, builtinDir string) {
 	t.Helper()
 	remoteHubOnce.Do(func() {
-		cachedPkgName, cachedPkgZip, cachedTrustKey, cachedPkgErr = compileRemoteHub()
+		cachedPkgName, cachedPkgZip, cachedPkgErr = compileRemoteHub()
 	})
 	if cachedPkgErr != nil {
 		t.Fatal(cachedPkgErr)
@@ -95,26 +90,25 @@ func buildRemoteHub(t *testing.T, builtinDir string) string {
 	if err := os.WriteFile(filepath.Join(builtinDir, "install-only.txt"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return cachedTrustKey
 }
 
-func compileRemoteHub() (pkgName string, pkgZip []byte, trustKey string, err error) {
+func compileRemoteHub() (pkgName string, pkgZip []byte, err error) {
 	_, thisFile, _, _ := goruntime.Caller(0)
 	serverDir := filepath.Clean(filepath.Join(filepath.Dir(thisFile), "..", ".."))
 	pluginDir := filepath.Clean(filepath.Join(serverDir, "..", "e2e", "testplugins", "remotehub"))
 
 	manifestBytes, err := os.ReadFile(filepath.Join(pluginDir, "manifest.json"))
 	if err != nil {
-		return "", nil, "", err
+		return "", nil, err
 	}
 	var m manifest.Manifest
 	if err := json.Unmarshal(manifestBytes, &m); err != nil {
-		return "", nil, "", err
+		return "", nil, err
 	}
 
 	tmpDir, err := os.MkdirTemp("", "remotehub-build-*")
 	if err != nil {
-		return "", nil, "", err
+		return "", nil, err
 	}
 	defer os.RemoveAll(tmpDir)
 
@@ -127,11 +121,11 @@ func compileRemoteHub() (pkgName string, pkgZip []byte, trustKey string, err err
 	cmd.Dir = pluginDir
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if out, err := cmd.CombinedOutput(); err != nil {
-		return "", nil, "", fmt.Errorf("build remotehub: %w\n%s", err, out)
+		return "", nil, fmt.Errorf("build remotehub: %w\n%s", err, out)
 	}
 	binBytes, err := os.ReadFile(binTmp)
 	if err != nil {
-		return "", nil, "", err
+		return "", nil, err
 	}
 
 	files := map[string][]byte{
@@ -144,23 +138,8 @@ func compileRemoteHub() (pkgName string, pkgZip []byte, trustKey string, err err
 	files[binEntry] = binBytes
 
 	if files[m.UI.Native.Entry], err = os.ReadFile(filepath.Join(pluginDir, filepath.FromSlash(m.UI.Native.Entry))); err != nil {
-		return "", nil, "", err
+		return "", nil, err
 	}
-
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		return "", nil, "", err
-	}
-	const keyID = "core-node-dev"
-	sig, err := pkgsig.Sign(files, m.Publisher, keyID, priv)
-	if err != nil {
-		return "", nil, "", err
-	}
-	sigBytes, err := json.Marshal(sig)
-	if err != nil {
-		return "", nil, "", err
-	}
-	files[pkgsig.SignatureFile] = sigBytes
 
 	paths := make([]string, 0, len(files))
 	for p := range files {
@@ -172,33 +151,33 @@ func compileRemoteHub() (pkgName string, pkgZip []byte, trustKey string, err err
 	for _, p := range paths {
 		fw, err := zw.Create(p)
 		if err != nil {
-			return "", nil, "", err
+			return "", nil, err
 		}
 		if _, err := fw.Write(files[p]); err != nil {
-			return "", nil, "", err
+			return "", nil, err
 		}
 	}
 	if err := zw.Close(); err != nil {
-		return "", nil, "", err
+		return "", nil, err
 	}
 
 	pkgName = fmt.Sprintf("%s-%s.s2plugin", m.Key, m.Version)
-	pubB64 := base64.StdEncoding.EncodeToString(pub)
-	return pkgName, zipBuf.Bytes(), keyID + "=" + pubB64, nil
+	return pkgName, zipBuf.Bytes(), nil
 }
 
-func remoteHubBuiltin(t *testing.T) (builtinDir, trustKey string) {
+func remoteHubBuiltin(t *testing.T) string {
 	t.Helper()
 	workDir, err := os.MkdirTemp("", "s2w-")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(workDir) })
-	builtinDir = filepath.Join(workDir, "builtin")
+	builtinDir := filepath.Join(workDir, "builtin")
 	if err := os.MkdirAll(builtinDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	return builtinDir, buildRemoteHub(t, builtinDir)
+	buildRemoteHub(t, builtinDir)
+	return builtinDir
 }
 
 type coreNode struct {
@@ -222,11 +201,10 @@ func runCoreNode(ctx context.Context, cfg *config.Config, version string, log *s
 	if err := b.startCluster(); err != nil {
 		return err
 	}
-	trust, err := b.buildCoreServices()
-	if err != nil {
+	if err := b.buildCoreServices(); err != nil {
 		return err
 	}
-	if err := b.startPluginRuntime(trust); err != nil {
+	if err := b.startPluginRuntime(); err != nil {
 		return err
 	}
 	b.buildBackground()
@@ -261,20 +239,20 @@ func pickCoreNodeAddr(t *testing.T) string {
 	return addr
 }
 
-func startCoreNode(t *testing.T, db *store.DB, mr *miniredis.Miniredis, builtinDir, trustKey, nodeID, adminEmail, adminPass string) *coreNode {
+func startCoreNode(t *testing.T, db *store.DB, mr *miniredis.Miniredis, builtinDir, nodeID, adminEmail, adminPass string) *coreNode {
 	t.Helper()
 	for attempt := range 4 {
-		n, bindBusy := tryStartCoreNode(t, db, mr, builtinDir, trustKey, nodeID, adminEmail, adminPass)
+		n, bindBusy := tryStartCoreNode(t, db, mr, builtinDir, nodeID, adminEmail, adminPass)
 		if !bindBusy {
 			return n
 		}
 		t.Logf("retrying core %s startup after transient port collision (attempt %d)", nodeID, attempt+1)
 	}
-	n, _ := tryStartCoreNode(t, db, mr, builtinDir, trustKey, nodeID, adminEmail, adminPass)
+	n, _ := tryStartCoreNode(t, db, mr, builtinDir, nodeID, adminEmail, adminPass)
 	return n
 }
 
-func tryStartCoreNode(t *testing.T, db *store.DB, mr *miniredis.Miniredis, builtinDir, trustKey, nodeID, adminEmail, adminPass string) (*coreNode, bool) {
+func tryStartCoreNode(t *testing.T, db *store.DB, mr *miniredis.Miniredis, builtinDir, nodeID, adminEmail, adminPass string) (*coreNode, bool) {
 	t.Helper()
 	workDir, err := os.MkdirTemp("", "s2n-")
 	if err != nil {
@@ -314,8 +292,6 @@ func tryStartCoreNode(t *testing.T, db *store.DB, mr *miniredis.Miniredis, built
 			RunDir:             filepath.Join(workDir, "r"),
 			BuiltinDir:         builtinDir,
 			DevMode:            true,
-			VerifySignatures:   true,
-			OfficialRootKeys:   []string{trustKey},
 			EgressAllowPrivate: true,
 			MaxPackageBytes:    64 << 20,
 		},

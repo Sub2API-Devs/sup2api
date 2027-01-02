@@ -30,7 +30,7 @@ func TestAC44_PluginWritesTheAnswer(t *testing.T) {
 	m := e.Mock()
 	platforms := e.NodePlatforms(admin)
 	dp := e.NewDerivedPlugin(admin, TestPluginAnswerLines)
-	e.InstallVersion(admin, e.TestPluginPackage(TestPluginAnswerLines, dp.Signer, slices.Collect(maps.Values(platforms))...), nil)
+	e.InstallVersion(admin, e.TestPluginPackage(TestPluginAnswerLines, dp.Publisher, slices.Collect(maps.Values(platforms))...), nil)
 
 	tn := e.newTenantShell(admin, e.Name("grp-lines"), 1, "50")
 	tn.Model = e.RunModelOf(admin, "gpt", "lines")

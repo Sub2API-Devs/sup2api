@@ -1,5 +1,5 @@
 // Package install implements the plugin install lifecycle: upload and
-// review, consent, reject, uninstall, and publisher management/revocation.
+// review, consent, reject and uninstall.
 package install
 
 import (
@@ -63,11 +63,10 @@ const (
 // (CONTRACTS §5.7).
 var ErrPackageGone = core.NewError(http.StatusGone, "package_gone", "no reachable node holds the package of this version; bring a node that holds it back online, or upload it again")
 
-// Deps are the collaborators of Service. Bus, Schemas, Accounts and Store may be nil.
+// Deps are the collaborators of Service. Bus, Schemas and Accounts may be nil.
 type Deps struct {
 	Mutations   core.PluginMutationGate
 	DB          *store.DB
-	Trust       *pkg.TrustStore
 	Authz       core.Authorizer
 	Permissions core.PermissionCatalog
 	Defaults    core.PluginDefaultsApplier
@@ -87,9 +86,6 @@ type Deps struct {
 	Local PluginRefresher
 	// Packages holds the package bytes; PostgreSQL keeps only their sha256.
 	Packages *blobs.Source
-	// Store tells whether the official store lists a publisher id, which a
-	// local publisher may not take; nil when there is no store.
-	Store StorePublishers
 	// Converters reviews the converters a version declares and keeps the
 	// administrator's answers for when it runs (design #25 §H.4); nil
 	// reviews none.

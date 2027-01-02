@@ -54,7 +54,6 @@ const CARD_PAGES = [
   '/ledger',
   '/users',
   '/plugins',
-  '/publishers',
   '/nodes',
   '/system/tasks',
   '/system/audit',
@@ -71,7 +70,6 @@ const FIRST_SCREEN_PAGES = [
   '/usage',
   '/ledger',
   '/users',
-  '/publishers',
   '/system/audit',
   '/me/api-keys',
   '/me/usage'

@@ -54,8 +54,6 @@ const (
 	PluginGrantDBSchemaUnconfined Key = "plugin:grant:db_schema_unconfined"
 	PluginEgressRead              Key = "plugin:egress:read"
 	PluginMarketRead              Key = "plugin:market:read"
-	PublisherRead                 Key = "publisher:read"
-	PublisherManage               Key = "publisher:manage"
 	NodeRead                      Key = "node:read"
 	AuditRead                     Key = "audit:read"
 	TaskRead                      Key = "task:read"

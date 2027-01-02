@@ -128,7 +128,7 @@
 | 文件 | 用途 |
 |---|---|
 | `chain/env.sh` | 端口、目录和库名，全部可用环境变量覆盖 |
-| `chain/build.sh <名字> [<next 目录>]` | 从任意检出构建核心和签名的插件包，放在 `$LT_HOME/build/<名字>`；用 `go build -overlay` 加一个 pprof 监听，不改产品代码 |
+| `chain/build.sh <名字> [<next 目录>]` | 从任意检出构建核心和插件包，放在 `$LT_HOME/build/<名字>`；用 `go build -overlay` 加一个 pprof 监听，不改产品代码 |
 | `chain/stack.sh up\|nodes\|down\|status` | 起停 PostgreSQL（`sdk/testpg` 的二进制，独立数据目录，`fsync=on`）、Valkey、mock、两个核心；每个构建用自己的库 `lt_<名字>`；`nodes` 会清空 Valkey |
 | `chain/fixture.sh` | 分组、用户、Key（SQL），账号（控制台 API），场景成员关系；可重复执行 |
 | `chain/run.sh <标签> <场景> <RPM>` | 跑一级：爬坡、保持、采样、pprof、等积压清空、对账；`mock` 场景绕过核心直接打 mock |
