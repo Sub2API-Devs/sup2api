@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import ElementPlus, { ElMessage } from 'element-plus'
 import { apiRequest } from '@/kit'
 import TimezoneSelect from '@/components/TimezoneSelect.vue'
@@ -23,6 +23,8 @@ const serverSettings = {
   native_websocket: true,
   ws_max_connections: 32
 }
+
+enableAutoUnmount(afterEach)
 
 describe('SettingsView', () => {
   beforeEach(() => {

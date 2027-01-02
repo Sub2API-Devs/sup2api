@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ref } from 'vue'
 import { t } from '@/kit'
 import { IANA_TIMEZONES } from '@/utils/timezones'
 
@@ -8,6 +9,11 @@ defineProps<{
 }>()
 
 const emit = defineEmits<{ (e: 'update:modelValue', val: string): void }>()
+const opened = ref(false)
+
+function ensureOptionsLoaded(visible = true) {
+  if (visible) opened.value = true
+}
 </script>
 
 <template>
@@ -17,11 +23,15 @@ const emit = defineEmits<{ (e: 'update:modelValue', val: string): void }>()
     :aria-label="t('timezone.label')"
     filterable
     class="cxh-timezone-select"
+    @focus="ensureOptionsLoaded()"
+    @visible-change="ensureOptionsLoaded"
     @update:model-value="(v: string) => emit('update:modelValue', v)"
   >
     <!-- Choices offered above the timezones, such as the server's own. -->
     <slot />
-    <el-option v-for="name in IANA_TIMEZONES" :key="name" :label="name" :value="name" />
+    <template v-if="opened">
+      <el-option v-for="name in IANA_TIMEZONES" :key="name" :label="name" :value="name" />
+    </template>
   </el-select>
 </template>
 
