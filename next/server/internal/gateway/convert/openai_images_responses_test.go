@@ -6,7 +6,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
 // The image pair to Responses is a same-platform pair of its own: they

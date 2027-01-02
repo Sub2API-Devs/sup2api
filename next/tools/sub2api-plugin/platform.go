@@ -6,9 +6,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest/check"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pkgsig"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest/check"
+	"github.com/Sub2API-Devs/sup2api/sdk/pkgsig"
 )
 
 // A package carries the runtimes of one platform (runtimes/<os>-<arch>/);

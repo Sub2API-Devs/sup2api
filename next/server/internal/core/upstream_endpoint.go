@@ -1,7 +1,7 @@
 package core
 
 import (
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
 // One protocol may have several endpoints (CONTRACTS §156): the generations

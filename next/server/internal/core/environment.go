@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/protocol"
+	"github.com/Sub2API-Devs/sup2api/sdk/protocol"
 )
 
 // Environment variables (CONTRACTS §74.3) are the general runtime parameters

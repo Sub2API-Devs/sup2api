@@ -8,7 +8,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/moderation/internal/model"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pgdb"
+	"github.com/Sub2API-Devs/sup2api/sdk/pgdb"
 )
 
 // The one-time conversions of 0.16.0 (CONTRACTS §72.18). They need the

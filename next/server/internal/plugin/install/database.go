@@ -4,8 +4,8 @@ import (
 	"context"
 	"time"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
 // PluginDatabase is what GET /plugins/:key/database shows of a plugin's

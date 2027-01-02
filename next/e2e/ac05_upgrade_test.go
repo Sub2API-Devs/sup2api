@@ -9,15 +9,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
 // The market's test builds that upgrade a release (each plugin's
 // testdata/upgrade overlay): anthropic's changes the version only,
 // dynweight's adds a migration.
 const (
-	anthropicUpgradeFixture   = "0.6.5-test"
-	dynweightUpgradeFixture   = "0.9.4-test"
+	anthropicUpgradeFixture   = "0.6.6-test"
+	dynweightUpgradeFixture   = "0.9.5-test"
 	dynweightFixtureMigration = "0004_config_rule_count.sql"
 )
 

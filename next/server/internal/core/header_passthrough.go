@@ -4,7 +4,7 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/paramoverride"
+	"github.com/Sub2API-Devs/sup2api/sdk/paramoverride"
 )
 
 // Header passthrough (CONTRACTS §81). The rules engine lives in

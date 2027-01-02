@@ -8,12 +8,12 @@ import (
 	"net/http"
 	"slices"
 
-	irv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/irv1"
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/canon"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/irwire"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
+	irv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/irv1"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/sdk/irconv"
+	"github.com/Sub2API-Devs/sup2api/sdk/irconv/canon"
+	"github.com/Sub2API-Devs/sup2api/sdk/irconv/irwire"
 )
 
 // The two reply streams of a plugin's converter (ConverterService

@@ -6,8 +6,8 @@ import (
 	"log/slog"
 	"net/http"
 
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
 )
 
 // Renewal after an upstream 401 (CONTRACTS §141.2), as the Codex CLI's

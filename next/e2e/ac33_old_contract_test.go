@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/protocol"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/sdk/protocol"
 	"github.com/tidwall/gjson"
 )
 
@@ -18,7 +18,7 @@ import (
 // SDK of the previous contract reports.
 const oldProtocolSource = `package main
 
-import "github.com/Sub2API-Devs/sup2api/next/sdk/protocol"
+import "github.com/Sub2API-Devs/sup2api/sdk/protocol"
 
 func init() { protocol.Handshake.ProtocolVersion = protocol.ProtocolVersion - 1 }
 `

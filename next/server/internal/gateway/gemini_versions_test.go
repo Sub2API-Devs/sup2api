@@ -3,7 +3,7 @@ package gateway
 import (
 	"testing"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/providers/gemini"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/providers/gemini"
 )
 
 // Gemini's /v1 endpoints are served like the /v1beta ones (CONTRACTS §134):

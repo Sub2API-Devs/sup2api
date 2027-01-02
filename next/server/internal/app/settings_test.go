@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/protocol"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
+	"github.com/Sub2API-Devs/sup2api/sdk/protocol"
 )
 
 // Every section of the SDK has exactly one owner.

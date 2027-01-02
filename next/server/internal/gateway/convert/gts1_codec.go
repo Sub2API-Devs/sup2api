@@ -1,8 +1,8 @@
 package convert
 
 import (
-	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/canon"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert/gts1"
+	"github.com/Sub2API-Devs/sup2api/sdk/irconv/canon"
 )
 
 // Signatures is the core's SignatureCodec: gts1 (package gts1,

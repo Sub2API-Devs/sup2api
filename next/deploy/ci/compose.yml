@@ -1,5 +1,5 @@
 # Go test runner on the test server. Joins the testdb network so tests reach
-# PostgreSQL/Redis by service name. Usage (on ovh, from the synced repo root):
+# PostgreSQL/Redis by service name. Usage (on a Docker host, from the synced repo root):
 #   docker compose -f next/deploy/ci/compose.yml run --rm gotest go test ./internal/plugin/sandbox/...
 name: sub2api-next-ci
 services:

@@ -44,7 +44,7 @@ import (
 
 // sdkTestdata holds the recorded upstream replies ("recorded/..."), next to
 // the protocol units that read them.
-const sdkTestdata = "../../../../sdk/irconv/canon/testdata"
+const sdkTestdata = "../../../../../sdk/irconv/canon/testdata"
 
 var update = flag.Bool("update", false, "rewrite the want files of golden samples and IR snapshots")
 
