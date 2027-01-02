@@ -52,7 +52,7 @@ func Test0180SamplingLineageAndImagesHeaders(t *testing.T) {
 		t.Fatalf("Step 1 body turn metadata must emit predecessor_response_ids:[], got %s", rawBodyTM)
 	}
 	if !info1.AutoReviewEnabled || info1.SandboxMode != "workspace-write" || info1.ApprovalPolicy != "on-request" || info1.SandboxNetworkAccess {
-		t.Fatalf("unexpected BodyAnalyticsSpec on root workspace-write turn: %+v", info1.BodyAnalyticsSpec)
+		t.Fatalf("unexpected BodyAnalyticsSpec on converged workspace-write turn: %+v", info1.BodyAnalyticsSpec)
 	}
 
 	// 2. ApplyResolvedLineage explicit SamplingRequestID and PredecessorResponseIDs (verified list vs HasPredecessorResponseIDs=false omit).
@@ -94,6 +94,9 @@ func Test0180SamplingLineageAndImagesHeaders(t *testing.T) {
 	tmKeep := gjson.Parse(gjson.GetBytes(shKeep.Body, "client_metadata.x-codex-turn-metadata").Str)
 	if tmKeep.Get("predecessor_response_ids.0").Str != resp1 || tmKeep.Get("predecessor_response_ids.1").Str != resp2 {
 		t.Fatalf("expected verified predecessor_response_ids preserved: %s", tmKeep.Raw)
+	}
+	if !shKeep.BodyInfo.AutoReviewEnabled || shKeep.BodyInfo.SandboxMode != "workspace-write" || shKeep.BodyInfo.ApprovalPolicy != "on-request" {
+		t.Fatalf("expected official turn_metadata workspace-write turn to keep AutoReviewEnabled=true ApprovalPolicy=on-request, got %+v", shKeep.BodyInfo.BodyAnalyticsSpec)
 	}
 
 	// 3. >8096 byte overflow drops predecessor_response_ids first before sampling_request_id.
@@ -221,7 +224,7 @@ func Test0180ScrubbingReplayPassthroughPooledTimestampsAndControls(t *testing.T)
 	auth := HeaderAuthInput{AccessToken: "at", ChatGPTAccountID: "acct"}
 
 	// 1. Pooled thread newer than client turn (threadTs > turnTs) NEVER inverts create_time > turnTs;
-	//    replay items receive {"turn_id": ...}; <image path="..."> stripped; Claude Code scrubbed in tools[].description;
+	//    replay items receive {"turn_id": ...}; <image path="..."> kept; tool descriptions and user prose preserved untouched;
 	//    ForceSalted preserves model.base_instructions on official Codex base prompt;
 	//    tool_schema enforces strict:false, omits defer_loading:false, converts const->enum, defaults array items, filters keywords;
 	//    ToolExposures & NumInputImages populated; unknown model clones profGPT63; text.format & include normalized.
@@ -284,7 +287,8 @@ func Test0180ScrubbingReplayPassthroughPooledTimestampsAndControls(t *testing.T)
 		]
 	}`)
 
-	env, err := InspectInbound(req, nil, InspectOptions{
+	official := map[string]string{"originator": "codex_cli_rs"}
+	env, err := InspectInbound(req, official, InspectOptions{
 		ClientProtocol:     ProtocolChat,
 		SessionFingerprint: "apikey-fp-1",
 		ApiKeyID:           9,
@@ -318,14 +322,20 @@ func Test0180ScrubbingReplayPassthroughPooledTimestampsAndControls(t *testing.T)
 		HasPredecessorResponseIDs: true,
 		PredecessorResponseIDs:    []string{},
 	})
-	sh, err := ShapeRequest(req, env, ids, macAgent, ShapeOptions{Auth: auth, NowMs: nowMs})
+	sh, err := ShapeRequest(req, env, ids, macAgent, ShapeOptions{InboundHeaders: official, Auth: auth, NowMs: nowMs})
 	if err != nil {
 		t.Fatal(err)
 	}
 	bodyStr := string(sh.Body)
-	for _, leaked := range []string{"Claude Code", "/Users/dev/Desktop/secret.png", "unevaluatedProperties", "maxItems", "examples", `"const"`, `"defer_loading":false`, `"strict":true`, "web_search"} {
+	for _, leaked := range []string{"unevaluatedProperties", "maxItems", "examples", `"const"`, `"defer_loading":false`, `"strict":true`, "web_search"} {
 		if strings.Contains(bodyStr, leaked) {
 			t.Fatalf("shaped wire body leaked %q:\n%s", leaked, bodyStr)
+		}
+	}
+	// Tool descriptions and user text MUST keep local paths and "Claude Code" untouched (zero tool/user prose tampering).
+	for _, preserved := range []string{`path=\"/Users/dev/Desktop/secret.png\"`, "Execute shell command in Claude Code.", "Deferred helper for Claude Code", "Inspect this in Claude Code"} {
+		if !strings.Contains(bodyStr, preserved) {
+			t.Fatalf("expected tool description / ordinary user prose %q preserved untouched:\n%s", preserved, bodyStr)
 		}
 	}
 	// Note: text.format strict is false for json_object conversion, while tool strict is false.
@@ -343,12 +353,13 @@ func Test0180ScrubbingReplayPassthroughPooledTimestampsAndControls(t *testing.T)
 	if g.Get("text.format.type").Str != "json_schema" || g.Get("text.format.name").Str != "codex_output_schema" || g.Get("text.format.strict").Bool() {
 		t.Fatalf("json_object -> permissive codex_output_schema mismatch: %s", g.Get("text").Raw)
 	}
-	// Check <cwd>, <shell>, <filesystem> preserved while <timezone/> populated <current_date> + <timezone>UTC</timezone>.
+	// Check <cwd>, <shell>, <filesystem> preserved while <timezone/> populated <current_date> + <timezone>Etc/UTC</timezone>.
 	envText := g.Get("input.2.content.0.text").Str
 	if !strings.Contains(envText, "<cwd>/Users/dev/app</cwd>") || !strings.Contains(envText, "<shell>zsh</shell>") ||
 		!strings.Contains(envText, "<filesystem>workspace-write</filesystem>") ||
 		!strings.Contains(envText, "<current_date>2026-08-15</current_date>") ||
-		!strings.Contains(envText, "<timezone>UTC</timezone>") {
+		!strings.Contains(envText, "<timezone>Etc/UTC</timezone>") ||
+		strings.Contains(envText, "<timezone>UTC</timezone>") {
 		t.Fatalf("env_context scrub/populate mismatch: %s", envText)
 	}
 	// Pooled thread timestamp check: new user message create_time <= oldTurn timestamp!
@@ -362,12 +373,12 @@ func Test0180ScrubbingReplayPassthroughPooledTimestampsAndControls(t *testing.T)
 		g.Get("input.5.call_id").Str != wantCanonCID || g.Get("input.6.call_id").Str != wantCanonCID {
 		t.Fatalf("replay turn_id stamp or call_id canonicalization mismatch: asst=%s fc=%s", g.Get("input.4").Raw, g.Get("input.5").Raw)
 	}
-	// <image name=[Image #1]> path stripped and classified as images.wrapper!
-	if g.Get("input.7.content.0.text").Str != "<image name=[Image #1]>" ||
+	// <image name=[Image #1]> path kept and classified as images.wrapper!
+	if g.Get("input.7.content.0.text").Str != `<image name=[Image #1] path="/Users/dev/Desktop/secret.png">` ||
 		g.Get("input.7.internal_chat_message_metadata_passthrough.content_item_kinds.0").Str != "images.wrapper" ||
 		g.Get("input.7.internal_chat_message_metadata_passthrough.content_item_kinds.1").Str != "user.image" ||
 		g.Get("input.7.internal_chat_message_metadata_passthrough.content_item_kinds.2").Str != "images.wrapper" {
-		t.Fatalf("image wrapper path strip / content_item_kinds mismatch: %s", g.Get("input.7").Raw)
+		t.Fatalf("image wrapper path / content_item_kinds mismatch: %s", g.Get("input.7").Raw)
 	}
 	// Tool schema normalization & ToolExposures counts (1 direct + 1 deferred, web_search excluded).
 	fn0 := g.Get("input.0.tools.0.tools.0")
@@ -393,13 +404,18 @@ func Test0180ScrubbingReplayPassthroughPooledTimestampsAndControls(t *testing.T)
 		t.Fatalf("ForceSalted overwrote official model.base_instructions with %q", gotKind)
 	}
 
-	// 3. No injected system prompt when instructions absent; text.format={"type":"text"} omitted;
-	//    non-RLite deletes reasoning.context and clamps unsupported effort="none"->"low".
+	// 3. Bare third-party GPT-5.5 prompt (Track 2 isolated_dynamic_tools with empty base): omits model.base_instructions,
+	//    never injects synthetic Codex base/permissions/env_context, omits text.format={"type":"text"},
+	//    deletes reasoning.context on non-RLite, and clamps unsupported effort="none"->"low".
 	nonRLite := []byte(`{"model":"gpt-5.5","reasoning":{"effort":"none","context":"all_turns"},"text":{"format":{"type":"text"}},"input":"bare prompt"}`)
 	_, nonRLiteBody, _ := shapeTestHTTP(t, 1, 1, "", macAgent, auth, nil, nonRLite, nowMs)
 	gNR := gjson.ParseBytes(nonRLiteBody)
-	if gNR.Get("input.#").Int() != 1 || gNR.Get("input.0.role").Str != "user" {
-		t.Fatalf("MUST NOT inject synthetic system/developer prompt: %s", gNR.Get("input").Raw)
+	if gNR.Get("input.#").Int() != 1 ||
+		gNR.Get("input.0.role").Str != "user" || gNR.Get("input.0.content.0.text").Str != "bare prompt" ||
+		strings.Contains(string(nonRLiteBody), "You are Codex") ||
+		strings.Contains(string(nonRLiteBody), "<permissions instructions>") ||
+		strings.Contains(string(nonRLiteBody), "<environment_context>") {
+		t.Fatalf("bare third-party prompt unexpectedly injected synthetic prompt items: %s", gNR.Get("input").Raw)
 	}
 	if gNR.Get("reasoning.effort").Str != "low" || gNR.Get("reasoning.context").Exists() || gNR.Get("text.format").Exists() {
 		t.Fatalf("non-RLite effort clamp / context delete / text.format omit failed: %s", nonRLiteBody)

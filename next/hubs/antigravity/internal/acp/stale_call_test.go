@@ -115,7 +115,7 @@ func TestAccountAdvancedDuringStart(t *testing.T) {
 func TestAccountChangeEndsRunningUsage(t *testing.T) {
 	t.Parallel()
 	p := newFakePool(t, PoolConfig{})
-	agytest.WriteExecutable(t, p.bin, "#!/bin/sh\n: > \"$HOME/running\"\nexec sleep 60\n")
+	agytest.WriteExecutable(t, p.bin, "#!/usr/bin/env python3\nimport os, time\nopen(os.path.join(os.environ['HOME'], 'running'), 'w').close()\ntime.sleep(60)\n")
 	in := p.input("")
 	in.CredVersion = 1
 	done := make(chan error, 1)

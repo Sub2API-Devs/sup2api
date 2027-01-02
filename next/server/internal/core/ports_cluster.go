@@ -190,7 +190,7 @@ func PublishAccountChange(ctx context.Context, bus Bus, ch AccountChange) error 
 
 // AccountChangeQuota is the kind of an account:changed message that only
 // announces a written quota snapshot: subscribers drop what they keep of the
-// account's quota and nothing else (MODEL-AVAILABILITY-PRECHECK-DESIGN §7).
+// account's quota and nothing else (CONTRACTS §44.7).
 // Older nodes ignore the kind and drop everything, which is only slower.
 const AccountChangeQuota = "quota"
 
@@ -230,8 +230,9 @@ type BusReconnects interface {
 // Slots is the distributed concurrency limiter. Members are prefixed with
 // the boot id so slots of dead nodes can be reclaimed safely.
 type Slots interface {
-	// Acquire takes one slot of kind ("account"|"apikey"|"ws") for id if fewer than
-	// limit are held (limit <= 0 = unlimited). release is idempotent.
+	// Acquire takes one slot of kind ("account"|"ws"|UserSlots|KeySlots|
+	// GlobalSlots) for id if fewer than limit are held (limit <= 0 =
+	// unlimited). release is idempotent.
 	Acquire(ctx context.Context, kind string, id int64, limit int, requestID string) (release func(), ok bool, err error)
 	InUse(ctx context.Context, kind string, id int64) (int, error)
 	InUseMany(ctx context.Context, kind string, ids []int64) (map[int64]int, error)
@@ -250,10 +251,21 @@ type PickSlots interface {
 // released. Callers must use it for all work admitted by the slot, and release
 // it before another attempt. A Redis failure must not silently admit uncounted
 // work, but a slot lost later never stops the work it admitted: the slot is
-// counted again (docs/GATEWAY-CONCURRENCY-DESIGN.md §4).
+// counted again (CONTRACTS §78.5).
 type LeasedSlots interface {
 	Slots
 	AcquireLease(ctx context.Context, kind string, id int64, limit int, requestID string) (context.Context, func(), bool, error)
+	// AcquireLeases is AcquireLease of every target at once: all of their
+	// slots are taken, or none when one of them is at its limit.
+	AcquireLeases(ctx context.Context, targets []SlotTarget, requestID string) (context.Context, func(), bool, error)
+}
+
+// SlotTarget is one slot of AcquireLeases: of kind for ID, if fewer than
+// Limit are held (<= 0 = unlimited).
+type SlotTarget struct {
+	Kind  string
+	ID    int64
+	Limit int
 }
 
 // AcquireSlot keeps simple test limiters compatible while production uses
@@ -264,6 +276,29 @@ func AcquireSlot(ctx context.Context, slots Slots, kind string, id int64, limit 
 	}
 	release, ok, err := slots.Acquire(ctx, kind, id, limit, requestID)
 	return ctx, release, ok, err
+}
+
+// AcquireSlots is AcquireSlot of every target at once. A simple test limiter
+// takes them one by one and gives back those taken when one is refused.
+func AcquireSlots(ctx context.Context, slots Slots, targets []SlotTarget, requestID string) (context.Context, func(), bool, error) {
+	if leased, ok := slots.(LeasedSlots); ok {
+		return leased.AcquireLeases(ctx, targets, requestID)
+	}
+	var taken []func()
+	release := func() {
+		for _, r := range taken {
+			r()
+		}
+	}
+	for _, t := range targets {
+		r, ok, err := slots.Acquire(ctx, t.Kind, t.ID, t.Limit, requestID)
+		if err != nil || !ok {
+			release()
+			return ctx, func() {}, false, err
+		}
+		taken = append(taken, r)
+	}
+	return ctx, release, true, nil
 }
 
 // SlotSpec is one concurrency slot a request takes on an account.
@@ -303,7 +338,7 @@ type Admission struct {
 }
 
 // AccountQueue hands out an account's slots in order of arrival, across nodes
-// (docs/GATEWAY-CONCURRENCY-DESIGN.md §3.6).
+// (CONTRACTS §78.5).
 type AccountQueue interface {
 	// Acquire takes the claim's slots, or joins the queue when it may wait.
 	// A claim whose Acquire failed and is not tried again must Leave.

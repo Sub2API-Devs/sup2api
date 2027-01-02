@@ -16,7 +16,7 @@ type User struct {
 	DisplayName    string     `gorm:"column:display_name;default:(-)"`                    // character varying(100) default ''::character varying
 	PasswordHash   string     `gorm:"column:password_hash"`                               // character varying(255)
 	Status         *string    `gorm:"column:status;default:(-)"`                          // character varying(20) default 'active'::character varying
-	MaxConcurrency *int       `gorm:"column:max_concurrency;default:(-)"`                 // integer default 5
+	MaxConcurrency int        `gorm:"column:max_concurrency;default:(-)"`                 // integer default 0
 	LastLoginAt    *time.Time `gorm:"column:last_login_at"`                               // timestamp with time zone
 	CreatedAt      time.Time  `gorm:"column:created_at;default:(-);autoCreateTime:false"` // timestamp with time zone default now()
 	UpdatedAt      time.Time  `gorm:"column:updated_at;default:(-);autoUpdateTime:false"` // timestamp with time zone default now()
@@ -28,6 +28,8 @@ type User struct {
 	// the owners above this user, the top of its chain first and owner_id last (CONTRACTS §103); written with owner_id
 	OwnerPath      store.Int64s     `gorm:"column:owner_path;default:(-)"` // bigint[] default '{}'::bigint[]
 	OverdraftLimit *decimal.Decimal `gorm:"column:overdraft_limit"`        // numeric(20,8)
+	RpmLimit       int              `gorm:"column:rpm_limit;default:(-)"`  // integer default 0
+	TpmLimit       int64            `gorm:"column:tpm_limit;default:(-)"`  // bigint default 0
 }
 
 // TableName implements gorm's schema.Tabler.

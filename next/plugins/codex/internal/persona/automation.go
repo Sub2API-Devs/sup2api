@@ -96,6 +96,7 @@ var remoteOwnedSettingKeys = []string{
 	"auto_reset_days",
 	"auto_credits_enabled",
 	"require_proxy",
+	"timezone",
 }
 
 // HasRemoteOwnedSettingsKeys reports whether rawJSON explicitly includes any

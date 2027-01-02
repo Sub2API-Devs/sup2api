@@ -99,6 +99,7 @@ func TestNativeModelProbeWSAutoFallbackHTTPImagesErrorsAndTransitions(t *testing
 	wsFrameDoc := gjson.ParseBytes(wsFrames[0])
 	wsSessID := wsFrameDoc.Get("client_metadata.session_id").Str
 	wsTurnMeta := wsFrameDoc.Get("client_metadata.x-codex-turn-metadata").Str
+	wsEnvKind := wsFrameDoc.Get("input.0.internal_chat_message_metadata_passthrough.content_item_kinds.0").Str
 	wsEnvText := wsFrameDoc.Get("input.0.content.0.text").Str
 	wsPromptText := wsFrameDoc.Get("input.1.content.0.text").Str
 	if wsFrameDoc.Get("type").Str != "response.create" ||
@@ -107,10 +108,12 @@ func TestNativeModelProbeWSAutoFallbackHTTPImagesErrorsAndTransitions(t *testing
 		gjson.Get(wsTurnMeta, "request_kind").Str != "turn" ||
 		gjson.Get(wsTurnMeta, "session_id").Str != wsSessID ||
 		!strings.Contains(wsHdrs[0].Get("User-Agent"), engine.OfficialVersion) ||
+		wsFrameDoc.Get("input.#").Int() != 2 ||
+		wsEnvKind != "environments.environment_context" ||
 		!strings.Contains(wsEnvText, "<environment_context>") ||
 		!strings.Contains(wsEnvText, "<shell>zsh</shell>") ||
 		wsPromptText != engine.DefaultNativeTestPrompt {
-		t.Fatalf("WS frame missing 0.180.0 native disguise fields: %s", wsFrames[0])
+		t.Fatalf("WS frame missing 0.180.0 native Track 1 fields: %s", wsFrames[0])
 	}
 	if hdrSess := wsHdrs[0].Get("Session-Id"); !strings.Contains(hdrSess, wsSessID) {
 		t.Fatalf("WS handshake Session-Id %q did not match client_metadata.session_id %q", hdrSess, wsSessID)
@@ -195,6 +198,8 @@ func TestNativeModelProbeWSAutoFallbackHTTPImagesErrorsAndTransitions(t *testing
 	if gjson.Get(httpReq.Headers.Get("X-Codex-Turn-Metadata"), "request_kind").Str != "turn" ||
 		!strings.Contains(httpReq.Headers.Get("User-Agent"), engine.OfficialVersion) ||
 		bareHTTPSess == "" || !bytes.Contains(poolRawHTTP, []byte(bareHTTPSess)) ||
+		httpBodyDoc.Get("input.#").Int() != 2 ||
+		httpBodyDoc.Get("input.0.internal_chat_message_metadata_passthrough.content_item_kinds.0").Str != "environments.environment_context" ||
 		!strings.Contains(httpBodyDoc.Get("input.0.content.0.text").Str, "<environment_context>") ||
 		httpBodyDoc.Get("input.1.content.0.text").Str != "Direct HTTP turn." {
 		t.Fatalf("HTTP SSE probe missing x-codex-turn-metadata, cli:pool session-id (%q), or <environment_context>: hdr=%v body=%s",

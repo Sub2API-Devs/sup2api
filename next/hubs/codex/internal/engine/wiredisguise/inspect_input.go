@@ -48,7 +48,7 @@ type inputObjectScanner struct {
 }
 
 func writeInputAnchorSegment(h hash.Hash, hasAnchor *bool, tag, val string) {
-	val = strings.TrimSpace(stripInlineSystemReminders(val))
+	val = strings.TrimSpace(val)
 	if val == "" {
 		return
 	}
@@ -135,7 +135,7 @@ func scanStringInboundInput(
 	if (len(raw) <= 1024 && trimmed == "") || isSyntheticUserContextText(in.Str) {
 		return
 	}
-	cleaned := strings.TrimSpace(stripAllSyntheticContextSpans(in.Str))
+	cleaned := strings.TrimSpace(stripAllOfficialCodexContextSpans(in.Str))
 	digest := bodyDigestSeed(raw)
 	if cleaned != "" {
 		clipped := cleaned

@@ -42,14 +42,21 @@ const (
 // PassHeaders lists manifest passHeaders cleared when omitted so raw client headers never leak.
 var PassHeaders = []string{
 	"session-id",
+	"session_id",
 	"thread-id",
+	"conversation_id",
 	"x-codex-window-id",
+	"x-codex-installation-id",
+	"x-codex-beta-features",
 	"x-codex-turn-metadata",
 	"x-codex-turn-state",
 	"x-codex-parent-thread-id",
 	"x-openai-subagent",
 	"x-openai-memgen-request",
 	"x-openai-internal-codex-responses-lite",
+	"x-oai-client-device-id",
+	"openai-organization",
+	"openai-project",
 	"x-codex-guardian",
 	"x-claude-code-session-id",
 	"x-claude-code-parent-session-id",
@@ -57,6 +64,10 @@ var PassHeaders = []string{
 	"x-claude-code-request-class",
 	"x-client-request-id",
 	"x-codex-routing-hint",
+	"sentry-trace",
+	"traceparent",
+	"tracestate",
+	"baggage",
 }
 
 // HeaderAuthInput carries the account credentials fields required to construct

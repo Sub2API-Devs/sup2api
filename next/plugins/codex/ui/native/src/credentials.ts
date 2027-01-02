@@ -40,6 +40,10 @@ export const AUTOMATION_FIELDS = [
 ] as const
 export type AutomationField = (typeof AUTOMATION_FIELDS)[number]
 
+/** Account settings only Codex Hub stores (Go: account.hubOnlyFields): in the form, and sent, only once picked. */
+export const HUB_ONLY_FIELDS = ['timezone', 'telemetry_mode'] as const
+export type HubOnlyField = (typeof HUB_ONLY_FIELDS)[number]
+
 /** All per-account client & automation settings override keys preserved across re-authorization. */
 export const ACCOUNT_SETTINGS_FIELDS = [...CLIENT_FIELDS, ...AUTOMATION_FIELDS] as const
 export type AccountSettingsField = (typeof ACCOUNT_SETTINGS_FIELDS)[number]

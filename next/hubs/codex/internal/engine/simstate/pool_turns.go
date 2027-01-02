@@ -88,11 +88,27 @@ func (s *AccountPoolState) resolveRootTurn(
 	return s.resolveSubagentTurn(p, allowPassthrough, ownerSession, minTsMs, parentThreadTsMs, curSeq, ttlMs, contExp, changed)
 }
 
+func (s *AccountPoolState) findActiveHelperTurnForScope(callerScope string, nowMs int64) *RootTurnSlot {
+	if s.HelperTurn != nil && nowMs < s.HelperTurn.ExpiresAtMs && s.HelperTurn.matchesCallerScope(callerScope) {
+		return s.HelperTurn
+	}
+	for _, sl := range s.TurnSlots {
+		if sl != nil && sl.IsHelper && nowMs < sl.ExpiresAtMs && sl.matchesCallerScope(callerScope) {
+			return sl
+		}
+	}
+	return nil
+}
+
 func (s *AccountPoolState) resolveAuxHelperTurn(
 	p PoolResolveParams, allowPassthrough bool, ownerSession string, minTsMs int64, curSeq uint64, ttlMs, contExp int64, changed bool,
 ) (turnResolution, bool) {
 	nowMs := p.NowMs
-	if s.HelperTurn != nil && nowMs < s.HelperTurn.ExpiresAtMs {
+	if helper := s.findActiveHelperTurnForScope(p.CallerScope, nowMs); helper != nil {
+		if s.HelperTurn == nil || s.HelperTurn.ID != helper.ID {
+			cp := *helper
+			s.HelperTurn = &cp
+		}
 		return s.reuseOrBorrowHelperTurn(minTsMs, nowMs, curSeq, contExp, changed)
 	}
 	freeIdx := -1
@@ -113,8 +129,9 @@ func (s *AccountPoolState) resolveAuxHelperTurn(
 		s.TurnLastTs = clampTurnLastTs(s.TurnLastTs, UUIDv7TimestampMs(helperTurnID), floor)
 		if freeIdx >= 0 {
 			slot := &RootTurnSlot{
-				ID: helperTurnID, OwnerSession: ownerSession, LastTurnID: helperTurnID,
-				CreatedAtMs: nowMs, LastSeenMs: nowMs, ExpiresAtMs: nowMs + ttlMs, LastUsedSeq: curSeq, IsHelper: true,
+				ID: helperTurnID, OwnerSession: ownerSession, CallerScope: strings.TrimSpace(p.CallerScope),
+				LastTurnID: helperTurnID, CreatedAtMs: nowMs, LastSeenMs: nowMs,
+				ExpiresAtMs: nowMs + ttlMs, LastUsedSeq: curSeq, IsHelper: true,
 			}
 			cp := *slot
 			s.TurnSlots[freeIdx], s.HelperTurn = slot, &cp
@@ -130,14 +147,16 @@ func (s *AccountPoolState) resolveAuxHelperTurn(
 			preferredOwner = resolved
 		}
 	}
-	bIdx := pickBorrowTurnSlot(s.TurnSlots, preferredOwner)
+	bIdx := pickBorrowTurnSlot(s.TurnSlots, preferredOwner, p.CallerScope)
 	sl := s.TurnSlots[bIdx]
-	sl.LastUsedSeq, sl.LastSeenMs = curSeq, max(sl.LastSeenMs, nowMs)
 	bRoot, pTurn := sl.ID, cmp.Or(sl.LastTurnID, sl.ID)
 	bFloor := max(nowMs, minTsMs, UUIDv7TimestampMs(bRoot)+1, UUIDv7TimestampMs(pTurn)+1, s.TurnLastTs+1)
 	bTurn := mintDistinctFromBoth(bRoot, pTurn, bFloor)
 	s.TurnLastTs = max(s.TurnLastTs, UUIDv7TimestampMs(bTurn))
-	sl.LastTurnID = bTurn
+	if sl.matchesCallerScope(p.CallerScope) && strings.EqualFold(sl.OwnerSession, preferredOwner) {
+		sl.LastUsedSeq, sl.LastSeenMs = curSeq, max(sl.LastSeenMs, nowMs)
+		sl.LastTurnID = bTurn
+	}
 	return turnResolution{
 		slotIdx: bIdx, contExp: contExp, rootTurnID: bRoot, parentTurnID: pTurn,
 		turnID: bTurn, borrowed: true,
@@ -184,7 +203,7 @@ func (s *AccountPoolState) resolveUserRootTurn(
 	}
 
 	if !collisionForked && ownerSession != "" && strings.TrimSpace(p.ParentTurnID) != "" {
-		if sameIdx := s.findLatestOwnerTurnSlot(ownerSession); sameIdx >= 0 {
+		if sameIdx := s.findLatestOwnerTurnSlot(ownerSession, p.CallerScope); sameIdx >= 0 {
 			return s.chainIntraThreadRootTurn(sameIdx, p, logicalRoot, allowPassthrough, ownerSession, thr, minTsMs, curSeq, contExp), true
 		}
 	}

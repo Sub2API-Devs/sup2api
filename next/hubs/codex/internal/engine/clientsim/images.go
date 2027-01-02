@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/account"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/codexprim"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/persona"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/simstate"
@@ -95,12 +96,15 @@ func (s *Simulator) SimulateImagesUpstream(ctx context.Context, req UpstreamInpu
 	}
 
 	agent := req.Credentials.ResolveAgent(settings)
-	telemetryOn := settings.EffectiveTelemetryEnabled()
+	acctSettingsJSON := req.Account.GetSettingsJson()
+	acctOv := account.ParseAccountOverride(acctSettingsJSON)
+	telemetryOn := account.ResolveAccountTelemetryEnabled(settings.EffectiveTelemetryEnabled(), acctSettingsJSON)
 	ids := deriveDeterministicImageIdentity(accountID, userID, apiKeyID, req.Credentials.InstallationID, agent, !telemetryOn, rawBody, nowMs)
 	targetURL := cmp.Or(strings.TrimSpace(req.TargetURL), s.ImagesURL(isEdit))
 
 	var cookieHeader, obsHeader, routingOverride, chatModel string
 	if svc := s.svc.Load(); svc != nil && s.Host() != nil && accountID > 0 {
+		svc.ObserveAccountTelemetryMode(accountID, acctOv.TelemetryMode)
 		proxyURL := FormatAccountProxyURL(req.Account)
 		cookieHeader, _ = svc.CookieHeaderForAccount(ctx, accountID, proxyURL, targetURL)
 		routingOverride = svc.AccountRoutingOverride(accountID)
@@ -115,12 +119,12 @@ func (s *Simulator) SimulateImagesUpstream(ctx context.Context, req UpstreamInpu
 			AuxHelper:       true,
 		}).Encode()
 		turnAuth := buildTurnAuthInput(req.Account, req.Credentials, agent, ids.InstallationID)
-		if telemetryOn && turnAuth.AccessToken != "" {
+		if turnAuth.AccessToken != "" {
 			svc.TouchAccountOnRequest(
 				ctx, accountID, turnAuth.AccessToken, turnAuth.ChatGPTAccountID, turnAuth.InstallationID,
 				turnAuth.PlanType, proxyURL, agent.UserAgent, agent.Originator, turnAuth.FedRAMP, turnAuth.PinUserAgentVersion, false,
 			)
-			if isEdit && refSource != "" {
+			if telemetryOn && isEdit && refSource != "" {
 				svc.RecordImageGenEditCall(accountID, turnAuth, refSource)
 			}
 		}

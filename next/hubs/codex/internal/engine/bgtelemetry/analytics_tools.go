@@ -102,6 +102,7 @@ func appendToolDetailEvents(events []TrackEventEnvelope, records []simstate.Pend
 		case ToolCategoryCollab:
 			events = append(events, buildCollabToolCallEvent(base, rec, canon, termStatus, ctx))
 		case ToolCategoryControl:
+			base.ToolName = strings.ToLower(base.ToolName)
 			events = append(events, TrackEventEnvelope{
 				EventType:   EventControlToolCall,
 				EventParams: CodexControlToolCallEventParams{CodexToolItemEventBase: base, Success: termStatus == "completed"},

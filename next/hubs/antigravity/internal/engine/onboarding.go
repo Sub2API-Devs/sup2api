@@ -213,17 +213,27 @@ func (e *Engine) onboardingError(ctx context.Context, err error, proxyURL string
 	return he
 }
 
-// parseCallbackCodeAndState reads the URL the browser ended up at, or its query. The state is required: it is what
-// proves that the code answers this authorization and not one somebody else started.
+// parseCallbackCodeAndState reads the URL the browser ended up at, or its query or fragment. The state is required: it
+// is what proves that the code answers this authorization and not one somebody else started.
 func parseCallbackCodeAndState(raw string) (code, state string, err error) {
-	query := strings.TrimSpace(raw)
-	if query == "" {
+	s := strings.ReplaceAll(strings.Trim(raw, "\"'<>` \t\r\n"), "&amp;", "&")
+	if s == "" {
 		return "", "", invalidRequest("callback_url is required / 请输入回调 URL")
 	}
-	if u, pErr := url.Parse(query); pErr == nil && u.RawQuery != "" {
-		query = u.RawQuery
+	s, fragment, _ := strings.Cut(s, "#")
+	_, query, found := strings.Cut(s, "?")
+	if !found && !strings.Contains(s, "://") && strings.Contains(s, "=") {
+		query = s
 	}
-	q, _ := url.ParseQuery(query)
+	q, qErr := url.ParseQuery(query)
+	if qErr != nil {
+		return "", "", invalidRequest("Paste the complete callback URL: it must contain code and state / 请粘贴完整的回调地址，其中必须包含 code 和 state")
+	}
+	if strings.TrimSpace(q.Get("code")) == "" && strings.TrimSpace(q.Get("error")) == "" && fragment != "" {
+		if fq, fErr := url.ParseQuery(fragment); fErr == nil {
+			q = fq
+		}
+	}
 	if denied := strings.TrimSpace(q.Get("error")); denied != "" {
 		return "", "", &hubcore.HubError{
 			HTTPStatus: http.StatusBadRequest,

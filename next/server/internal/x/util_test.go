@@ -23,6 +23,16 @@ func TestItoa64(t *testing.T) {
 	}
 }
 
+func TestDeref(t *testing.T) {
+	n, s := 7, "a"
+	if Deref(&n) != 7 || Deref(&s) != "a" {
+		t.Error("a pointer gives its value")
+	}
+	if Deref[int](nil) != 0 || Deref[string](nil) != "" {
+		t.Error("nil gives the zero value")
+	}
+}
+
 func TestTruncUTF8(t *testing.T) {
 	tests := []struct {
 		s    string

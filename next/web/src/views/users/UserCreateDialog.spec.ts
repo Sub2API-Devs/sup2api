@@ -127,4 +127,30 @@ describe('user create dialog', () => {
     await team.submit()
     expect(mocks.post.mock.calls[1][1].owner_id).toBeUndefined()
   })
+
+  it('sends the rate caps filled in, the others as 0; none at all when left empty', async () => {
+    const { w, submit } = await render()
+    const cap = (f: string) => w.get(`input[data-testid="user-limit-${f}"]`)
+    expect(cap('rpm_limit').attributes('placeholder')).toBe('不限')
+    await cap('rpm_limit').setValue('60')
+    await submit()
+    expect(mocks.post.mock.calls[0][1]).toMatchObject({ rpm_limit: 60, tpm_limit: 0, max_concurrency: 0 })
+
+    const empty = await render()
+    await empty.submit()
+    expect(mocks.post.mock.calls[1][1]).not.toHaveProperty('rpm_limit')
+  })
+
+  it('refuses a cap out of range before any request, and starts empty when opened again', async () => {
+    const { w, submit } = await render()
+    const cap = () => w.get<HTMLInputElement>('input[data-testid="user-limit-rpm_limit"]')
+    await cap().setValue('1.5')
+    await submit()
+    expect(mocks.post).not.toHaveBeenCalled()
+    expect(w.text()).toContain('请输入 0 到 1,000,000 之间的整数，或留空')
+    await w.setProps({ open: false })
+    await w.setProps({ open: true })
+    await flushPromises()
+    expect(cap().element.value).toBe('')
+  })
 })

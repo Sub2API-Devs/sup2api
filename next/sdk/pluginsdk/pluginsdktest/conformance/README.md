@@ -1,6 +1,6 @@
 # 平台插件一致性套件
 
-依据 `docs/DESIGN-2026-11-18-PLUGIN-FORWARDING-V2.md` §14.1。每个平台插件在自己的测试里调用一次 `conformance.Run`，套件用假宿主（`pluginsdktest`）逐条检查第 1 到第 11 条规则，外加余额设计（`docs/DESIGN-2026-11-18-UPSTREAM-PLUGINS-AND-BALANCE.md` 3.1.7）加的 `12_balance`。转发设计 §14.1 的第 12、13 条（`ValidateCredentials` 等的标准输入、bedrock 的 SigV4 校验）不在本套件里。
+依据 CONTRACTS §112。每个平台插件在自己的测试里调用一次 `conformance.Run`，套件用假宿主（`pluginsdktest`）逐条检查第 1 到第 11 条转发规则，外加账号余额契约（CONTRACTS §52）的 `12_balance` 与插件回答契约（CONTRACTS §151）的 `13`–`20` 条。`ValidateCredentials` 等的标准输入与 bedrock 的 SigV4 校验不在本套件里。
 
 ## 一行调用
 
@@ -104,7 +104,7 @@ Exceptions: []conformance.Exception{{
 - 只覆盖给出的用例。没有用例的端点、账号类型、请求形状没有被检查；第 1 条只核对 `Protocols` 列出的协议，不从清单推断插件服务哪些协议（每个协议有哪些形式是从端点定义读的）。
 - 第 8 条拦得住经默认传输、默认解析器（主机名）和出口隧道的拨号；直接拨 IP 字面量、或用 cgo、`syscall` 开套接字的代码拦不住。
 - 第 9 条只测“阻塞在宿主调用里时被取消”；插件在两次宿主调用之间自己算很久不在范围内。
-- 第 10 条用 8 MiB（套件内部的常量 `largeBodySize`，`Plugin` 没有设置它的字段；取消的等待时限 `cancelWait` 同样）而不是网关请求体上限的默认值 128 MiB（分配随大小线性，比值相同），计量的是整个进程的分配减去参照插件，插件在后台另起的 goroutine 也算在内；填充字段被插件过滤掉时测到的就少。
+- 第 10 条用 8 MiB（套件内部的常量 `largeBodySize`，`Plugin` 没有设置它的字段；取消的等待时限 `cancelWait` 同样）而不是网关请求体上限的默认值 256 MiB（分配随大小线性，比值相同），计量的是整个进程的分配减去参照插件，插件在后台另起的 goroutine 也算在内；填充字段被插件过滤掉时测到的就少。
 - 第 6、7 条比较的是交回的请求，不比较取回（插件按账号缓存令牌是允许的）。第 7 条只能抓到请求随账号变化的复用。
 - 第 11 条没有元信息里的“传输”字段可用（`RequestMeta` 没有这个字段），WebSocket 轮次由用例的 `WebSocket` 标出，插件怎么认出它是插件自己的事（例如按 `meta.endpoint`）。
 - 不检查 `Monitor`，也不检查 `ValidateCredentials`、`ClassifyError`、`BuildTestRequest`、`BuildModelsRequest`（§14.1 第 12 条）和 SigV4（第 13 条）。

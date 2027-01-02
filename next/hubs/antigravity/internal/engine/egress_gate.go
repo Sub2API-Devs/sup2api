@@ -54,7 +54,8 @@ func checkEgressPolicy(acc AccountRecord, settings HubSettings, idx *EgressPeerI
 		return egressRefusal(600, "Exit belongs to a datacenter network / 出口属于数据中心机房网段，已按策略拦截")
 	}
 	if settings.BlockSameSubnet24 {
-		subnet := cmp.Or(IPv4Subnet24(rep.IP), rep.Subnet24)
+		proxyHost, _, _ := inspectPlainProxyURL(acc.ProxyURL)
+		subnet := cmp.Or(IPv4Subnet24(rep.IP), rep.Subnet24, IPv4Subnet24(proxyHost))
 		if ids := idx.subnetPeers(subnet, acc.ID); len(ids) > 0 {
 			return egressRefusal(300, fmt.Sprintf("Exit shares subnet %s with account %s / 出口与账号 %s 处于同一 /24 网段 %s，已按策略拦截", subnet, formatAccountIDs(ids), formatAccountIDs(ids), subnet))
 		}

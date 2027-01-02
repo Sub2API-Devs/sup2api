@@ -172,104 +172,155 @@ func planInputTurnIDsFromItems(src []byte, items []gjson.Result, ids TurnIdentit
 	return turnIDs[0], perElemTurnID
 }
 
+func isDeveloperOrSystemItem(item gjson.Result) bool {
+	if !item.IsObject() || isAdditionalToolsItem(item) || isConfigUpdateItem(item) {
+		return false
+	}
+	role := item.Get("role").Str
+	return role == "developer" || role == "system"
+}
+
+func normalizeLeadOfficialBaseItem(elem gjson.Result, threadID string, responsesLite bool) []byte {
+	baseText, ok := extractSingleOfficialBaseText(elem)
+	if !ok {
+		return nil
+	}
+	return buildBaseInstructionsItem(threadID, baseText, responsesLite)
+}
+
 func rewriteAndBuildFinalInput(
 	src []byte,
 	input gjson.Result,
 	atItem []byte,
-	devPrefix []byte,
+	slots preparedPromptSlots,
 	ids TurnIdentity,
+	clock envClock,
 	prewarm, responsesLite, emulateClient bool,
 	profile ModelProfile,
 ) []byte {
-	leadDevs := collectNonEmptyItems(atItem, devPrefix)
+	leadAll := collectNonEmptyItems(atItem, slots.slot1Base, slots.slot2Dev)
 	switch {
 	case !input.Exists() || input.Type == gjson.Null:
-		return joinJSONArray(leadDevs)
+		return joinJSONArray(leadAll)
 	case input.Type == gjson.String:
-		return rewriteStringInput(src, input, leadDevs, ids, prewarm, responsesLite)
+		return rewriteStringInput(src, input, leadAll, ids, clock, slots.official, prewarm, responsesLite)
 	case input.IsObject():
-		return rewriteSingleObjectInput(src, input, atItem, devPrefix, leadDevs, ids, prewarm, responsesLite, emulateClient, profile)
+		return rewriteSingleObjectInput(src, input, atItem, slots, leadAll, ids, clock, prewarm, responsesLite, emulateClient, profile)
 	case input.IsArray():
-		return rewriteArrayInput(src, input, atItem, devPrefix, ids, prewarm, responsesLite, emulateClient, profile)
+		return rewriteArrayInput(src, input, atItem, slots, ids, clock, prewarm, responsesLite, emulateClient, profile)
 	default:
 		return sliceOfResult(src, input)
 	}
 }
 
-func rewriteStringInput(src []byte, input gjson.Result, leadDevs [][]byte, ids TurnIdentity, prewarm, responsesLite bool) []byte {
+func rewriteStringInput(src []byte, input gjson.Result, leadItems [][]byte, ids TurnIdentity, clock envClock, scrubEnvContext, prewarm, responsesLite bool) []byte {
 	firstTurnID := ids.TurnID
 	if prewarm {
 		firstTurnID = ""
 	}
 	rawStrLiteral := sliceOfResult(src, input)
 	if len(rawStrLiteral) <= 1024 && strings.TrimSpace(input.Str) == "" {
-		return joinJSONArray(leadDevs)
+		return joinJSONArray(leadItems)
 	}
-	cleanedText := scrubUserText(input.Str, ids.NowMs)
-	if cleanedText != input.Str {
-		rawStrLiteral = marshalJSONNoEscape(cleanedText)
+	cleanedText := input.Str
+	if scrubEnvContext {
+		cleanedText = scrubEnvironmentContextBlocks(input.Str, clock)
+		if cleanedText != input.Str {
+			rawStrLiteral = marshalJSONNoEscape(cleanedText)
+		}
 	}
 	itemTsMs := threadItemTimestampMs(ids, 0)
 	userID := "msg_" + SaltedEntityUUIDv7ForCaller(ids.Salt, ids.UserID, ids.ApiKeyID, "msg_user:0:"+bodyDigestSeed(rawStrLiteral), itemTsMs, ids.NowMs)
 	userItem := rawTextMessageItemWithID("user", rawStrLiteral, cleanedText, userID, firstTurnID, itemTsMs, responsesLite)
-	return joinJSONArray(collectNonEmptyItems(append(slices.Clone(leadDevs), userItem)...))
+	return joinJSONArray(collectNonEmptyItems(append(slices.Clone(leadItems), userItem)...))
 }
 
 func rewriteSingleObjectInput(
 	src []byte,
 	input gjson.Result,
-	atItem, devPrefix []byte,
-	leadDevs [][]byte,
+	atItem []byte,
+	slots preparedPromptSlots,
+	leadAll [][]byte,
 	ids TurnIdentity,
+	clock envClock,
 	prewarm, responsesLite, emulateClient bool,
 	profile ModelProfile,
 ) []byte {
 	if isConfigUpdateItem(input) && !profile.SupportsReasoningEffortUpdates {
-		return joinJSONArray(leadDevs)
+		return joinJSONArray(leadAll)
+	}
+	if slots.normalizeLeadBaseAt == 0 {
+		if baseItem := normalizeLeadOfficialBaseItem(input, ids.ThreadID, responsesLite); len(baseItem) > 0 {
+			return joinJSONArray(collectNonEmptyItems(atItem, baseItem))
+		}
+	}
+	if slots.consumedLeadCount > 0 {
+		return joinJSONArray(leadAll)
 	}
 	firstTurnID := ids.TurnID
 	if prewarm {
 		firstTurnID = ""
 	}
 	mappableCallIDs := collectMappableCallIDs(input, ids.ForceSalted)
-	editedObj := rewriteOneInputObject(sliceOfResult(src, input), 0, firstTurnID, ids, responsesLite, emulateClient, profile, mappableCallIDs)
-	if len(atItem) == 0 && len(devPrefix) > 0 && isAdditionalToolsItem(input) {
-		return joinJSONArray(collectNonEmptyItems(editedObj, devPrefix))
+	allowCustomBase := slots.official && len(slots.slot1Base) == 0
+	editedObj := rewriteOneInputObject(sliceOfResult(src, input), 0, firstTurnID, ids, clock, slots.official, allowCustomBase, responsesLite, emulateClient, profile, mappableCallIDs)
+	if len(atItem) == 0 && isAdditionalToolsItem(input) {
+		return joinJSONArray(collectNonEmptyItems(editedObj, slots.slot1Base, slots.slot2Dev))
 	}
-	return joinJSONArray(collectNonEmptyItems(append(slices.Clone(leadDevs), editedObj)...))
+	if isDeveloperOrSystemItem(input) {
+		return joinJSONArray(collectNonEmptyItems(atItem, slots.slot1Base, slots.slot2Dev, editedObj))
+	}
+	return joinJSONArray(collectNonEmptyItems(append(slices.Clone(leadAll), editedObj)...))
 }
 
 func rewriteArrayInput(
 	src []byte,
 	input gjson.Result,
-	atItem, devPrefix []byte,
+	atItem []byte,
+	slots preparedPromptSlots,
 	ids TurnIdentity,
+	clock envClock,
 	prewarm, responsesLite, emulateClient bool,
 	profile ModelProfile,
 ) []byte {
 	kept, _ := filterConfigurationUpdates(input.Array(), profile.SupportsReasoningEffortUpdates)
 	firstTurnID, perElemTurnID := planInputTurnIDsFromItems(src, kept, ids, prewarm)
 	mappableCallIDs := collectMappableCallIDs(input, ids.ForceSalted)
-	insertDevAfterFirstAT := len(atItem) == 0 && len(devPrefix) > 0 && len(kept) > 0 && isAdditionalToolsItem(kept[0])
+	leadHasAT := len(kept) > 0 && isAdditionalToolsItem(kept[0])
 
-	outItems := make([][]byte, 0, len(kept)+2)
-	if len(atItem) > 0 {
-		outItems = append(outItems, atItem)
-	}
-	if len(devPrefix) > 0 && !insertDevAfterFirstAT {
-		outItems = append(outItems, devPrefix)
-	}
-	for idx, elem := range kept {
+	rewriteAt := func(idx int) []byte {
+		if idx == slots.normalizeLeadBaseAt {
+			if baseItem := normalizeLeadOfficialBaseItem(kept[idx], ids.ThreadID, responsesLite); len(baseItem) > 0 {
+				return baseItem
+			}
+		}
 		elemTurn := firstTurnID
 		if idx < len(perElemTurnID) {
 			elemTurn = perElemTurnID[idx]
 		}
-		editedElem := rewriteOneInputObject(sliceOfResult(src, elem), idx, elemTurn, ids, responsesLite, emulateClient, profile, mappableCallIDs)
-		if len(editedElem) > 0 {
-			outItems = append(outItems, editedElem)
+		allowCustomBase := slots.official && len(slots.slot1Base) == 0 && (idx == 0 || (idx == 1 && leadHasAT))
+		return rewriteOneInputObject(sliceOfResult(src, kept[idx]), idx, elemTurn, ids, clock, slots.official, allowCustomBase, responsesLite, emulateClient, profile, mappableCallIDs)
+	}
+
+	outItems := make([][]byte, 0, len(kept)+3)
+	startIdx := 0
+	if len(atItem) > 0 {
+		outItems = append(outItems, atItem)
+	} else if leadHasAT {
+		if editedAT := rewriteAt(0); len(editedAT) > 0 {
+			outItems = append(outItems, editedAT)
 		}
-		if idx == 0 && insertDevAfterFirstAT {
-			outItems = append(outItems, devPrefix)
+		startIdx = 1
+	}
+	if len(slots.slot1Base) > 0 {
+		outItems = append(outItems, slots.slot1Base)
+	}
+	if len(slots.slot2Dev) > 0 {
+		outItems = append(outItems, slots.slot2Dev)
+	}
+	for idx := max(startIdx, slots.consumedLeadCount); idx < len(kept); idx++ {
+		if editedElem := rewriteAt(idx); len(editedElem) > 0 {
+			outItems = append(outItems, editedElem)
 		}
 	}
 	return joinJSONArray(outItems)

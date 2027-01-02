@@ -242,9 +242,9 @@ func TestRequireProxySetting(t *testing.T) {
 	}
 }
 
-// Every way to add an account stores an official Linux CLI, and the login already comes from it. Accounts stored
-// without an identity go on as the MacOS Desktop client.
-func TestNewAccountsAreLinuxClients(t *testing.T) {
+// Every way to add an account leaves an identity nobody chose empty, and the account sends the one of the hub: the MacOS
+// Desktop client unless the settings name another.
+func TestNewAccountsFollowTheHubIdentity(t *testing.T) {
 	env := bootHubTestEnv(t)
 	admin := loginTestAdmin(t, env)
 	call := func(path string, body map[string]any) gjson.Result {
@@ -278,23 +278,22 @@ func TestNewAccountsAreLinuxClients(t *testing.T) {
 		"device": call("/api/v1/oauth/device/poll", map[string]any{"session_id": device.Get("session_id").Str}),
 		"import": call("/api/v1/accounts/import", map[string]any{"access_token": "at_import"}),
 	} {
-		ua := acc.Get("account.user_agent").Str
-		if acc.Get("account.originator").Str != "codex-tui" || !strings.HasPrefix(ua, "codex-tui/0.180.0 (") || strings.Contains(ua, "Mac OS") {
-			t.Errorf("%s: stored %q %q", name, acc.Get("account.originator").Str, ua)
+		if acc.Get("account.originator").Str != "" || acc.Get("account.user_agent").Str != "" {
+			t.Errorf("%s: stored %s", name, acc.Raw)
 		}
-		if got := usageUA(acc); got != ua {
-			t.Errorf("%s: sends %q, stored %q", name, got, ua)
+		if got := usageUA(acc); !strings.HasPrefix(got, "Codex Desktop/0.180.0 (Mac OS 15.7.1;") {
+			t.Errorf("%s: sends %q", name, got)
 		}
 	}
 
-	env.st.SetNewAccountIdentity(nil) // an account from before
 	old := call("/api/v1/accounts/import", map[string]any{"access_token": "at_old"})
-	env.st.SetNewAccountIdentity(env.eng.NewAccountIdentity)
 	again := login(map[string]any{"account_id": old.Get("account.id").Int()})
 	if again.Get("account.id").Int() != old.Get("account.id").Int() || again.Get("account.user_agent").Str != "" {
 		t.Fatalf("the old account changed: %s", again.Raw)
 	}
-	if ua := usageUA(again); !strings.HasPrefix(ua, "Codex Desktop/") || !strings.Contains(ua, "Mac OS") {
-		t.Errorf("the old account sends %q", ua)
+	const linux = "codex-tui/0.180.0 (Ubuntu 24.04; x86_64) xterm-256color (codex-tui; 0.180.0)"
+	requestSettings(t, env, admin, http.MethodPut, map[string]any{"user_agent": linux})
+	if ua := usageUA(again); ua != linux {
+		t.Errorf("with a hub identity the account sends %q", ua)
 	}
 }

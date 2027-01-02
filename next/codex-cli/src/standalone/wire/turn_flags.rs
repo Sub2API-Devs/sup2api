@@ -215,9 +215,11 @@ fn apply_turn_feature_flags_and_model(
     reasoning_effort: &str,
     responses_lite: bool,
 ) {
-    let ensure_analytics = is_turn_or_prewarm || map.contains_key("analytics_enabled");
-    if ensure_analytics && !map.get("analytics_enabled").is_some_and(Value::is_boolean) {
-        map.insert("analytics_enabled".to_string(), Value::Bool(true));
+    let _ = is_turn_or_prewarm;
+    if is_memory {
+        map.remove("analytics_enabled");
+    } else {
+        map.insert("analytics_enabled".to_string(), Value::Bool(false));
     }
 
     if is_memory {

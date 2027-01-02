@@ -7,6 +7,7 @@ import { ProxyTestBox } from '@subhub/web-kit'
 import { t, testProxy } from '@/kit'
 import { formatAccountLabel } from '@/utils/format'
 import { CODEX_OFFICIAL_VERSION } from '@/utils/presets'
+import AccountTimezoneFields from './AccountTimezoneFields.vue'
 import ClientIdentityFields from './ClientIdentityFields.vue'
 
 const props = defineProps<{
@@ -45,7 +46,9 @@ const form = reactive({
   auto_reset_mode: 'inherit' as AutoMode,
   auto_reset_threshold_dir: '' as ThresholdDir | '',
   auto_reset_days: null as number | null,
-  auto_credits_mode: 'inherit' as AutoMode
+  auto_credits_mode: 'inherit' as AutoMode,
+  telemetry_mode: 'inherit' as AutoMode,
+  timezone: 'proxy'
 })
 
 watch(
@@ -60,6 +63,8 @@ watch(
     form.auto_reset_threshold_dir = acc.auto_reset_threshold_dir
     form.auto_reset_days = acc.auto_reset_days
     form.auto_credits_mode = acc.auto_credits_mode
+    form.telemetry_mode = acc.telemetry_mode
+    form.timezone = acc.timezone
     proxyMode.value = 'keep'
   },
   { immediate: true }
@@ -79,6 +84,8 @@ function buildPayload(account: GptAccount): UpdateAccountPayload {
     Object.assign(payload, { originator, user_agent: userAgent })
   }
   if (form.auto_credits_mode !== account.auto_credits_mode) payload.auto_credits_mode = form.auto_credits_mode
+  if (form.telemetry_mode !== account.telemetry_mode) payload.telemetry_mode = form.telemetry_mode
+  if (form.timezone !== account.timezone) payload.timezone = form.timezone
   if (form.auto_reset_mode !== account.auto_reset_mode) payload.auto_reset_mode = form.auto_reset_mode
   if (form.auto_reset_mode !== 'off') {
     // A cleared number field reports undefined; null follows the global value again.
@@ -95,6 +102,10 @@ async function handleSave() {
   if (!props.account) return
   if (proxyMode.value === 'replace' && !form.proxy_url.trim()) {
     ElMessage.warning(t('accountEdit.proxyRequiredWarn'))
+    return
+  }
+  if (!form.timezone) {
+    ElMessage.warning(t('accountEdit.timezoneRequiredWarn'))
     return
   }
 
@@ -158,8 +169,19 @@ async function handleSave() {
         <ClientIdentityFields
           v-model:originator="form.originator"
           v-model:user-agent="form.user_agent"
-          inherit-from="global"
         />
+      </el-form-item>
+
+      <el-form-item :label="t('timezone.label')">
+        <AccountTimezoneFields v-model="form.timezone" :account="account" />
+      </el-form-item>
+
+      <el-form-item :label="t('settings.sessionKeepaliveTitle')">
+        <el-radio-group v-model="form.telemetry_mode" size="small">
+          <el-radio-button v-for="opt in autoModeOptions" :key="opt.value" :value="opt.value">
+            {{ opt.label }}
+          </el-radio-button>
+        </el-radio-group>
       </el-form-item>
 
       <div class="cxh-two-col">

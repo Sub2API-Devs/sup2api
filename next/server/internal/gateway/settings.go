@@ -35,7 +35,7 @@ type GatewaySettings struct {
 	// reason to move together.
 	PlatformHotpathTimeoutMs int `json:"platform_hotpath_timeout_ms"`
 	// A request finding its account full queues for it
-	// (docs/GATEWAY-CONCURRENCY-DESIGN.md §3). Sticky: its session's bound
+	// (CONTRACTS §78.5). Sticky: its session's bound
 	// account. Fallback: the least loaded candidate when all are full. 0 for
 	// either number turns that queue off. The fallback queue is off by
 	// default (user decision 2026-12-22): a request without a bound account

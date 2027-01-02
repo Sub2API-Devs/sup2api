@@ -188,16 +188,25 @@ func resolveReasoningObjectSummary(sm gjson.Result, effectiveEffort string, hasC
 	return "", false
 }
 
-func applyStreamOptions(d *jsonedit.Doc, root gjson.Result, emulateClient, populateDefaults bool, reasoningSummary string) {
+// asksForReasoningSummary reports whether the inbound request itself carries a valid reasoning.summary; the one the Hub
+// fills in does not count. Such a request gets no sequential_cutoff unless an official client sent it: in our tests the
+// upstream returned no summary with it. This is the wire shape of official codex-rs with
+// features.concurrent_reasoning_summaries=false.
+func asksForReasoningSummary(root gjson.Result) bool {
+	_, _, valid := normalizeReasoningSummaryValue(root.Get("reasoning.summary").Str)
+	return valid
+}
+
+func applyStreamOptions(d *jsonedit.Doc, root gjson.Result, emulateClient, addDelivery bool, reasoningSummary string) {
 	so := root.Get("stream_options")
 	if !so.Exists() {
-		if populateDefaults && reasoningSummary != "" {
+		if addDelivery && reasoningSummary != "" {
 			d.Set("stream_options", []byte(`{"reasoning_summary_delivery":"sequential_cutoff"}`))
 		}
 		return
 	}
 	if so.Type == gjson.Null {
-		if populateDefaults && reasoningSummary != "" {
+		if addDelivery && reasoningSummary != "" {
 			d.Set("stream_options", []byte(`{"reasoning_summary_delivery":"sequential_cutoff"}`))
 		} else {
 			d.Delete("stream_options")

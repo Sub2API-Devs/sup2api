@@ -129,7 +129,7 @@ func (p *IngestPool) commitTurnAggregateCAS(
 	ctx context.Context, obs BridgeWireObservation, in turnAggregateCommitInput,
 ) (finalAgg simstate.PendingTurnAggregate, isFirstStep, emitTTFT, emitTTFM bool) {
 	runApply := func(base *simstate.PendingTurnAggregate) *simstate.PendingTurnAggregate {
-		if cutoff := p.sender.TelemetryDisabledCutoffMs(); cutoff > 0 && base != nil && base.StartedAtMs <= cutoff {
+		if cutoff := p.sender.AccountTelemetryCutoffMs(obs.AccountID); cutoff > 0 && base != nil && base.StartedAtMs <= cutoff {
 			base = nil
 		}
 		agg, preMs, first, ttft, ttfm := applyStepToTurnAggregate(base, in, obs)

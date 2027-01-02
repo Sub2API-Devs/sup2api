@@ -106,6 +106,7 @@ func (ids TurnIdentity) withAgentDefaults(agent persona.Agent) TurnIdentity {
 // LineageOverride carries session-pool, turn-epoch, window-floor, and WS replay
 // overrides computed by simstate/clientsim and applied via ApplyResolvedLineage.
 type LineageOverride struct {
+	ClientCacheKey            string // names the conversation of a WebSocket handshake
 	LogicalThreadID           string
 	ThreadID                  string
 	SessionID                 string
@@ -203,7 +204,7 @@ func deriveIdentityWithOptions(
 	if sandboxOSFamily(sandbox) != "" {
 		expSandbox = sandbox
 	}
-	samplingReqID, predIDs, hasPredIDs, guardianOK := deriveInitialSamplingLineage(salt, threadID, turnID, env, forceSalted, restored)
+	samplingReqID, predIDs, hasPredIDs, guardianOK := deriveInitialSamplingLineage(salt, apiKeyID, threadID, turnID, env, forceSalted, restored)
 
 	return TurnIdentity{
 		TurnSaltingSpec: TurnSaltingSpec{
@@ -308,7 +309,8 @@ func ApplyResolvedLineage(ids TurnIdentity, ov LineageOverride) TurnIdentity {
 		ids.SamplingRequestID = ovSample
 	} else if threadChanged || strings.TrimSpace(ov.TurnID) != "" {
 		ids.SamplingRequestID = deriveSamplingRequestID(
-			ids.Salt, ids.ClientSamplingReqID, ids.ThreadID, ids.TurnID, ids.InputItemCount, ids.InputTailDigest,
+			ids.Salt, ids.UserID, ids.ApiKeyID,
+			ids.ClientSamplingReqID, ids.ThreadID, ids.TurnID, ids.InputItemCount, ids.InputTailDigest,
 		)
 	}
 	ids.HasPredecessorResponseIDs = ov.HasPredecessorResponseIDs

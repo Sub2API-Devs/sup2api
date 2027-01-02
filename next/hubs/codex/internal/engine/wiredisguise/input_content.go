@@ -55,6 +55,9 @@ func expandEasyInputMessageAndSanitizeContent(
 	if emulateClient && item.Get("prompt_cache_breakpoint").Exists() {
 		d.Object(item).Delete("prompt_cache_breakpoint")
 	}
+	if emulateClient && item.Get("cache_control").Exists() {
+		d.Object(item).Delete("cache_control")
+	}
 	typField := item.Get("type")
 	typ := strings.TrimSpace(typField.Str)
 	roleField := item.Get("role")
@@ -116,7 +119,7 @@ func rewriteInputElement(
 	idx int,
 	effTurnID string,
 	ids TurnIdentity,
-	responsesLite, emulateClient bool,
+	allowCustomBase, responsesLite, emulateClient bool,
 	profile ModelProfile,
 	mappableCallIDs map[string]bool,
 ) bool {
@@ -128,7 +131,7 @@ func rewriteInputElement(
 	if dropItem {
 		return true
 	}
-	rewriteInputPassthrough(d, item, idx, finalID, effTurnID, ids, responsesLite, mappableCallIDs, rect)
+	rewriteInputPassthrough(d, item, idx, finalID, effTurnID, ids, allowCustomBase, responsesLite, mappableCallIDs, rect)
 	return false
 }
 
@@ -137,23 +140,24 @@ func rewriteOneInputObject(
 	idx int,
 	effTurnID string,
 	ids TurnIdentity,
-	responsesLite, emulateClient bool,
+	clock envClock,
+	scrubEnvContext, allowCustomBase, responsesLite, emulateClient bool,
 	profile ModelProfile,
 	mappableCallIDs map[string]bool,
 ) []byte {
-	scrubbedSlice, dropScrubbed := preScrubInputObject(elemSlice, ids.NowMs)
-	if dropScrubbed {
-		return nil
+	workSlice := elemSlice
+	if scrubEnvContext {
+		workSlice = scrubMessageEnvContext(elemSlice, clock)
 	}
 	var dropItem bool
-	edited, err := jsonedit.Edit(scrubbedSlice, func(sub *jsonedit.Doc) {
-		dropItem = rewriteInputElement(sub, scrubbedSlice, sub.Root(), idx, effTurnID, ids, responsesLite, emulateClient, profile, mappableCallIDs)
+	edited, err := jsonedit.Edit(workSlice, func(sub *jsonedit.Doc) {
+		dropItem = rewriteInputElement(sub, workSlice, sub.Root(), idx, effTurnID, ids, allowCustomBase, responsesLite, emulateClient, profile, mappableCallIDs)
 	})
 	if dropItem {
 		return nil
 	}
 	if err != nil {
-		return scrubbedSlice
+		return workSlice
 	}
 	return ensureOuterTypeAndIDFirst(edited)
 }

@@ -1,6 +1,8 @@
 # sup2api 两节点部署（2026-10-27 起）
 
-用户要求：clicodeplus 和 ovh 各一个节点，api.prophey.ai 先走 clicodeplus 本机节点、容灾到 ovh；数据库沿用 Supabase；Redis 用 valkey.prophey.ai，只允许两台节点服务器连接；不再在 ovh 上跑四个节点。
+> 拓扑演进说明：本文记录 2026-10-27 起的两节点初始切换（`clicodeplus` + `ovh` 共用 Supabase PostgreSQL 与 `valkey.prophey.ai`）及网关 `0.1.126`–`0.1.137` 升级记录。后续在核心 `0.3.x` 阶段，主从双节点演进为 `dmit`（`sup2api-ccp`，首选入口）+ `server`（`sup2api-1`，主节点与容灾），数据库迁至 `server` 本机 PostgreSQL（三套独立 Hub `codex-hub`、`grok-hub`、`antigravity-hub` 亦在 `server` 本机使用各自独立 schema），Valkey 仍共用 `valkey.prophey.ai`；现行拓扑与最新上线记录见 [../ovh/README.md](../ovh/README.md)。
+
+用户要求（2026-10-27 切换时）：clicodeplus 和 ovh 各一个节点，api.prophey.ai 先走 clicodeplus 本机节点、容灾到 ovh；数据库当时沿用 Supabase（后迁至 `server` 本机 PostgreSQL）；Redis 用 valkey.prophey.ai，只允许两台节点服务器连接；不再在 ovh 上跑四个节点。
 
 ## 拓扑
 
@@ -12,7 +14,7 @@
                    │ ovh Caddy（~/caddy/Caddyfile，片段见 ../ovh/Caddyfile.host-sup2api）
                    └→ 127.0.0.1:3130 → sup2api-1（主节点，~/sup2api-managed）
 
-两节点共用：PostgreSQL（Supabase）+ Redis（rediss://…@valkey.prophey.ai:6380/0）
+两节点共用：PostgreSQL（2026-10 切换时为 Supabase，后迁至 server 本机 PostgreSQL）+ Redis（rediss://…@valkey.prophey.ai:6380/0）
 节点之间：HTTPS 7443（sup2api-1 ↔ sup2api-ccp，证书由 ovh 的 certs/ca.crt 签发）
 ```
 
@@ -157,27 +159,29 @@
 
 第一个由 GitHub Actions 发布的网关（Sub2API-Devs/sup2api Release `gateway-v0.1.137`，源码 `3c8cbbda9`）。用户要求逐个节点手动处理，没有用一键更新：镜像在 ovh 从同一提交构建（`stage/gateway-0.1.137/`，二进制 sha256 `fc74f2f2…2618` 与 Release 一致），经本机复制到 clicodeplus（gzip `fc73d9d6…`，`/root/gateway-images/`）。`/root/sup2api-node/gwswap-0.1.137.sh`：北京 18:23:27 让出、18:23:30 排空、`.env` 备份为 `.env.bak-gw136`、18:24:05 `/readyz` 200；之后换 ovh 主节点，再滚动升级核心 0.1.295。回退：`.env` 换回 `.env.bak-gw136`，同样先让出再重建。
 
-## 网关换版流程（2026-11-08 起，下一版网关（预计 0.1.133）：节点让出，不再改 Caddy）
+## 网关换版流程（0.1.133 起节点让出不再改 Caddy；0.1.135 起支持控制台 `gateway-rolling-v1` 一键更新）
 
-下一版网关起（CONTRACTS §82），本机管理 socket 提供 `POST /system/nodes/self/yield`。换网关镜像前先让节点把新请求交给另一个节点并让 `/readyz` 返回 503，Caddy 的健康检查会在 5 秒内把流量切到 ovh；重建容器后新网关就绪、`/readyz` 恢复 200，Caddy 自动切回。**不再需要改 Caddyfile。** 旧网关（≤0.1.132）没有这个接口，换到新版的那一次仍按上面“从 Caddy 摘下 3140”的老办法做。
+网关 0.1.135 起（CONTRACTS §102），日常升级网关二进制直接在控制台“版本与更新”使用一键更新（`gateway-rolling-v1`），网关自动按从节点优先、主节点最后的顺序让出流量、切换二进制并恢复服务。
 
-前提：没有 running/paused 的核心升级计划；另一节点（sup2api-1）本地服务就绪。
+仅当需要更换容器基础镜像或系统依赖（或首次手动换镜像）时，按本机管理 socket 的 `POST /system/nodes/self/yield`（0.1.133 起，CONTRACTS §82.3）手工让出并重建容器：换网关镜像前先让节点把新请求交给另一个节点并让 `/readyz` 返回 503，Caddy 的健康检查会在 5 秒内把流量切到主节点；重建容器后新网关就绪、`/readyz` 恢复 200，Caddy 自动切回。**不再需要改 Caddyfile。**（网关主命令统一为 `sub2api-gateway`，容器内仍保留兼容软链 `sub2api-shell`。）
+
+前提：没有 running/paused 的核心或网关升级计划；另一节点（`sup2api-1`）本地服务就绪。
 
 ```sh
-# clicodeplus：让出并排空（网关 CLI 读容器内的管理 socket 与令牌，与 status 同一套）
-docker exec sup2api-ccp sub2api-shell yield -config /etc/sub2api/shell.json
+# 从节点：让出并排空（网关 CLI 读容器内的管理 socket 与令牌，与 status 同一套）
+docker exec sup2api-ccp sub2api-gateway yield -config /etc/sub2api/shell.json
 # 期望：{"data":{"node_id":"sup2api-ccp","yielding":true,"offloading":true,"draining":true,"active_requests":N}}
 # 没有节点能承接时返回 HTTP 409（no other serving node can take this node's traffic），什么都不改。
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3140/readyz   # 503 即正确
 # 等 Caddy 切走（≥5 秒），看进行中的请求数降到 0（长流最多等一会）：
-docker exec sup2api-ccp sub2api-shell yield-status -config /etc/sub2api/shell.json
+docker exec sup2api-ccp sub2api-gateway yield-status -config /etc/sub2api/shell.json
 # 然后重建：
 cd /root/sup2api-node && docker compose up -d
 # 新容器就绪后 /readyz 200，Caddy 自动切回；让出状态随旧容器消失，不用 unyield。
-# 中途反悔：docker exec sup2api-ccp sub2api-shell unyield -config /etc/sub2api/shell.json
+# 中途反悔：docker exec sup2api-ccp sub2api-gateway unyield -config /etc/sub2api/shell.json
 ```
 
-ovh 的 sup2api-1 同理（它平时只做容灾，流量很少，可以不让出直接重建，但让出更稳妥）。核心升级本身从新版网关起会按 `rolling-v1` 逐节点重启（目标版本不改库、两个节点都是新网关时），控制台预检会显示选中的策略。
+主节点 `sup2api-1` 同理（它平时只做容灾，流量很少，但让出后再重建更稳妥）。核心升级在不改库时按 `rolling-v1` 逐节点无中断重启，控制台预检会显示选中的策略。
 
 ## 已知问题
 

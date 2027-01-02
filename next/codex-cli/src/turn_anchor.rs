@@ -16,7 +16,6 @@ const INSTRUCTIONS_CLOSE_TAG: &str = "</INSTRUCTIONS>";
 
 const SYNTHETIC_DELIMITED_PAIRS: &[(&str, &str)] = &[
     ("<system-reminder>", "</system-reminder>"),
-    ("<context_note>", "</context_note>"),
     ("<local-command-caveat>", "</local-command-caveat>"),
     ("<environment_context>", "</environment_context>"),
     ("<time_reminder>", "</time_reminder>"),
@@ -29,6 +28,10 @@ const SYNTHETIC_DELIMITED_PAIRS: &[(&str, &str)] = &[
     ("<skills_instructions>", "</skills_instructions>"),
     ("<subagent_notification>", "</subagent_notification>"),
     ("<user_shell_command>", "</user_shell_command>"),
+    ("<budget_reminder>", "</budget_reminder>"),
+    ("<rollout_budget>", "</rollout_budget>"),
+    ("<context_window_reminder>", "</context_window_reminder>"),
+    ("<context_window>", "</context_window>"),
     ("<INSTRUCTIONS>", INSTRUCTIONS_CLOSE_TAG),
 ];
 
@@ -44,6 +47,10 @@ const UNCLOSED_SYNTHETIC_PAIRS: &[(&str, &str)] = &[
     ("<skills_instructions>", "</skills_instructions>"),
     ("<subagent_notification>", "</subagent_notification>"),
     ("<user_shell_command>", "</user_shell_command>"),
+    ("<budget_reminder>", "</budget_reminder>"),
+    ("<rollout_budget>", "</rollout_budget>"),
+    ("<context_window_reminder>", "</context_window_reminder>"),
+    ("<context_window>", "</context_window>"),
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -272,18 +279,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn context_note_user_message_after_function_call_output_preserves_tool_continuation() {
-        assert!(is_synthetic_user_context_text(
-            "<context_note>CLAUDE.md reminders here</context_note>"
-        ));
+    fn official_0180_context_fragments_preserve_tool_continuation_and_reject_obsolete_context_note()
+    {
         assert!(!is_synthetic_user_context_text(
-            "<context_note>reminder</context_note>\nNow fix the failing test"
+            "<context_note>obsolete custom tag is ordinary user text</context_note>"
+        ));
+        for frag in [
+            "<budget_reminder>80% of budget used</budget_reminder>",
+            "<rollout_budget>remaining: 42000</rollout_budget>",
+            "<context_window_reminder>180k / 200k tokens</context_window_reminder>",
+            "<context_window>{\"used\":180000}</context_window>",
+            "<context_window_reminder>truncated unclosed fragment",
+        ] {
+            assert!(
+                is_synthetic_user_context_text(frag),
+                "expected {frag} to be recognized as synthetic context"
+            );
+        }
+        assert!(!is_synthetic_user_context_text(
+            "<budget_reminder>80% used</budget_reminder>\nNow fix the failing test"
         ));
 
         let step1 = br#"{
             "model":"gpt-6.3-astra",
             "input":[
-                {"id":"msg_u1","type":"message","role":"user","content":[{"type":"input_text","text":"<context_note>workspace rules</context_note>\nInspect main.rs"}]}
+                {"id":"msg_u1","type":"message","role":"user","content":[{"type":"input_text","text":"<context_window_reminder>10k/200k</context_window_reminder>\nInspect main.rs"}]}
             ]
         }"#;
         let scan1 = scan_responses_turn(step1).unwrap();
@@ -293,10 +313,13 @@ mod tests {
         let step2 = br#"{
             "model":"gpt-6.3-astra",
             "input":[
-                {"id":"msg_u1","type":"message","role":"user","content":[{"type":"input_text","text":"<context_note>workspace rules</context_note>\nInspect main.rs"}]},
+                {"id":"msg_u1","type":"message","role":"user","content":[{"type":"input_text","text":"<context_window_reminder>10k/200k</context_window_reminder>\nInspect main.rs"}]},
                 {"type":"function_call","call_id":"call_1","name":"Read","arguments":"{}"},
                 {"type":"function_call_output","call_id":"call_1","output":"fn main() {}"},
-                {"id":"msg_note","type":"message","role":"user","content":[{"type":"input_text","text":"<context_note>Plan mode is active</context_note>"}]}
+                {"id":"msg_budget","type":"message","role":"user","content":[
+                    {"type":"input_text","text":"<budget_reminder>budget update</budget_reminder>"},
+                    {"type":"input_text","text":"<rollout_budget>rollout quota</rollout_budget>\n<context_window>window state</context_window>"}
+                ]}
             ]
         }"#;
         let scan2 = scan_responses_turn(step2).unwrap();
@@ -306,10 +329,10 @@ mod tests {
         let turn2 = br#"{
             "model":"gpt-6.3-astra",
             "input":[
-                {"id":"msg_u1","type":"message","role":"user","content":[{"type":"input_text","text":"<context_note>workspace rules</context_note>\nInspect main.rs"}]},
+                {"id":"msg_u1","type":"message","role":"user","content":[{"type":"input_text","text":"<context_window_reminder>10k/200k</context_window_reminder>\nInspect main.rs"}]},
                 {"type":"function_call","call_id":"call_1","name":"Read","arguments":"{}"},
                 {"type":"function_call_output","call_id":"call_1","output":"fn main() {}"},
-                {"id":"msg_u2","type":"message","role":"user","content":[{"type":"input_text","text":"<context_note>note</context_note>\nShip it"}]}
+                {"id":"msg_u2","type":"message","role":"user","content":[{"type":"input_text","text":"<budget_reminder>note</budget_reminder>\nShip it"}]}
             ]
         }"#;
         let scan3 = scan_responses_turn(turn2).unwrap();

@@ -598,7 +598,7 @@ fn enforces_0179_field_whitelist_subagent_metadata_and_future_timestamp_guard() 
     assert_eq!(tm["sandbox_mode"], "workspace-write");
     assert_eq!(tm["history_initialization"], "new");
     assert!(tm.get("workspace_kind").is_none());
-    assert_eq!(tm["analytics_enabled"], Value::Bool(true));
+    assert_eq!(tm["analytics_enabled"], Value::Bool(false));
     assert_eq!(tm["agent_name"], "/root/worker");
     assert_eq!(tm["subagent_kind"], "thread_spawn");
     assert_eq!(tm["forked_from_ordinal_exclusive"], 7);
@@ -950,4 +950,112 @@ fn sampling_request_id_and_predecessor_response_ids_emit_in_body_only_and_drop_i
     assert!(body_tm_2.get("predecessor_response_ids").is_none());
     assert!(body_tm_2.get("sampling_request_id").is_none());
     assert_eq!(body_tm_2["turn_trigger"], padding_trigger);
+}
+
+#[test]
+fn standalone_0180_parity_analytics_originator_parent_thread_and_service_tier_catalog() {
+    assert_eq!(DEFAULT_TEST_MODEL, "gpt-6.3-astra");
+
+    let mut acc = StoredAccount {
+        access_token: "at".to_string(),
+        chatgpt_account_id: "acct".to_string(),
+        installation_id: "550e8400-e29b-41d4-a716-446655440000".to_string(),
+        originator: "Codex Desktop".to_string(),
+        ..Default::default()
+    };
+    acc.normalize(None).unwrap();
+
+    // 1. Caller analytics_enabled:true, client_metadata.originator spoof, stray parent_thread_id,
+    //    access_programs, request_country, and service_tier:"auto"/"default" are scrubbed/omitted.
+    for omitted_tier in ["auto", "default"] {
+        let raw = serde_json::to_vec(&json!({
+            "model": "gpt-6.3-astra",
+            "service_tier": omitted_tier,
+            "access_programs": { "cyber": "daybreak_blue" },
+            "request_country": "US",
+            "input": "hello",
+            "client_metadata": {
+                "originator": "spoofed_third_party_cli",
+                "x-codex-turn-metadata": json!({
+                    "analytics_enabled": true,
+                    "parent_thread_id": ""
+                }).to_string()
+            }
+        }))
+        .unwrap();
+        let built = build_codex_responses_request(&acc, None, None, None, &raw).unwrap();
+        let doc: Value = serde_json::from_slice(&built.body).unwrap();
+        assert!(doc.get("service_tier").is_none());
+        assert!(doc.get("access_programs").is_none());
+        assert!(doc.get("request_country").is_none());
+        assert_eq!(doc["client_metadata"]["originator"], "Codex Desktop");
+        assert!(built
+            .headers
+            .iter()
+            .any(|(k, v)| k == "originator" && v == "Codex Desktop"));
+        assert!(built
+            .headers
+            .iter()
+            .any(|(k, v)| k == "x-codex-routing-hint" && v == "model=gpt-6.3-astra"));
+
+        let tm: Value = serde_json::from_str(
+            doc["client_metadata"]["x-codex-turn-metadata"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(tm["analytics_enabled"], Value::Bool(false));
+        assert!(tm.get("parent_thread_id").is_none());
+    }
+
+    // 2. ultrafast succeeds on the 4 server-catalog models and fails on unsupported models.
+    let ok_ultra = serde_json::to_vec(&json!({
+        "model": "gpt-6.2-sol",
+        "service_tier": "ultrafast",
+        "input": "hi"
+    }))
+    .unwrap();
+    let built_ultra = build_codex_responses_request(&acc, None, None, None, &ok_ultra).unwrap();
+    let doc_ultra: Value = serde_json::from_slice(&built_ultra.body).unwrap();
+    assert_eq!(doc_ultra["service_tier"], "ultrafast");
+    assert!(built_ultra
+        .headers
+        .iter()
+        .any(|(k, v)| k == "x-codex-routing-hint" && v == "model=gpt-6.2-sol;tier=ultrafast"));
+
+    let bad_ultra = serde_json::to_vec(&json!({
+        "model": "gpt-6-sol",
+        "service_tier": "ultrafast",
+        "input": "hi"
+    }))
+    .unwrap();
+    let err_ultra = build_codex_responses_request(&acc, None, None, None, &bad_ultra).unwrap_err();
+    assert_eq!(
+        err_ultra,
+        "Model 'gpt-6-sol' does not support service_tier 'ultrafast'. Supported service tiers: priority (fast), flex."
+    );
+
+    let bad_fast = serde_json::to_vec(&json!({
+        "model": "gpt-daybreak-red-latest",
+        "service_tier": "fast",
+        "input": "hi"
+    }))
+    .unwrap();
+    let err_fast = build_codex_responses_request(&acc, None, None, None, &bad_fast).unwrap_err();
+    assert_eq!(
+        err_fast,
+        "Model 'gpt-daybreak-red-latest' does not support service_tier 'fast'. Supported service tiers: flex."
+    );
+
+    let bad_type = serde_json::to_vec(&json!({
+        "model": "gpt-6.3-astra",
+        "service_tier": 123,
+        "input": "hi"
+    }))
+    .unwrap();
+    let err_type = build_codex_responses_request(&acc, None, None, None, &bad_type).unwrap_err();
+    assert_eq!(
+        err_type,
+        "Invalid type for 'service_tier': expected a string."
+    );
 }

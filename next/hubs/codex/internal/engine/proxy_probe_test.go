@@ -134,7 +134,6 @@ func TestProxyProbeRequestCarriesNoLogin(t *testing.T) {
 	})
 	br, script := newScriptedBridge(t, respond(401, nil, `{"detail":"Unauthorized"}`))
 	eng := newProbeEngine(t, br, mem)
-	_, linuxUA := persona.DefaultLinuxClientIdentity("proxy-test")
 
 	for _, tc := range []struct {
 		name  string
@@ -143,7 +142,7 @@ func TestProxyProbeRequestCarriesNoLogin(t *testing.T) {
 		ua    string
 		tls   string
 	}{
-		{"pasted proxy", ProxyProbeInput{ProxyURL: testProxy}, testProxy, linuxUA, "native"},
+		{"pasted proxy", ProxyProbeInput{ProxyURL: testProxy}, testProxy, persona.DefaultUserAgent, "rustls"},
 		{"saved proxy", ProxyProbeInput{AccountID: 5}, "http://198.51.100.9:8080", persona.DefaultUserAgent, "rustls"},
 		{"pasted proxy for an account", ProxyProbeInput{ProxyURL: testProxy, AccountID: 5}, testProxy, persona.DefaultUserAgent, "rustls"},
 	} {

@@ -107,6 +107,11 @@ func sanitizeGeneralReplayItem(d *jsonedit.Doc, item gjson.Result, ids TurnIdent
 	if shouldDropEmptiedReplayMessage(item, rect, untrustedEnc, keptTopEnc) {
 		return true
 	}
+	if strings.TrimSpace(item.Get("type").Str) == "web_search_call" {
+		// codex-rs ResponseItem::WebSearchCall has neither field, so a replay never carries them.
+		obj.Delete("results")
+		obj.Delete("action.sources")
+	}
 	idRes := item.Get("id")
 	if idRes.Exists() && (ids.ForceSalted || untrustedEnc || len(rect.removedContentIdxs) > 0 || idRes.Type != gjson.String || shouldStripReplayItemID(item, strings.TrimSpace(idRes.Str))) {
 		obj.Delete("id")

@@ -16,7 +16,7 @@ func (s *Server) registerAdminAndOAuthRoutes() {
 	api := hubhttp.MountConsole(s.router, hubhttp.Console{
 		Store: s.store.BaseStore, Valkey: s.valkey, Auth: s.authSvc, GatewaySig: s.gwSig, Async: s.async, SessionTTL: s.sessionTTL,
 		Overview:       s.overview,
-		Settings:       func() any { return formatSettingsResponse(s.eng.Settings()) },
+		Settings:       func() any { return formatSettingsResponse(s.eng.Settings(), s.eng.ServerTimezone()) },
 		UpdateSettings: s.updateSettings,
 		TestProxy:      s.handleTestProxy,
 		OnKeyDeleted:   s.wsSessions.RevokeAPIKey,
@@ -38,7 +38,7 @@ func (s *Server) registerAdminAndOAuthRoutes() {
 
 }
 
-func formatSettingsResponse(cur *engine.Settings) gin.H {
+func formatSettingsResponse(cur *engine.Settings, serverTimezone string) gin.H {
 	resolved := (engine.AccountCredentials{}).ResolveAgent(cur)
 	sSize, sTTL := cur.SessionPoolValues()
 	tSize, tTTL := cur.TurnPoolValues()
@@ -67,6 +67,8 @@ func formatSettingsResponse(cur *engine.Settings) gin.H {
 		"auto_reset_days":           cur.EffectiveAutoResetDays(),
 		"auto_credits_enabled":      cur.EffectiveAutoCreditsEnabled(),
 		"require_proxy":             cur.EffectiveRequireProxy(),
+		"timezone":                  cur.Timezone,
+		"server_timezone":           serverTimezone,
 	}
 }
 
@@ -98,6 +100,9 @@ func (s *Server) overview(ctx context.Context) (any, error) {
 
 // updateSettings changes the submitted fields; what a request leaves out stays as it is stored.
 func (s *Server) updateSettings(ctx context.Context, raw []byte) error {
+	if err := s.eng.CheckSubmittedIdentity(raw); err != nil {
+		return hubhttp.InvalidSettings(err)
+	}
 	stored, err := s.store.GetHubSettings(ctx)
 	if err != nil {
 		return err

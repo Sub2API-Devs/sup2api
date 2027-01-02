@@ -343,7 +343,7 @@ func TestA3PerCallerUserAndAPIKeyLogicalThreadAndUUIDv7Salting(t *testing.T) {
 	sharedParentV7 := makeUUIDv7At(nowMs-90_000, 0x702)
 	sharedForkV7 := makeUUIDv7At(nowMs-120_000, 0x703)
 	sharedTurnV7 := makeUUIDv7At(nowMs-2_000, 0x704)
-	ccSessUUID := "550e8400-e29b-41d4-a716-446655440000"
+	sharedConvID := "550e8400-e29b-41d4-a716-446655440000"
 
 	type callerSpec struct {
 		label    string
@@ -468,26 +468,16 @@ func TestA3PerCallerUserAndAPIKeyLogicalThreadAndUUIDv7Salting(t *testing.T) {
 			t.Fatalf("pair %s vs %s collided on string session/thread 'my-thread'", cA.label, cB.label)
 		}
 
-		// 3. Identical Claude Code x-claude-code-session-id (cc_sess: main + cc_sub: Task subagent).
-		ccHdr := map[string]string{"x-claude-code-session-id": ccSessUUID}
-		ccMain := []byte(`{"model":"gpt-6-sol","tools":[{"type":"function","name":"Bash"},{"type":"function","name":"Task"}],"input":[{"role":"user","content":"main"}]}`)
-		ccSub := []byte(`{"model":"gpt-6-sol","instructions":"You are a file search specialist for Claude Code.","tools":[{"type":"function","name":"Grep"}],"input":[{"role":"user","content":"sub"}]}`)
-		envCCA, idsCCA, _ := deriveAndShape(cA, ccMain, ccHdr, nowMs)
-		envCCB, idsCCB, _ := deriveAndShape(cB, ccMain, ccHdr, nowMs)
-		_, idsCCSubA, _ := deriveAndShape(cA, ccSub, ccHdr, nowMs)
-		_, idsCCSubB, _ := deriveAndShape(cB, ccSub, ccHdr, nowMs)
-		if idsCCA.LogicalThreadID == idsCCB.LogicalThreadID ||
-			idsCCA.ThreadID == idsCCB.ThreadID ||
-			idsCCA.SessionID == idsCCB.SessionID ||
-			envCCA.ClientOwnerKey == envCCB.ClientOwnerKey ||
-			idsCCSubA.ThreadID == idsCCSubB.ThreadID {
-			t.Fatalf("pair %s vs %s collided on cc_sess/cc_sub: mainA=%s mainB=%s subA=%s subB=%s",
-				cA.label, cB.label, idsCCA.ThreadID, idsCCB.ThreadID, idsCCSubA.ThreadID, idsCCSubB.ThreadID)
-		}
-		if idsCCSubA.SaltedParentThread != idsCCA.ThreadID || idsCCSubA.SessionID != idsCCA.ThreadID ||
-			idsCCSubB.SaltedParentThread != idsCCB.ThreadID || idsCCSubB.SessionID != idsCCB.ThreadID {
-			t.Fatalf("Claude parent-subagent correlation broke: subA.parent=%s mainA=%s subB.parent=%s mainB=%s",
-				idsCCSubA.SaltedParentThread, idsCCA.ThreadID, idsCCSubB.SaltedParentThread, idsCCB.ThreadID)
+		// 3. Identical external conversation_id (ext_conv: caller-scoped salting across distinct callers).
+		convMain := []byte(fmt.Sprintf(`{"model":"gpt-6-sol","conversation_id":%q,"tools":[{"type":"function","name":"Bash"}],"input":[{"role":"user","content":"main"}]}`, sharedConvID))
+		envCA, idsCA, _ := deriveAndShape(cA, convMain, nil, nowMs)
+		envCB, idsCB, _ := deriveAndShape(cB, convMain, nil, nowMs)
+		if idsCA.LogicalThreadID == idsCB.LogicalThreadID ||
+			idsCA.ThreadID == idsCB.ThreadID ||
+			idsCA.SessionID == idsCB.SessionID ||
+			envCA.ClientOwnerKey == envCB.ClientOwnerKey {
+			t.Fatalf("pair %s vs %s collided on external conversation_id: mainA=%s mainB=%s",
+				cA.label, cB.label, idsCA.ThreadID, idsCB.ThreadID)
 		}
 	}
 

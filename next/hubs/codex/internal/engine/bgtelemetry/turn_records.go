@@ -13,34 +13,35 @@ const (
 )
 
 type activeTurnRecord struct {
-	AccountID          int64
-	LogicalThreadID    string
-	FinalThreadID      string
-	SessionID          string
-	TurnID             string
-	RootTurnID         string
-	ParentTurnID       string
-	ParentThreadID     string
-	Model              string
-	MultiAgentVersion  string
-	ServiceTier        string
-	Effort             string
-	Summary            string
-	ThreadSource       string
-	RequestKind        string
-	AuxHelper          bool
-	Subagent           string
-	MultiAgentTurnKind string
-	IsSubagent         bool
-	SubagentDepth      int
-	IsPrewarm          bool
-	IsFirstTurn        bool
-	TelemetryEnabled   bool
-	CallerScope        string
-	WireAccessToken    string
-	Auth               accountAuthSnapshot
-	CreatedAtMs        int64
-	prev               *activeTurnRecord
+	AccountID           int64
+	LogicalThreadID     string
+	FinalThreadID       string
+	SessionID           string
+	TurnID              string
+	RootTurnID          string
+	ParentTurnID        string
+	ParentThreadID      string
+	Model               string
+	MultiAgentVersion   string
+	ServiceTier         string
+	Effort              string
+	Summary             string
+	ThreadSource        string
+	RequestKind         string
+	AuxHelper           bool
+	Subagent            string
+	MultiAgentTurnKind  string
+	IsSubagent          bool
+	SubagentDepth       int
+	IsPrewarm           bool
+	IsFirstTurn         bool
+	HasPreviousResponse bool
+	TelemetryEnabled    bool
+	CallerScope         string
+	WireAccessToken     string
+	Auth                accountAuthSnapshot
+	CreatedAtMs         int64
+	prev                *activeTurnRecord
 	activeTurnWireState
 }
 
@@ -72,16 +73,18 @@ func turnMemoKey(accountID int64, turnID string) string {
 // TurnRecordStore maintains bounded in-memory per-turn metadata, wire config memos,
 // and auth snapshots between request dispatch and stdout wire-observation ingestion.
 type TurnRecordStore struct {
-	mu    sync.Mutex
-	turns map[string]*activeTurnRecord
-	memos map[string]*turnWireMemo
+	mu          sync.Mutex
+	turns       map[string]*activeTurnRecord
+	memos       map[string]*turnWireMemo
+	threadTools map[string]threadToolMemo
 }
 
 // NewTurnRecordStore constructs an empty TurnRecordStore.
 func NewTurnRecordStore() *TurnRecordStore {
 	return &TurnRecordStore{
-		turns: make(map[string]*activeTurnRecord),
-		memos: make(map[string]*turnWireMemo),
+		turns:       make(map[string]*activeTurnRecord),
+		memos:       make(map[string]*turnWireMemo),
+		threadTools: make(map[string]threadToolMemo),
 	}
 }
 
@@ -127,6 +130,14 @@ func (s *TurnRecordStore) sweepMemosLocked(cutoff int64) {
 	}
 	if len(s.memos) > MaxActiveTurnRecords {
 		clear(s.memos)
+	}
+	for k, tm := range s.threadTools {
+		if tm.UpdatedAtMs < cutoff {
+			delete(s.threadTools, k)
+		}
+	}
+	if len(s.threadTools) > MaxActiveTurnRecords {
+		clear(s.threadTools)
 	}
 }
 
@@ -285,9 +296,7 @@ func (s *TurnRecordStore) UpdateAuth(rec *activeTurnRecord, auth accountAuthSnap
 		return
 	}
 	s.mu.Lock()
-	if rec.TelemetryEnabled {
-		rec.Auth = auth
-	}
+	rec.Auth = auth
 	s.mu.Unlock()
 }
 
@@ -325,36 +334,9 @@ func (s *TurnRecordStore) PurgeAccount(accountID int64) {
 			delete(s.memos, k)
 		}
 	}
-	s.mu.Unlock()
-}
-
-// PurgeMismatchedIdentity deletes turn records for accountID bound to an older ChatGPTAccountID.
-func (s *TurnRecordStore) PurgeMismatchedIdentity(accountID int64, activeChatGPTAccountID string) {
-	activeID := strings.TrimSpace(activeChatGPTAccountID)
-	if accountID <= 0 || activeID == "" {
-		return
-	}
-	s.mu.Lock()
-	for k, r := range s.turns {
-		if r == nil || r.AccountID != accountID {
-			continue
-		}
-		recID := strings.TrimSpace(r.Auth.ChatGPTAccountID)
-		if recID != "" && recID != activeID {
-			r.zeroAll()
-			delete(s.turns, k)
-		}
-	}
-	s.mu.Unlock()
-}
-
-// DisableTelemetry clears TelemetryEnabled and zeroes Auth on all active turn records.
-func (s *TurnRecordStore) DisableTelemetry() {
-	s.mu.Lock()
-	for _, r := range s.turns {
-		for cur := r; cur != nil; cur = cur.prev {
-			cur.TelemetryEnabled = false
-			cur.Auth.zero()
+	for k := range s.threadTools {
+		if strings.HasPrefix(k, prefix) {
+			delete(s.threadTools, k)
 		}
 	}
 	s.mu.Unlock()
@@ -368,5 +350,6 @@ func (s *TurnRecordStore) ClearAndZeroAll() {
 	}
 	clear(s.turns)
 	clear(s.memos)
+	clear(s.threadTools)
 	s.mu.Unlock()
 }

@@ -189,8 +189,8 @@ func TestSimulatorSinglePassUpstreamTestAuxAndLifecycle(t *testing.T) {
 		t.Fatalf("builtNative: %v", err)
 	}
 	if !strings.Contains(builtNative.GetHeaders()[wiredisguise.CookieHeader], "__cf_bm=sim_cookie") ||
-		!gjson.Get(builtNative.GetHeaders()["x-codex-turn-metadata"], "analytics_enabled").Bool() {
-		t.Fatalf("native turn headers/analytics_enabled mismatch: %v", builtNative.GetHeaders())
+		gjson.Get(builtNative.GetHeaders()["x-codex-turn-metadata"], "analytics_enabled").Bool() {
+		t.Fatalf("native turn headers/analytics_enabled mismatch (want default false): %v", builtNative.GetHeaders())
 	}
 	if !strings.Contains(gjson.GetBytes(builtNative.GetBody(), "input.0.content.0.text").Str, "<environment_context>\n  <cwd>/Users/user</cwd>\n  <shell>zsh</shell>\n</environment_context>") ||
 		gjson.GetBytes(builtNative.GetBody(), "input.1.content.0.text").Str != DefaultNativeTestPrompt {
@@ -231,8 +231,8 @@ func TestSimulatorSinglePassUpstreamTestAuxAndLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !gjson.Get(builtProbe.GetHeaders()["x-codex-turn-metadata"], "analytics_enabled").Bool() {
-		t.Fatalf("IsProbe analytics_enabled must follow EffectiveTelemetryEnabled(): %s", builtProbe.GetHeaders()["x-codex-turn-metadata"])
+	if gjson.Get(builtProbe.GetHeaders()["x-codex-turn-metadata"], "analytics_enabled").Bool() {
+		t.Fatalf("IsProbe analytics_enabled must follow EffectiveTelemetryEnabled() (default false): %s", builtProbe.GetHeaders()["x-codex-turn-metadata"])
 	}
 	if !strings.Contains(gjson.GetBytes(builtProbe.GetBody(), "input.0.content.0.text").Str, "<environment_context>\n  <cwd>/Users/user</cwd>\n  <shell>zsh</shell>\n</environment_context>") ||
 		gjson.GetBytes(builtProbe.GetBody(), "input.1.content.0.text").Str != "Reply OK" {
@@ -292,6 +292,7 @@ func TestP1_3AuxHelperPreferBorrowNeverOverwritesMainThreadMetaOrTurnRecord(t *t
 	var curNowNs atomic.Int64
 	curNowNs.Store(time.Unix(1_800_000_000, 0).UnixNano())
 	settings := persona.DefaultSettings()
+	settings.TelemetryEnabled = true
 
 	sim := New(Config{
 		Clock:    func() time.Time { return time.Unix(0, curNowNs.Load()) },
@@ -311,11 +312,13 @@ func TestP1_3AuxHelperPreferBorrowNeverOverwritesMainThreadMetaOrTurnRecord(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	ccHeaders := map[string]string{
+	dirtyHeaders := map[string]string{
 		"x-claude-code-session-id": "550e8400-e29b-41d4-a716-446655440000",
+		"anthropic-version":        "2023-06-01",
+		"x-stainless-lang":         "js",
 	}
 
-	// 1. Step 1 of main Claude Code conversation on gpt-6.3-astra with tool call pending.
+	// 1. Step 1 of main conversation on gpt-6.3-astra with tool call pending.
 	mainUp1, err := sim.SimulateUpstream(ctx, UpstreamInput{
 		Account:        acc,
 		Credentials:    creds,
@@ -323,9 +326,10 @@ func TestP1_3AuxHelperPreferBorrowNeverOverwritesMainThreadMetaOrTurnRecord(t *t
 		ApiKeyID:       12,
 		ClientProtocol: "anthropic.messages",
 		EmulateClient:  true,
-		InboundHeaders: ccHeaders,
+		InboundHeaders: dirtyHeaders,
 		RawBody: []byte(`{
 			"model": "gpt-6.3-astra",
+			"conversation_id": "conv-shared-77",
 			"service_tier": "priority",
 			"reasoning": {"effort": "high", "summary": "detailed"},
 			"instructions": "You are Claude Code, Anthropic's official CLI.",
@@ -387,7 +391,7 @@ func TestP1_3AuxHelperPreferBorrowNeverOverwritesMainThreadMetaOrTurnRecord(t *t
 		t.Fatalf("unexpected main thr:meta before AuxHelper: %+v", metaBefore)
 	}
 
-	// 2. Concurrent PreferBorrow Claude Code Haiku/title helper request sharing x-claude-code-session-id!
+	// 2. Concurrent PreferBorrow title helper request sharing conversation_id!
 	curNowNs.Add(int64(50 * time.Millisecond))
 	auxUp, err := sim.SimulateUpstream(ctx, UpstreamInput{
 		Account:        acc,
@@ -396,9 +400,10 @@ func TestP1_3AuxHelperPreferBorrowNeverOverwritesMainThreadMetaOrTurnRecord(t *t
 		ApiKeyID:       12,
 		ClientProtocol: "anthropic.messages",
 		EmulateClient:  true,
-		InboundHeaders: ccHeaders,
+		InboundHeaders: dirtyHeaders,
 		RawBody: []byte(`{
 			"model": "gpt-6-luna",
+			"conversation_id": "conv-shared-77",
 			"reasoning": {"effort": "low", "summary": "concise"},
 			"instructions": "Generate a concise title (at most 5 words) for this conversation.",
 			"input": [{"role": "user", "content": "Inspect database lock contention"}]
@@ -437,9 +442,10 @@ func TestP1_3AuxHelperPreferBorrowNeverOverwritesMainThreadMetaOrTurnRecord(t *t
 		ApiKeyID:       12,
 		ClientProtocol: "anthropic.messages",
 		EmulateClient:  true,
-		InboundHeaders: ccHeaders,
+		InboundHeaders: dirtyHeaders,
 		RawBody: []byte(`{
 			"model": "gpt-6.3-astra",
+			"conversation_id": "conv-shared-77",
 			"service_tier": "priority",
 			"reasoning": {"effort": "high", "summary": "detailed"},
 			"instructions": "You are Claude Code, Anthropic's official CLI for Claude.",
@@ -471,9 +477,10 @@ func TestP1_3AuxHelperPreferBorrowNeverOverwritesMainThreadMetaOrTurnRecord(t *t
 		ApiKeyID:       12,
 		ClientProtocol: "anthropic.messages",
 		EmulateClient:  true,
-		InboundHeaders: ccHeaders,
+		InboundHeaders: dirtyHeaders,
 		RawBody: []byte(`{
 			"model": "gpt-6-luna",
+			"conversation_id": "conv-shared-77",
 			"instructions": "Detect the command prefix and extract any file paths accessed by this bash command.",
 			"input": [{"role": "user", "content": "psql -c 'select 1'"}]
 		}`),

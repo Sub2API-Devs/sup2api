@@ -71,10 +71,10 @@ func (a *AuthSync) TouchClientLastActive(ctx context.Context, accountID, nowMs i
 }
 
 func (a *AuthSync) EmitSupersededPendingTurn(accountID int64, threadID string, agg *simstate.PendingTurnAggregate, auth accountAuthSnapshot, nowMs int64) {
-	if agg == nil || a.shuttingDown.Load() || !a.sender.IsTelemetryEnabled() {
+	if agg == nil || a.shuttingDown.Load() || !a.sender.IsAccountReportingEnabled(accountID) {
 		return
 	}
-	if cutoff := a.sender.TelemetryDisabledCutoffMs(); cutoff > 0 && agg.StartedAtMs <= cutoff {
+	if cutoff := a.sender.AccountTelemetryCutoffMs(accountID); cutoff > 0 && agg.StartedAtMs <= cutoff {
 		return
 	}
 	payload, sessionSrc, e2eMs, err := buildSupersededTurnAnalytics(accountID, threadID, agg, auth.Persona, nowMs)
@@ -98,7 +98,7 @@ func (a *AuthSync) EmitSupersededPendingTurn(accountID int64, threadID string, a
 		return
 	}
 	authCopy := auth
-	a.sender.EnqueueHTTP(accountID, func() { authCopy.zero() }, func(sctx context.Context) {
+	a.sender.EnqueueAnalyticsHTTP(accountID, func() { authCopy.zero() }, func(sctx context.Context) {
 		defer authCopy.zero()
 		_, _ = a.PostAnalyticsEvents(sctx, accountID, authCopy, payload)
 	})
@@ -316,6 +316,9 @@ func applyRequestClientStateMutation(
 	if st.LastActiveMs == 0 || nowMs-st.LastActiveMs >= ActiveWriteStepMs {
 		st.LastActiveMs, changed = nowMs, true
 	}
+	if st.AccountRoutingOverride == "" && base.AccountRoutingOverride != "" {
+		st.AccountRoutingOverride, changed = base.AccountRoutingOverride, true
+	}
 	if staleInCAS {
 		*rejectedByState = true
 		if st.PlanType == "" && base.PlanType != "" {
@@ -350,7 +353,7 @@ func applyRequestClientStateMutation(
 
 func (a *AuthSync) recordActivationStartMetrics(in PrepareInput, out *PrepareOutput, p persona.Persona, now time.Time) {
 	pm := out.Meta
-	if pm.AuxHelper {
+	if pm.AuxHelper || !in.TelemetryEnabled || !a.sender.IsAccountReportingEnabled(in.AccountID) {
 		return
 	}
 	if in.WebSocket {

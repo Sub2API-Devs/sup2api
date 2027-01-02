@@ -192,6 +192,7 @@ func buildPrepareInput(
 	}
 	_, hasRawClientTurnV7 := wiredisguise.CanonicalTurnUUIDv7At(env.ClientTurn, nowMs)
 	threadOnlyPrev := env.WebSocket && env.HasActiveUserTurn && !env.IsToolContinuation && env.PreviousResponseID != ""
+	acctTelemetryMode := account.ParseAccountOverride(req.Account.GetSettingsJson()).TelemetryMode
 
 	return bgtelemetry.PrepareInput{
 		PrepareInput: simstate.PrepareInput{
@@ -249,8 +250,9 @@ func buildPrepareInput(
 				CallerScope:                 callerScope,
 			},
 		},
-		TurnAuthInput:     buildTurnAuthInput(req.Account, req.Credentials, agent, ids.InstallationID),
-		ReplaceActiveTurn: req.ReplaceActiveTurn,
+		TurnAuthInput:        buildTurnAuthInput(req.Account, req.Credentials, agent, ids.InstallationID),
+		AccountTelemetryMode: acctTelemetryMode,
+		ReplaceActiveTurn:    req.ReplaceActiveTurn,
 	}
 }
 
@@ -343,6 +345,7 @@ func syncDispatchedTurnFields(
 		RequestKind:          syncReqKind,
 		AuxHelper:            prepMeta.AuxHelper,
 		IncrementalTools:     info.ResponsesLite,
+		HasPreviousResponse:  env.WebSocket && strings.TrimSpace(env.PreviousResponseID) != "",
 		NumInputImages:       max(info.NumInputImages, env.NumInputImages),
 		ApprovalPolicy:       info.ApprovalPolicy,
 		SandboxMode:          info.SandboxMode,

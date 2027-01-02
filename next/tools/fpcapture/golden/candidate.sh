@@ -1,11 +1,15 @@
 #!/bin/sh
-# Candidate capture: the scenario of capture.sh, but the requests are the
-# codex plugin's relays sent through the core's transport bridge
-# (clitransport) to our helper sub2api-codex-cli instead of the official
-# binary. The plugin's input is what the official client sent in the golden
-# sample (capture.sh SAVE_REQUESTS=1), so the comparison
-# (fpcapture compare -only /backend-api/codex/responses GOLDEN CANDIDATE)
-# shows what the plugin, the core and the helper change.
+# Candidate capture: replays pre-shaped Codex upstream relay JSON records
+# (`RELAY_DIR/SCENARIO.json`) through the transport bridge driver
+# (`clitransport` `TestFingerprintCandidateDriver`) to our helper
+# `sub2api-codex-cli` instead of the official binary. Comparing against a
+# golden capture (`fpcapture compare -only /backend-api/codex/responses GOLDEN
+# CANDIDATE`) verifies TLS ClientHello (JA3/JA4), header ordering, compression,
+# and WebSocket framing.
+#
+# Note: since `codex` 0.9.0+, wire shaping and `sub2api-codex-cli` supervision
+# live in `next/hubs/codex` (`codex-hub`), while `next/plugins/codex` is a thin
+# Hub adapter without an embedded CLI or relay-dump test.
 #
 #   candidate.sh SCENARIO OUT_DIR      SCENARIO: any of capture.sh's
 #
@@ -13,12 +17,9 @@
 #   HELPER_BIN     sub2api-codex-cli (required)
 #   FPCAPTURE_BIN  fpcapture binary (required)
 #   MOCK_BIN       mock-upstream binary (required)
-#   RELAY_DIR      the plugin's relays, RELAY_DIR/SCENARIO.json (required):
-#                    cd next/plugins/codex && \
-#                      FPCAPTURE_CANDIDATE_REQUESTS=GOLDEN/SCENARIO.requests.json \
-#                      FPCAPTURE_CANDIDATE_OUT=$RELAY_DIR/SCENARIO.json \
-#                      go test -run TestDumpFingerprintCandidate ./internal/codex
-#   DRIVER_BIN     the core's bridge driver (required):
+#   RELAY_DIR      pre-shaped relay JSON files, RELAY_DIR/SCENARIO.json
+#                  (`{"connections":[{"method","url","headers","messages"}]}`)
+#   DRIVER_BIN     the bridge driver test binary (required):
 #                    cd next/server && go test -c -o $DRIVER_BIN ./internal/clitransport
 set -eu
 

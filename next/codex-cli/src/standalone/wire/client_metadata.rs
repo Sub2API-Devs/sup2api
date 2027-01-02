@@ -70,12 +70,12 @@ fn build_clean_client_metadata_map(
         "x-codex-installation-id".to_string(),
         Value::String(ids.installation_id.clone()),
     );
-    let eff_orig = non_empty_trimmed(cm.get("originator"))
-        .or_else(|| {
-            let trimmed = originator.trim();
-            (!trimmed.is_empty()).then(|| trimmed.to_string())
-        })
-        .unwrap_or_else(|| "codex_cli_rs".to_string());
+    let trimmed_orig = originator.trim();
+    let eff_orig = if trimmed_orig.is_empty() {
+        "codex_cli_rs".to_string()
+    } else {
+        trimmed_orig.to_string()
+    };
     clean_cm.insert("originator".to_string(), Value::String(eff_orig));
     clean_cm.insert(
         "session_id".to_string(),

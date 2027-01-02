@@ -50,6 +50,7 @@ type accountSelfInfoDTO struct {
 	AutoResetThresholdDir   string            `json:"auto_reset_threshold_dir"`
 	AutoResetDays           *float64          `json:"auto_reset_days"`
 	AutoCreditsMode         string            `json:"auto_credits_mode"`
+	TelemetryMode           string            `json:"telemetry_mode"`
 }
 
 type consumeResetRequest struct {

@@ -67,26 +67,42 @@ func (s *Slots) Acquire(ctx context.Context, kind string, id int64, limit int, r
 	return release, ok, err
 }
 
+// AcquireLease implements core.LeasedSlots.
 func (s *Slots) AcquireLease(ctx context.Context, kind string, id int64, limit int, requestID string) (context.Context, func(), bool, error) {
+	return s.AcquireLeases(ctx, []core.SlotTarget{{Kind: kind, ID: id, Limit: limit}}, requestID)
+}
+
+// AcquireLeases implements core.LeasedSlots: one script checks every target
+// and then takes all of the slots, so a refusal takes none of them.
+func (s *Slots) AcquireLeases(ctx context.Context, targets []core.SlotTarget, requestID string) (context.Context, func(), bool, error) {
+	if len(targets) == 0 {
+		return ctx, func() {}, true, nil
+	}
 	if requestID == "" {
 		requestID = uuid.NewString()
 	}
-	key := SlotKey(kind, id)
 	// Each acquisition has its own identity: releasing an earlier attempt
 	// can never remove a later lease of the same request and account.
 	member := s.node.BootID() + ":" + requestID + ":" + uuid.NewString()
-	n, err := acquireScript.Run(ctx, s.rdb, []string{key},
-		sharedClockOverride(s.opts.Now), s.opts.TTL.Milliseconds(), limit, member,
-	).Int()
+	ids := make([]slotID, len(targets))
+	keys := make([]string, len(targets))
+	args := make([]any, 0, 3+len(targets))
+	args = append(args, sharedClockOverride(s.opts.Now), s.opts.TTL.Milliseconds(), member)
+	for i, t := range targets {
+		keys[i] = SlotKey(t.Kind, t.ID)
+		ids[i] = slotID{keys[i], member}
+		args = append(args, t.Limit)
+	}
+	n, err := acquireScript.Run(ctx, s.rdb, keys, args...).Int()
 	if err != nil {
 		// Redis may have added the member before the answer was lost.
-		s.removeSoon(slotID{key, member})
+		s.removeSoon(ids...)
 		return ctx, func() {}, false, err
 	}
 	if n != 1 {
 		return ctx, func() {}, false, nil
 	}
-	leaseCtx, release := s.hold(ctx, slotID{key, member})
+	leaseCtx, release := s.hold(ctx, ids...)
 	return leaseCtx, release, true, nil
 }
 
@@ -138,11 +154,11 @@ const failedRemoveWait = 250 * time.Millisecond
 // removeSoon is remove for a failed acquisition: a Redis that does not answer
 // must not delay the failure, so the removal then goes on by itself. (go-redis
 // ends a read by its own timeout, not at the context's deadline.)
-func (s *Slots) removeSoon(id slotID) {
+func (s *Slots) removeSoon(ids ...slotID) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		s.remove(id)
+		s.remove(ids...)
 	}()
 	select {
 	case <-done:
@@ -242,7 +258,7 @@ func (s *Slots) Reclaim(ctx context.Context) (int, error) {
 
 // refresh extends the expiry of every slot this process still holds and
 // retries the releases that failed. Accounting never touches a running
-// request (docs/GATEWAY-CONCURRENCY-DESIGN.md §4): on a Redis error the next
+// request (CONTRACTS §78.5): on a Redis error the next
 // round tries again, and a member that is gone (Redis restarted, this node
 // was judged dead) is put back, even if that goes over the limit for a while.
 func (s *Slots) refresh(ctx context.Context) error {

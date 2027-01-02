@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -149,7 +150,13 @@ func writeFileAtomic(filePath string, raw []byte) error {
 	_, err = tmp.Write(raw)
 	err = cmp.Or(err, tmp.Close())
 	if err == nil {
-		err = os.Rename(tmp.Name(), filePath)
+		for range 25 {
+			err = os.Rename(tmp.Name(), filePath)
+			if err == nil || runtime.GOOS != "windows" {
+				break
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
 	}
 	if err != nil {
 		_ = os.Remove(tmp.Name())

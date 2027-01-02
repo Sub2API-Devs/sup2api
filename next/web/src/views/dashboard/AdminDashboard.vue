@@ -16,7 +16,9 @@ import RankingBars from '@/components/stats/RankingBars.vue'
 import UsageCharts from '@/components/stats/UsageCharts.vue'
 import { autoGranularity, browserTZ, formatMs, formatTokens, hitRate, hourAllowed, num, rowTokens, type Granularity, type RankMetric } from '@/components/stats/stats'
 import { useUsageSummary } from '@/views/usage/useUsageSummary'
+import { useLiveRatesStore } from '@/stores/liveRates'
 import AccountStatusCard from './AccountStatusCard.vue'
+import { throughputFigures } from './throughput'
 import { errorMessage } from '@/utils/errors'
 import { formatMoney, formatNumber } from '@/utils/format'
 
@@ -24,18 +26,25 @@ const props = withDefaults(defineProps<{ revision?: number }>(), { revision: 0 }
 const emit = defineEmits<{ (e: 'update:loading', v: boolean): void }>()
 const { t } = useI18n()
 const router = useRouter()
+const liveRates = useLiveRatesStore()
 
 // Today's figures.
 const overview = ref<UsageOverview | null>(null)
 const overviewError = ref<unknown>(null)
+/** The stamp of the overview shown; -1 before the first, as no read carries it (the store starts at 0). */
+const overviewStamp = ref(-1)
 const loadingOverview = ref(false)
 async function loadOverview() {
   loadingOverview.value = true
   overviewError.value = null
+  const stamp = liveRates.stamp()
   try {
     overview.value = await api.get<UsageOverview>('/usage/overview', { tz: browserTZ() })
+    liveRates.adopt(overview.value?.live, stamp)
+    overviewStamp.value = stamp
   } catch (e) {
     overviewError.value = e
+    liveRates.adopt(null, stamp)
   } finally {
     loadingOverview.value = false
   }
@@ -65,12 +74,12 @@ const cards = computed(() => {
     read: num(today?.cache_read_tokens),
     write: num(today?.cache_creation_tokens),
     hit: h == null ? '—' : (h * 100).toFixed(1) + '%',
-    rpm: num(o?.last_5m.requests) / 5,
-    tpm: num(o?.last_5m.tokens) / 5,
     firstToken: num(today?.first_token_ms_avg),
     latency: num(today?.latency_ms_avg)
   }
 })
+// The overview's own throughput until a newer read of the counters, then what the top bar shows.
+const throughput = computed(() => throughputFigures(overview.value, t, overviewStamp.value === liveRates.applied ? undefined : liveRates.live))
 const first = computed(() => loadingOverview.value && !overview.value)
 
 // The charts' range: last 7 days by default, automatic granularity.
@@ -154,10 +163,12 @@ watch(() => loadingOverview.value || users.loading.value || groups.loading.value
       <SStatCard :label="t('dashboard.user.hitRate')" :value="cards.hit" :sub="t('dashboard.user.hitRateSub')" icon="check" tone="success" :loading="first" />
       <SStatCard
         :label="t('dashboard.user.performance')"
-        :value="t('dashboard.user.rpm', { n: formatNumber(cards.rpm, 1) })"
-        :sub="t('dashboard.user.tpm', { n: formatTokens(cards.tpm) })"
+        :value="throughput.value"
+        :sub="throughput.sub"
+        :sub2="throughput.sub2"
         icon="cpu"
         tone="accent"
+        data-testid="card-throughput"
         :loading="first"
       />
       <SStatCard

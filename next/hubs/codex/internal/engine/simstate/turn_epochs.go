@@ -97,16 +97,17 @@ func computeReplayTurnState(in PrepareInput, meta ThreadMeta, prevLin *ResponseL
 	return meta.TurnState
 }
 
-// ForgetTurnState clears the sticky turn state of a thread while turnID is still its latest turn.
+// ForgetTurnState clears the sticky turn state of a thread while turnID is still its latest turn. The bridge may
+// report the state only later, so the turn is marked as refused.
 func (m *Manager) ForgetTurnState(ctx context.Context, accountID int64, logicalThreadID, turnID string) {
 	if accountID <= 0 || logicalThreadID == "" || turnID == "" {
 		return
 	}
 	_, _, _ = m.UpdateThreadMetaCAS(ctx, accountID, logicalThreadID, m.store.NowMs(), nil, func(meta *ThreadMeta, exists bool) bool {
-		if !exists || meta.TurnState == "" || !strings.EqualFold(meta.LastTurnID, turnID) {
+		if !exists || !strings.EqualFold(meta.LastTurnID, turnID) {
 			return false
 		}
-		meta.TurnState = ""
+		meta.RefusedTurnID, meta.TurnState = turnID, ""
 		return true
 	})
 }

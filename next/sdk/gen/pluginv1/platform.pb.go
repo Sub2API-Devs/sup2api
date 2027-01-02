@@ -3169,7 +3169,7 @@ func (x *TaskSubmission) GetDeadlineSec() int32 {
 }
 
 // Reservation is a plugin's statement that the work is not finished and its
-// own estimate of it (PLUGIN-EXECUTES-CORE-RECORDS §3.4).
+// own estimate of it (CONTRACTS §28).
 //
 // The estimate is what keeps a user with a $0 balance from submitting a
 // thousand video jobs: the pre-request balance check is a cached read that

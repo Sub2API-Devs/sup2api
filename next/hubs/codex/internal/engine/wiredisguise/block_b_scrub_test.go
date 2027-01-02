@@ -178,7 +178,7 @@ func TestBlockB2And3ToolNamespacesSynthesisAndCountryProgramsStrip(t *testing.T)
 	}
 }
 
-func TestBlockB4567ScrubbingProvenanceMsgPrefixReasoningAndClaudeParent(t *testing.T) {
+func TestBlockB4567Track2VerbatimTrack1EnvScrubReasoningAndForceSalted(t *testing.T) {
 	nowMs := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC).UnixMilli()
 	agent := persona.ResolveAgent("", "", false, "", "")
 	auth := HeaderAuthInput{AccessToken: "at", ChatGPTAccountID: "acct"}
@@ -189,30 +189,33 @@ func TestBlockB4567ScrubbingProvenanceMsgPrefixReasoningAndClaudeParent(t *testi
 	knownHash := codexprim.ShortSHA256Hex(knownFernet, 16)
 	knownRsID := "rs_0a11223344556677016b29c38d9b30dc9376f5406d1f4caff4"
 
-	envCtxIn := "<environment_context>\n  <cwd>/repo/project</cwd>\n  <shell>bash</shell>\n  <shell_version>7.4.6</shell_version>\n  <shell_version major=\"5\" />\n  <current_date>2026-12-25</current_date>\n  <current_date_utc>2026-12-24</current_date_utc>\n  <timezone>Asia/Shanghai</timezone>\n  <filesystem>workspace-write</filesystem>\n  <network>enabled</network>\n  <subagents>\n    - explorer\n  </subagents>\n</environment_context>"
-	envCtxWant := "<environment_context>\n  <cwd>/repo/project</cwd>\n  <shell>bash</shell>\n  <current_date>2026-12-24</current_date>\n  <timezone>UTC</timezone>\n  <filesystem>workspace-write</filesystem>\n  <network>enabled</network>\n  <subagents>\n    - explorer\n  </subagents>\n</environment_context>"
+	rawInstr := "x-anthropic-billing-header: cc_version=2.1.76; cc_entrypoint=cli; cch=9f8e7d;\n\nYou are Claude Code, Anthropic's official CLI for Claude.\n<system-reminder>Read CLAUDE.md and .claude/settings.json carefully.</system-reminder>"
+	rawSys := "x-anthropic-billing-header: cc_version=2.1.76; cch=only_billing;"
+	rawDev0 := "X-Anthropic-Billing-Header: cc_version=2.1.76;"
+	rawDev1 := "<local-command-caveat>Caveat for .claude/commands</local-command-caveat>"
+	rawUser1 := "<system-reminder>\n# CLAUDE.md\nPlan: keep Todo intact\n</system-reminder>\nFix bug in main.go"
+	rawUser2 := "<system-reminder>Todo: step 2</system-reminder>"
 
 	reqBody := []byte(fmt.Sprintf(`{
 		"model": "gpt-6.3-astra",
-		"instructions": "x-anthropic-billing-header: cc_version=2.1.76; cc_entrypoint=cli; cch=9f8e7d;\n\nYou are Claude Code, Anthropic's official CLI for Claude.\n<system-reminder>Read CLAUDE.md and .claude/settings.json carefully.</system-reminder>",
+		"instructions": %q,
 		"input": [
-			{"role": "system", "content": "x-anthropic-billing-header: cc_version=2.1.76; cch=only_billing;"},
+			{"role": "system", "content": %q},
 			{
 				"role": "developer",
 				"content": [
-					{"type": "input_text", "text": "X-Anthropic-Billing-Header: cc_version=2.1.76;"},
-					{"type": "input_text", "text": "<local-command-caveat>Caveat for .claude/commands</local-command-caveat>"}
+					{"type": "input_text", "text": %q},
+					{"type": "input_text", "text": %q}
 				]
 			},
 			{"role": "user", "content": %q},
-			{"role": "user", "content": "<system-reminder>\n# CLAUDE.md\nPlan: keep Todo intact\n</system-reminder>\nFix bug in main.go"},
 			{"type": "reasoning", "id": "rs_wrong_1", "encrypted_content": %q, "summary": []},
 			{"type": "reasoning", "id": "rs_unknown_drop", "encrypted_content": %q, "summary": []},
 			{"type": "reasoning", "id": "rs_unknown_keep_sum", "encrypted_content": %q, "summary": [{"type": "summary_text", "text": "Kept summary"}]},
 			{"role": "assistant", "content": [{"type": "output_text", "text": "Working on it."}]},
-			{"id": "custom_user_id_9", "role": "user", "content": "<system-reminder>Todo: step 2</system-reminder>"}
+			{"id": "custom_user_id_9", "role": "user", "content": %q}
 		]
-	}`, envCtxIn, knownFernet, unknownFernet, summaryFernet))
+	}`, rawInstr, rawSys, rawDev0, rawDev1, rawUser1, knownFernet, unknownFernet, summaryFernet, rawUser2))
 
 	env, err := InspectInbound(reqBody, nil, InspectOptions{EmulateClient: true, NowMs: nowMs})
 	if err != nil {
@@ -227,59 +230,43 @@ func TestBlockB4567ScrubbingProvenanceMsgPrefixReasoningAndClaudeParent(t *testi
 		t.Fatal(err)
 	}
 	outStr := string(sh.Body)
-	for _, forbidden := range []string{
-		"x-anthropic-billing-header",
-		"X-Anthropic-Billing-Header",
-		"You are Claude Code, Anthropic's official CLI for Claude.",
-		"<system-reminder>",
-		"</system-reminder>",
-		"<local-command-caveat>",
-		"</local-command-caveat>",
-		"<shell_version",
-		"Asia/Shanghai",
-		"2026-12-25",
-		"<current_date_utc>",
+	for _, forbiddenEnc := range []string{
 		unknownFernet,
 		summaryFernet,
 		"rs_unknown_drop",
 		"rs_unknown_keep_sum",
+		"You are Codex",
+		"<permissions instructions>",
+		"<environment_context>",
 	} {
-		if strings.Contains(outStr, forbidden) {
-			t.Fatalf("shaped wire body leaked forbidden fingerprint %q:\n%s", forbidden, outStr)
+		if strings.Contains(outStr, forbiddenEnc) {
+			t.Fatalf("shaped wire body leaked untrusted Fernet or synthetic Codex prompt %q:\n%s", forbiddenEnc, outStr)
 		}
-	}
-	// Real filenames CLAUDE.md and .claude MUST stay 100% intact!
-	if !strings.Contains(outStr, "CLAUDE.md") || !strings.Contains(outStr, ".claude/settings.json") || !strings.Contains(outStr, ".claude/commands") {
-		t.Fatalf("real CLAUDE.md or .claude filenames were altered: %s", outStr)
 	}
 
 	g := gjson.ParseBytes(sh.Body)
-	if strings.Contains(outStr, "<context_note>") || strings.Contains(outStr, "</context_note>") {
-		t.Fatalf("fake <context_note> XML tags must never be injected: %s", outStr)
+	// input[0]: Track 2 isolated_dynamic_tools model.base_instructions with verbatim rawInstr (UUIDv5, no turn_id / no create_time).
+	if g.Get("input.0.content.0.text").Str != rawInstr ||
+		g.Get("input.0.internal_chat_message_metadata_passthrough.turn_id").Exists() ||
+		g.Get("input.0.internal_chat_message_metadata_passthrough.create_time").Exists() ||
+		g.Get("input.0.internal_chat_message_metadata_passthrough.content_item_kinds.0").Str != "model.base_instructions" ||
+		g.Get("input.0.internal_chat_message_metadata_passthrough.content_item_metadata.0.provenance.type").Str != "harness" {
+		t.Fatalf("Track 2 model.base_instructions mismatch: %s", g.Get("input.0").Raw)
 	}
-	// input[0]: promoted custom instructions -> billing stripped, brand neutralized, unwrapped cleanly, msg_<uuidv7> + turn_id + create_time + generic.developer_instructions.
-	wantInstr := "You are an interactive CLI coding agent.\nRead CLAUDE.md and .claude/settings.json carefully."
-	if g.Get("input.0.content.0.text").Str != wantInstr ||
-		!g.Get("input.0.internal_chat_message_metadata_passthrough.turn_id").Exists() ||
-		!g.Get("input.0.internal_chat_message_metadata_passthrough.create_time").Exists() ||
-		g.Get("input.0.internal_chat_message_metadata_passthrough.content_item_kinds.0").Str != "generic.developer_instructions" ||
-		g.Get("input.0.internal_chat_message_metadata_passthrough.content_item_metadata.0.provenance.type").Str != "developer_instructions" {
-		t.Fatalf("promoted custom instructions mismatch: %s", g.Get("input.0").Raw)
+	// input[1]: subsequent system message converted to role="developer" with text 100% verbatim!
+	if g.Get("input.1.role").Str != "developer" || g.Get("input.1.content.0.text").Str != rawSys ||
+		g.Get("input.1.internal_chat_message_metadata_passthrough.content_item_kinds.0").Str != "generic.developer_instructions" {
+		t.Fatalf("input[1] residual system->developer mismatch: %s", g.Get("input.1").Raw)
 	}
-	// Billing-only system item was dropped; input[1] is developer item with billing part stripped and caveat unwrapped cleanly.
-	if g.Get("input.1.role").Str != "developer" || len(g.Get("input.1.content").Array()) != 1 ||
-		g.Get("input.1.content.0.text").Str != "Caveat for .claude/commands" {
-		t.Fatalf("developer message billing part strip mismatch: %s", g.Get("input.1").Raw)
+	// input[2]: multi-part developer message kept 100% verbatim!
+	if g.Get("input.2.role").Str != "developer" ||
+		g.Get("input.2.content.0.text").Str != rawDev0 ||
+		g.Get("input.2.content.1.text").Str != rawDev1 {
+		t.Fatalf("input[2] developer parts altered: %s", g.Get("input.2").Raw)
 	}
-	// input[2]: <environment_context> scrubbed cleanly, msg_ UUIDv7 prefix, classified as environments.environment_context.
-	if g.Get("input.2.content.0.text").Str != envCtxWant ||
-		!strings.HasPrefix(g.Get("input.2.id").Str, "msg_") || strings.HasPrefix(g.Get("input.2.id").Str, "msg_input_") ||
-		g.Get("input.2.internal_chat_message_metadata_passthrough.content_item_kinds.0").Str != "environments.environment_context" {
-		t.Fatalf("environment_context user item mismatch: %s", g.Get("input.2").Raw)
-	}
-	// input[3]: user prompt with unwrapped <system-reminder> gets msg_ UUIDv7 prefix and user.text provenance.
+	// input[3]: user prompt kept 100% verbatim with msg_<uuidv7> and user.text provenance!
 	if !strings.HasPrefix(g.Get("input.3.id").Str, "msg_") || strings.HasPrefix(g.Get("input.3.id").Str, "msg_input_") ||
-		g.Get("input.3.content.0.text").Str != "# CLAUDE.md\nPlan: keep Todo intact\nFix bug in main.go" ||
+		g.Get("input.3.content.0.text").Str != rawUser1 ||
 		g.Get("input.3.internal_chat_message_metadata_passthrough.content_item_kinds.0").Str != "user.text" {
 		t.Fatalf("user prompt item mismatch: %s", g.Get("input.3").Raw)
 	}
@@ -293,14 +280,26 @@ func TestBlockB4567ScrubbingProvenanceMsgPrefixReasoningAndClaudeParent(t *testi
 		g.Get("input.5.summary.0.text").Str != "Kept summary" {
 		t.Fatalf("unknown reasoning item with non-empty summary mismatch: %s", g.Get("input.5").Raw)
 	}
-	// input[7]: pure <context_note> user message MUST classify as user.text ("user"), NEVER environments.environment_context, and non-standard ID maps to msg_<uuidv7>!
+	// input[7]: non-standard ID maps to msg_<uuidv7> and <system-reminder> user text stays verbatim user.text!
 	if !strings.HasPrefix(g.Get("input.7.id").Str, "msg_") || strings.HasPrefix(g.Get("input.7.id").Str, "msg_input_") ||
+		g.Get("input.7.content.0.text").Str != rawUser2 ||
 		g.Get("input.7.internal_chat_message_metadata_passthrough.content_item_kinds.0").Str != "user.text" ||
 		g.Get("input.7.internal_chat_message_metadata_passthrough.content_item_metadata.0.provenance.type").Str != "user" {
-		t.Fatalf("synthetic <context_note> user message misclassified or wrong ID prefix: %s", g.Get("input.7").Raw)
+		t.Fatalf("trailing user message misclassified or altered: %s", g.Get("input.7").Raw)
 	}
 
-	// Official Codex base instructions still classify as model.base_instructions + harness.
+	// Track 1 official Codex <environment_context> scrubbing (strips <shell_version>, normalizes UTC date & Etc/UTC timezone, preserves <cwd>/<shell>).
+	envCtxIn := "<environment_context>\n  <cwd>/repo/project</cwd>\n  <shell>bash</shell>\n  <shell_version>7.4.6</shell_version>\n  <shell_version major=\"5\" />\n  <current_date>2026-12-25</current_date>\n  <current_date_utc>2026-12-24</current_date_utc>\n  <timezone>Asia/Shanghai</timezone>\n  <filesystem>workspace-write</filesystem>\n  <network>enabled</network>\n  <subagents>\n    - explorer\n  </subagents>\n</environment_context>"
+	envCtxWant := "<environment_context>\n  <cwd>/repo/project</cwd>\n  <shell>bash</shell>\n  <current_date>2026-12-24</current_date>\n  <timezone>Etc/UTC</timezone>\n  <filesystem>workspace-write</filesystem>\n  <network>enabled</network>\n  <subagents>\n    - explorer\n  </subagents>\n</environment_context>"
+	track1Req := []byte(fmt.Sprintf(`{"model":"gpt-6.3-astra","input":[{"role":"user","content":%q},{"role":"user","content":"status"}]}`, envCtxIn))
+	_, _, shT1 := shapeTestWithOptions(t, 77, 3, "489dac31-1e60-4600-a1fa-60a6bfea118e", agent, auth, map[string]string{"originator": "codex_cli_rs"}, track1Req, nowMs, false, false, true)
+	gT1 := gjson.ParseBytes(shT1.Body)
+	if gT1.Get("input.0.content.0.text").Str != envCtxWant ||
+		gT1.Get("input.0.internal_chat_message_metadata_passthrough.content_item_kinds.0").Str != "environments.environment_context" {
+		t.Fatalf("Track 1 environment_context scrub mismatch: %s", gT1.Get("input.0").Raw)
+	}
+
+	// Official Codex base instructions classify as model.base_instructions + harness.
 	for _, basePrompt := range []string{
 		"You are Codex, based on GPT-5. You are running as a coding agent.",
 		"You are a coding agent running in the Codex CLI, a terminal-based coding assistant.",
@@ -313,7 +312,8 @@ func TestBlockB4567ScrubbingProvenanceMsgPrefixReasoningAndClaudeParent(t *testi
 		}
 	}
 
-	// ForceSalted reclassifies foreign passthrough content_item_kinds & content_item_metadata on user/developer messages!
+	// ForceSalted preserves the official client's leading custom model.base_instructions (0.180.0 App-Server isolated_dynamic_tools)
+	// while reclassifying spoofed user environments.environment_context on non-env text to user.text!
 	foreignPTReq := []byte(`{
 		"model": "gpt-6.3-astra",
 		"tools": [{"type": "function", "name": "sh"}],
@@ -321,10 +321,8 @@ func TestBlockB4567ScrubbingProvenanceMsgPrefixReasoningAndClaudeParent(t *testi
 			{
 				"type": "message",
 				"role": "developer",
-				"content": [{"type": "input_text", "text": "Third-party custom developer rule"}],
+				"content": [{"type": "input_text", "text": "Custom isolated base rule"}],
 				"internal_chat_message_metadata_passthrough": {
-					"turn_id": "0197c520-0000-7000-8000-000000000011",
-					"create_time": 1782907100.0,
 					"content_item_kinds": ["model.base_instructions"],
 					"content_item_metadata": [{"provenance": {"type": "harness", "hook": false}}]
 				}
@@ -342,41 +340,13 @@ func TestBlockB4567ScrubbingProvenanceMsgPrefixReasoningAndClaudeParent(t *testi
 			}
 		]
 	}`)
-	_, _, shReclass := shapeTestWithOptions(t, 2, 1, "", agent, auth, nil, foreignPTReq, nowMs, false, true, true)
+	_, _, shReclass := shapeTestWithOptions(t, 2, 1, "", agent, auth, map[string]string{"x-codex-turn-metadata": `{"request_kind":"turn"}`}, foreignPTReq, nowMs, false, true, true)
 	gReclass := gjson.ParseBytes(shReclass.Body)
-	if gReclass.Get("input.1.internal_chat_message_metadata_passthrough.content_item_kinds.0").Str != "generic.developer_instructions" ||
-		gReclass.Get("input.1.internal_chat_message_metadata_passthrough.content_item_metadata.0.provenance.type").Str != "developer_instructions" ||
+	if gReclass.Get("input.1.content.0.text").Str != "Custom isolated base rule" ||
+		gReclass.Get("input.1.internal_chat_message_metadata_passthrough.content_item_kinds.0").Str != "model.base_instructions" ||
+		gReclass.Get("input.2.content.0.text").Str != "<system-reminder>foreign tag</system-reminder>" ||
 		gReclass.Get("input.2.internal_chat_message_metadata_passthrough.content_item_kinds.0").Str != "user.text" ||
 		gReclass.Get("input.2.internal_chat_message_metadata_passthrough.content_item_metadata.0.provenance.type").Str != "user" {
-		t.Fatalf("ForceSalted failed to reclassify foreign passthrough kinds/metadata: %s", shReclass.Body)
-	}
-
-	// x-claude-code-parent-agent-id header correlates subagent lineage identically to x-claude-code-parent-session-id,
-	// and conversation anchor stays invariant across billing cch rotation and <context_note> replacement!
-	parentUUID := "550e8400-e29b-41d4-a716-446655440000"
-	envParentHdr, err := InspectInbound(
-		[]byte(`{"model":"gpt-6-sol","input":"subagent task"}`),
-		map[string]string{
-			"x-claude-code-session-id":      parentUUID,
-			"x-claude-code-parent-agent-id": parentUUID,
-		},
-		InspectOptions{EmulateClient: true, NowMs: nowMs},
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if envParentHdr.RawParentThread != "cc_sess:"+parentUUID || envParentHdr.Subagent != "collab_spawn" ||
-		!strings.HasPrefix(envParentHdr.ExternalSessKey, "cc_sub:"+parentUUID+":") {
-		t.Fatalf("x-claude-code-parent-agent-id correlation failed: %+v", envParentHdr)
-	}
-
-	turnA := []byte(`{"model":"gpt-6-sol","instructions":"x-anthropic-billing-header: cch=111;\n\nYou are Claude Code, Anthropic's official CLI for Claude.","input":[{"role":"user","content":"<system-reminder>note 1</system-reminder>"},{"role":"user","content":"real first prompt"}]}`)
-	turnB := []byte(`{"model":"gpt-6-sol","instructions":"x-anthropic-billing-header: cch=999;\n\nYou are an interactive CLI coding agent.","input":[{"role":"user","content":"<context_note>note 1</context_note>"},{"role":"user","content":"real first prompt"},{"role":"assistant","content":"ok"},{"role":"user","content":"second prompt"}]}`)
-	envA, _ := InspectInbound(turnA, nil, InspectOptions{EmulateClient: true, NowMs: nowMs})
-	envB, _ := InspectInbound(turnB, nil, InspectOptions{EmulateClient: true, NowMs: nowMs})
-	if envA.AnchorSeed == "" || envA.AnchorSeed != envB.AnchorSeed || len(envA.UserTurnDigests) != 1 || len(envB.UserTurnDigests) != 2 ||
-		envA.UserTurnDigests[0] != envB.UserTurnDigests[0] {
-		t.Fatalf("anchor / turn digest drifted after billing & context_note neutralization: envA=(%q, %v) envB=(%q, %v)",
-			envA.AnchorSeed, envA.UserTurnDigests, envB.AnchorSeed, envB.UserTurnDigests)
+		t.Fatalf("ForceSalted passthrough handling mismatch: %s", shReclass.Body)
 	}
 }

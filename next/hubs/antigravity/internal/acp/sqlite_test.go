@@ -7,9 +7,11 @@ import (
 	"encoding/hex"
 	"math/rand/v2"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/acp/agytest"
 )
 
 func pbBytes(field uint64, val []byte) []byte {
@@ -40,7 +42,7 @@ db.execute("PRAGMA page_size=" + sys.argv[2])
 db.execute("PRAGMA journal_mode=WAL")
 db.execute("CREATE TABLE other (x BLOB)")
 db.execute("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, note TEXT, step_payload BLOB, extra BLOB)")
-for i, p in enumerate(sys.argv[4:]):
+for i, p in enumerate(sys.stdin.read().split()):
     db.execute("INSERT INTO steps VALUES (?, 14, 'user input', zeroblob(50), NULL)", (2 * i,))
     db.execute("INSERT INTO steps VALUES (?, 15, 'model', ?, x'00')", (2 * i + 1, bytes.fromhex(p)))
     db.commit()
@@ -48,11 +50,13 @@ if sys.argv[3] == "1":
     db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 os._exit(0)
 `
-	args := []string{"-c", script, path, pageSize, map[bool]string{true: "1", false: "0"}[checkpoint]}
+	hexPayloads := make([]string, 0, len(payloads))
 	for _, p := range payloads {
-		args = append(args, hex.EncodeToString(p))
+		hexPayloads = append(hexPayloads, hex.EncodeToString(p))
 	}
-	if out, err := exec.Command("python3", args...).CombinedOutput(); err != nil {
+	cmd := agytest.PythonCommand(t, "-c", script, path, pageSize, map[bool]string{true: "1", false: "0"}[checkpoint])
+	cmd.Stdin = strings.NewReader(strings.Join(hexPayloads, "\n"))
+	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("python3: %v\n%s", err, out)
 	}
 	return path

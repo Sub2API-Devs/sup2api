@@ -172,14 +172,99 @@ fn rewrite_input_item_id(map: &mut Map<String, Value>, ids: &TurnIdentity) {
     );
 }
 
-pub(super) fn normalize_service_tier(raw: Option<Value>) -> Option<&'static str> {
-    match raw?.as_str()?.trim().to_ascii_lowercase().as_str() {
-        "fast" | "priority" => Some("priority"),
-        "auto" => Some("auto"),
-        "default" => Some("default"),
-        "flex" => Some("flex"),
-        _ => None,
+const MAX_ECHOED_PARAM_CHARS: usize = 64;
+
+fn clip_echoed_param(s: &str) -> String {
+    let mut chars = s.chars();
+    let head: String = chars.by_ref().take(MAX_ECHOED_PARAM_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{head}...")
+    } else {
+        head
     }
+}
+
+fn supported_paid_tiers_for_model(slug: &str) -> &'static [&'static str] {
+    match slug {
+        "gpt-6.2-sol" | "gpt-6.2-astra" | "gpt-6-astra" | "gpt-6.1-sol" => {
+            &["priority", "ultrafast"]
+        }
+        "gpt-6.3-astra" | "gpt-6.1-terra" | "gpt-6" | "gpt-6-sol" | "gpt-6-luna" | "gpt-5.6"
+        | "gpt-5.6-luna" | "codex-auto-review" => &["priority"],
+        "gpt-daybreak-blue-latest" | "gpt-daybreak-red-latest" | "gpt-5" => &[],
+        _ if slug.starts_with("gpt-6.3")
+            || slug.starts_with("gpt-6.2")
+            || slug.starts_with("gpt-6.1")
+            || slug.starts_with("gpt-6-") =>
+        {
+            &["priority"]
+        }
+        _ if slug.starts_with("gpt-daybreak")
+            || slug.starts_with("gpt-5-")
+            || slug.starts_with("gpt-5.")
+            || slug.starts_with("o1")
+            || slug.starts_with("o3")
+            || slug.starts_with("o4")
+            || slug.starts_with("gpt-4")
+            || slug.starts_with("gpt-3.5") =>
+        {
+            &[]
+        }
+        // Unknown future models inherit profGPT63 (`priority`).
+        _ => &["priority"],
+    }
+}
+
+fn describe_service_tiers(paid_tiers: &[&str]) -> String {
+    let mut names = Vec::with_capacity(paid_tiers.len() + 1);
+    for &tier in paid_tiers {
+        if tier == "priority" {
+            names.push("priority (fast)");
+        } else {
+            names.push(tier);
+        }
+    }
+    names.push("flex");
+    names.join(", ")
+}
+
+pub(super) fn resolve_service_tier(
+    raw: Option<Value>,
+    model: &str,
+    is_guardian: bool,
+) -> Result<&'static str, String> {
+    let Some(val) = raw else {
+        return Ok("");
+    };
+    if is_guardian || val.is_null() {
+        return Ok("");
+    }
+    let Some(raw_str) = val.as_str() else {
+        return Err("Invalid type for 'service_tier': expected a string.".to_string());
+    };
+    let requested = raw_str.trim();
+    let lower = requested.to_ascii_lowercase();
+    let candidate = match lower.as_str() {
+        "" | "default" | "auto" => return Ok(""),
+        "flex" => return Ok("flex"),
+        "fast" | "priority" => "priority",
+        "ultrafast" => "ultrafast",
+        other => other,
+    };
+    let slug = canonical_model_slug(model);
+    let paid_tiers = supported_paid_tiers_for_model(&slug);
+    if candidate == "priority" && paid_tiers.contains(&"priority") {
+        return Ok("priority");
+    }
+    if candidate == "ultrafast" && paid_tiers.contains(&"ultrafast") {
+        return Ok("ultrafast");
+    }
+    Err(format!(
+        "Model '{}' does not support service_tier '{}'. Supported service tiers: {}.",
+        clip_echoed_param(model),
+        clip_echoed_param(requested),
+        describe_service_tiers(paid_tiers)
+    ))
 }
 
 fn canonical_model_slug(model: &str) -> String {
@@ -201,17 +286,14 @@ fn default_reasoning_effort_for_model(model: &str) -> &'static str {
         | "gpt-6.1-sol"
         | "gpt-6.1-terra"
         | "gpt-6-astra"
-        | "gpt-5.6-sol"
         | "gpt-daybreak-blue-latest" => "low",
         "gpt-6"
         | "gpt-6-sol"
         | "gpt-6-luna"
         | "gpt-5.6"
-        | "gpt-5.6-terra"
         | "gpt-5.6-luna"
         | "codex-auto-review"
-        | "gpt-daybreak-red-latest"
-        | "gpt-5.5" => "medium",
+        | "gpt-daybreak-red-latest" => "medium",
         _ if slug.starts_with("gpt-6") => "low",
         _ => "medium",
     }

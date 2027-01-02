@@ -104,7 +104,7 @@ func TestAccountChangeWaitsForStoppingWorker(t *testing.T) {
 func TestCloseEndsStartsAndUsage(t *testing.T) {
 	t.Parallel()
 	p := newFakePool(t, PoolConfig{})
-	agytest.WriteExecutable(t, p.bin, "#!/bin/sh\n: > \"$HOME/running$1\"\nexec sleep 60\n")
+	agytest.WriteExecutable(t, p.bin, "#!/usr/bin/env python3\nimport os, sys, time\nopen(os.path.join(os.environ['HOME'], 'running' + (sys.argv[1] if len(sys.argv) > 1 else '')), 'w').close()\ntime.sleep(60)\n")
 	errs := make(chan error, 2)
 	go func() { _, _, err := p.run(p.input("hi")); errs <- err }()
 	go func() { _, _, err := p.RunUsageCommand(context.Background(), p.input("")); errs <- err }()

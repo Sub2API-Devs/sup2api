@@ -25,6 +25,7 @@ func TestHardeningSlotInFlightAcrossToolGapAndSettingsThrottle(t *testing.T) {
 			StatsigOTLP: "http://127.0.0.1:18080/otlp/v1/metrics",
 		},
 	})
+	svc.SetAnalyticsReporting(true)
 	defer func() { _ = svc.Shutdown(context.Background()) }()
 
 	ctx := context.Background()

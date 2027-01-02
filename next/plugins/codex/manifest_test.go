@@ -35,7 +35,7 @@ func TestManifestPassesCoreChecks(t *testing.T) {
 }
 
 // TestManifestShape checks manifest.json against the SDK types (no unknown
-// fields) and the contract with the console form (docs/PLUGIN-CODEX.md §4).
+// fields) and the contract with the console form (docs/PLUGIN-CODEX.md §3).
 func TestManifestShape(t *testing.T) {
 	dec := json.NewDecoder(bytes.NewReader(manifestJSON))
 	dec.DisallowUnknownFields()
@@ -128,9 +128,8 @@ func TestManifestShape(t *testing.T) {
 		// Usage windows come from the x-codex-* headers of every HTTP answer
 		// and WebSocket handshake, and from the WebSocket codex.rate_limits
 		// events (CONTRACTS §142.1), named by window length
-		// (docs/PLUGIN-CODEX.md §13, §26, §36); a console force refresh
-		// queries wham/usage (quota.query, §38), never on a timer (no
-		// autoRefresh).
+		// (docs/PLUGIN-CODEX.md §8.1); a console force refresh queries
+		// wham/usage (quota.query), never on a timer (no autoRefresh).
 		q := at.Quota
 		if q == nil || !q.Query || q.AutoRefresh || !reflect.DeepEqual(q.Headers, codexQuotaHeaders) ||
 			!reflect.DeepEqual(q.Events, codexQuotaEvents) || !at.ModelAvailability {

@@ -24,8 +24,6 @@ type storedCodexOAuthSession struct {
 	State    string `json:"state"`
 	Verifier string `json:"code_verifier"`
 	OAuthStartInput
-	// AssignedIdentity marks UserAgent and Originator as chosen by the hub for a new account.
-	AssignedIdentity bool `json:"assigned_identity,omitempty"`
 }
 
 // StartCodexOAuth creates a PKCE Sign in with Codex session and returns its session_id and authorize_url.
@@ -33,13 +31,11 @@ func (e *Engine) StartCodexOAuth(ctx context.Context, in OAuthStartInput) (*Code
 	if err := validateOAuthStartInput(&in); err != nil {
 		return nil, err
 	}
-	assigned := e.assignNewAccountIdentity(&in)
 	agent := (AccountCredentials{UserAgent: in.UserAgent, Originator: in.Originator, PinUserAgentVersion: in.PinUserAgentVersion}).ResolveAgent(e.Settings())
 	sess := storedCodexOAuthSession{
-		State:            randomOAuthToken(32),
-		Verifier:         randomOAuthToken(64),
-		OAuthStartInput:  in,
-		AssignedIdentity: assigned,
+		State:           randomOAuthToken(32),
+		Verifier:        randomOAuthToken(64),
+		OAuthStartInput: in,
 	}
 	sessionID := randomOAuthToken(24)
 	if err := e.saveOAuthSessionJSON(ctx, account.KVCodexNamespace, sessionID, sess, codexOAuthSessionTTL); err != nil {
@@ -110,7 +106,7 @@ func (e *Engine) exchangeCodexUnderLock(
 		}
 		return nil, &OAuthFlowError{StatusCode: http.StatusBadRequest, Code: "authorization_failed", Message: "the authorization was denied or failed / 授权被拒绝或失败: " + hubcore.RedactSecrets(detail, cb.Code)}
 	}
-	meta := e.resumeOAuthInput(OAuthStartInput{
+	meta := resumeOAuthInput(OAuthStartInput{
 		ProxyURL:            in.ProxyURL,
 		ClearProxy:          in.ClearProxy,
 		AccountID:           in.AccountID,
@@ -119,7 +115,7 @@ func (e *Engine) exchangeCodexUnderLock(
 		UserAgent:           in.UserAgent,
 		Originator:          in.Originator,
 		PinUserAgentVersion: in.PinUserAgentVersion,
-	}, sess.OAuthStartInput, sess.AssignedIdentity)
+	}, sess.OAuthStartInput)
 	if err := e.checkProxyRequired(meta.ProxyURL); err != nil {
 		return nil, err
 	}
@@ -257,10 +253,8 @@ func (e *Engine) postRawAuthEndpoint(
 		return 0, nil, err
 	}
 	headers := map[string]string{
-		"Content-Type": contentType,
-	}
-	if persona.ResolvePersona(agent.UserAgent, agent.Originator, OfficialVersion).TLSProfile() == "native" {
-		headers[codexprim.InternalTLSProfileHeader] = "native"
+		"Content-Type":                     contentType,
+		codexprim.InternalTLSProfileHeader: persona.ResolvePersona(agent.UserAgent, agent.Originator, OfficialVersion).TLSProfile(),
 	}
 	resp, err := e.bridge.DoHTTP(ctx, bridge.CallSpec{
 		AccountID: 0,

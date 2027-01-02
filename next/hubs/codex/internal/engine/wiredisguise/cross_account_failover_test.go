@@ -263,75 +263,40 @@ func TestCrossAccountFailoverZeroAccountAResidualLeak(t *testing.T) {
 	}
 }
 
-func TestClaudeCodeSessionAndSubagentWithGatewayInjectedPromptCacheKey(t *testing.T) {
+func TestAgentAgnosticExternalSessionDirtyHeadersIgnoredAndPreferBorrow(t *testing.T) {
 	nowMs := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC).UnixMilli()
 	agent := persona.ResolveAgent("", "", false, "", "")
 	auth := HeaderAuthInput{AccessToken: "at", ChatGPTAccountID: "acct"}
-	sessUUID := "550e8400-e29b-41d4-a716-446655440000"
-	stickyUserID := "user_0123456789abcdef_account_11111111-2222-3333-4444-555555555555_session_" + sessUUID
+	convUUID := "550e8400-e29b-41d4-a716-446655440000"
 	injectedUUIDv7PCK := makeUUIDv7At(nowMs-10_000, 0x999)
 
-	for _, tc := range []struct {
-		name string
-		hdrs map[string]string
-		pck  string
-	}{
-		{
-			name: "header_plus_sticky_uuid_pck",
-			hdrs: map[string]string{"x-claude-code-session-id": sessUUID},
-			pck:  sessUUID,
-		},
-		{
-			name: "header_plus_uuidv7_pck",
-			hdrs: map[string]string{"x-claude-code-session-id": sessUUID},
-			pck:  injectedUUIDv7PCK,
-		},
-		{
-			name: "converted_prompt_cache_key_carrying_claude_user_id",
-			hdrs: nil,
-			pck:  stickyUserID,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ccMain := []byte(fmt.Sprintf(`{"model":"gpt-6-sol","prompt_cache_key":%q,"tools":[{"type":"function","name":"Bash"},{"type":"function","name":"Task"}],"input":[{"role":"user","content":"coordinate"}]}`, tc.pck))
-			ccSubA := []byte(fmt.Sprintf(`{"model":"gpt-6-sol","prompt_cache_key":%q,"instructions":"You are a file search specialist for Claude Code.","tools":[{"type":"function","name":"Bash"},{"type":"function","name":"Grep"}],"input":[{"role":"user","content":"subagent A"}]}`, tc.pck))
-			ccSubB := []byte(fmt.Sprintf(`{"model":"gpt-6-sol","prompt_cache_key":%q,"instructions":"You are a command execution specialist for Claude Code.","tools":[{"type":"function","name":"Bash"},{"type":"function","name":"Read"}],"input":[{"role":"user","content":"subagent B"}]}`, tc.pck))
-			ccAux := []byte(fmt.Sprintf(`{"model":"gpt-6-luna","prompt_cache_key":%q,"instructions":"Generate a concise title (at most 5 words) for this conversation.","input":[{"role":"user","content":"coordinate"}]}`, tc.pck))
+	dirtyHeaders := map[string]string{
+		"x-claude-code-session-id":      "99999999-9999-4999-8999-999999999999",
+		"x-claude-code-parent-agent-id": "88888888-8888-4888-8888-888888888888",
+		"x-claude-code-request-class":   "subagent",
+		"anthropic-version":             "2023-06-01",
+		"x-stainless-lang":              "ts",
+	}
 
-			envMain, _, shMain := shapeTestWithOptions(t, 42, 7, "11111111-1111-4111-8111-111111111111", agent, auth, tc.hdrs, ccMain, nowMs, false, false, true)
-			envSubA, _, shSubA := shapeTestWithOptions(t, 42, 7, "11111111-1111-4111-8111-111111111111", agent, auth, tc.hdrs, ccSubA, nowMs, false, false, true)
-			envSubB, _, shSubB := shapeTestWithOptions(t, 42, 7, "11111111-1111-4111-8111-111111111111", agent, auth, tc.hdrs, ccSubB, nowMs, false, false, true)
-			envAux, _, _ := shapeTestWithOptions(t, 42, 7, "11111111-1111-4111-8111-111111111111", agent, auth, tc.hdrs, ccAux, nowMs, false, false, true)
+	mainReq := []byte(fmt.Sprintf(`{"model":"gpt-6-sol","conversation_id":%q,"tools":[{"type":"function","name":"Bash"}],"input":[{"role":"user","content":"coordinate"}]}`, convUUID))
+	auxReq := []byte(fmt.Sprintf(`{"model":"gpt-6-luna","prompt_cache_key":%q,"instructions":"Generate a concise title (at most 5 words) for this conversation.","input":[{"role":"user","content":"coordinate"}]}`, injectedUUIDv7PCK))
 
-			if envMain.ExternalSessKey != "cc_sess:"+sessUUID {
-				t.Fatalf("main ExternalSessKey = %q, want cc_sess:%s", envMain.ExternalSessKey, sessUUID)
+	envMain, _, shMain := shapeTestWithOptions(t, 42, 7, "11111111-1111-4111-8111-111111111111", agent, auth, dirtyHeaders, mainReq, nowMs, false, false, true)
+	envAux, _, shAux := shapeTestWithOptions(t, 42, 7, "11111111-1111-4111-8111-111111111111", agent, auth, dirtyHeaders, auxReq, nowMs, false, false, true)
+
+	if envMain.ExternalSessKey != "ext_conv:"+convUUID || envMain.RawParentThread != "" || envMain.Subagent != "" {
+		t.Fatalf("expected Agent-agnostic ext_conv session without x-claude-code-* brand recognition, got %+v", envMain)
+	}
+	for _, h := range []map[string]string{shMain.Headers, shAux.Headers} {
+		for k := range h {
+			lk := strings.ToLower(k)
+			if strings.HasPrefix(lk, "x-claude-") || strings.HasPrefix(lk, "anthropic-") || strings.HasPrefix(lk, "x-stainless-") {
+				t.Fatalf("outbound headers leaked third-party header %q: %v", k, h)
 			}
-			if !strings.HasPrefix(envSubA.ExternalSessKey, "cc_sub:"+sessUUID+":") ||
-				!strings.HasPrefix(envSubB.ExternalSessKey, "cc_sub:"+sessUUID+":") ||
-				envSubA.ExternalSessKey == envSubB.ExternalSessKey ||
-				envSubA.RawParentThread != "cc_sess:"+sessUUID ||
-				envSubB.RawParentThread != "cc_sess:"+sessUUID ||
-				envSubA.Subagent != "collab_spawn" ||
-				envSubB.Subagent != "collab_spawn" {
-				t.Fatalf("subagent envelope correlation failed: subA=%+v subB=%+v", envSubA, envSubB)
-			}
-			parentThr := shMain.Headers["thread-id"]
-			if shSubA.Headers["x-codex-parent-thread-id"] != parentThr ||
-				shSubB.Headers["x-codex-parent-thread-id"] != parentThr ||
-				shSubA.Headers["session-id"] != parentThr ||
-				shSubB.Headers["session-id"] != parentThr ||
-				gjson.GetBytes(shSubA.Body, "prompt_cache_key").Str != parentThr ||
-				shSubA.Headers["x-openai-subagent"] != "collab_spawn" ||
-				shSubA.Headers["thread-id"] == parentThr ||
-				shSubB.Headers["thread-id"] == parentThr ||
-				shSubA.Headers["thread-id"] == shSubB.Headers["thread-id"] {
-				t.Fatalf("subagent thread/session lineage collided under injected PCK:\nmain=%v\nsubA=%v\nsubB=%v",
-					shMain.Headers, shSubA.Headers, shSubB.Headers)
-			}
-			if !envAux.PreferBorrow {
-				t.Fatalf("expected PreferBorrow=true on auxiliary title helper with injected PCK")
-			}
-		})
+		}
+	}
+	if !envAux.PreferBorrow {
+		t.Fatalf("expected PreferBorrow=true on auxiliary title helper with prompt_cache_key")
 	}
 }
 

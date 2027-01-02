@@ -56,6 +56,22 @@ export const zh = {
     invalid: '不能包含制表符以外的控制字符',
     invalidUuid: '必须是合法的 UUID v4 格式（例如 550e8400-e29b-41d4-a716-446655440000）'
   },
+  timezone: {
+    label: '时区',
+    placeholder: '搜索并选择时区，例如 Asia/Shanghai',
+    current: '当前生效：{zone}',
+    proxy: '跟随代理 IP',
+    fixed: '指定时区',
+    proxyHint: '查到代理 IP 所在地后，使用当地时区。没配代理或查不到时，固定使用 UTC（Etc/UTC），不会改用全局时区。',
+    pending: '还没查到这个代理 IP 的时区，系统会自动继续查询，查到后即生效。',
+    globalHint: '使用插件设置里的全局时区，全局时区修改后自动跟随。',
+    required: '请选择一个时区，或改选其他方式',
+    invalid: '不是有效的时区名，应为 Asia/Shanghai 这样的格式'
+  },
+  session: {
+    hint: '开启后，账号在请求之间保持在线会话，并在后台向上游上报客户端活动。“跟随全局”使用插件设置里的开关。',
+    unsetHint: '以上两项可以不选：新账号默认跟随代理 IP、在线会话跟随全局；绑定 Codex Hub 已有的账号时，保持它原来的设置。'
+  },
   settings: {
     hubGroup: '外部 Codex 服务连接',
     hubGroupHint: '配置外部 Codex Hub 服务的地址与管理密钥。流量路径：客户端 → Sup2API → Codex Hub → 账号专属代理 → OpenAI。',
@@ -79,12 +95,11 @@ export const zh = {
     lockedUrlChanged: '服务地址已修改：保存后会加载新服务的配置，下方内容暂时不能编辑，未保存的改动也不会写入新服务。',
     remoteSaveFailedTitle: '连接信息已保存，但远程配置未保存',
     clientGroup: '客户端会话与连接',
-    clientGroupHint: 'Codex Hub 的默认客户端身份、会话与轮次、WebSocket 连接、在线会话保持和加密内容整流；保存后写入 Codex Hub。',
+    clientGroupHint: 'Codex Hub 的默认客户端身份、时区、会话与轮次、WebSocket 连接、在线会话保持和加密内容整流；保存后写入 Codex Hub。',
     upstreamIdentity: '默认客户端身份',
     upstreamIdentityHint: '未单独设置身份的账号在授权、转发请求、账号测试、令牌刷新和用量重置时统一使用此身份（User-Agent 与 Originator）。',
-    modeHost: '跟随默认',
-    modePreset: '指定客户端预设',
-    hostModeHint: '未自定义身份：使用内置默认身份，默认版本升级后自动跟随。当前为 Codex Desktop/{version} (Mac OS 15.7.1; arm64) unknown (Codex Desktop; {desktopVersion})，Originator: {originator}。',
+    timezoneHint: '只对时区选了“跟随全局”的账号生效，并且只影响官方 Codex 客户端请求里的时区和日期。',
+    timezoneServer: '服务器时区（{zone}）',
     sessionPoolSize: '每账号会话数上限',
     sessionPoolSizeHint: '每个账号同时保持的会话数量（默认 4，范围 0-64，0 表示不限制）。同时进行的对话超过上限时，会共用最久未使用的会话，各对话的上下文仍互相独立。',
     sessionTtlMinutes: '会话空闲时间（分钟）',
@@ -98,7 +113,7 @@ export const zh = {
     wsMaxConnections: '每账号上游 WebSocket 最大并发连接数',
     wsMaxConnectionsHint: '每个账号同时连到上游的 WebSocket 连接数（默认 8，范围 1-1024）。',
     telemetryEnabled: '客户端在线会话保持',
-    telemetryEnabledHint: '开启（默认）后，账号在请求之间保持客户端在线会话，并在后台向上游上报客户端活动（使用事件与指标）；关闭后停止在线会话保持和后台上报，令牌续期等必要请求和正常转发不受影响。',
+    telemetryEnabledHint: '默认关闭。开启后，账号在请求之间保持客户端在线会话，并在后台向上游上报客户端活动（使用事件与指标）；关闭后停止在线会话保持和后台上报，令牌续期等必要请求和正常转发不受影响。可在单个账号上覆盖。',
     encryptedRectifyEnabled: '加密内容整流',
     encryptedRectifyEnabledHint: '会话切换账号后，上游可能因无法解密历史加密内容返回 400。开启后会移除无法解密的内容并用同一账号自动重试，移除的内容无法恢复，模型可能忘记部分早期内容；关闭后原样转发，并把错误直接返回给调用方。',
     requireProxy: '强制使用代理',

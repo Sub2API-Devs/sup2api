@@ -20,7 +20,7 @@ import (
 
 // codexImageUpstream is a stream-only Responses upstream generating images
 // with the image_generation tool the way the Codex backend does
-// (DESIGN-2026-11-18-CODEX-IMAGES 1.2): the image and a closing message
+// (CONTRACTS §113): the image and a closing message
 // only in output_item.done, response.completed with an empty output, the
 // tool's usage in tool_usage.image_gen and the image model echoed in tools.
 type codexImageUpstream struct {

@@ -64,6 +64,7 @@ func New(t testing.TB) *CLI {
 	c := &CLI{t: t, Bin: filepath.Join(t.TempDir(), "agy")}
 	c.behavior = Behavior{Email: "user@example.com", Project: "synth-project-1", Tier: "g1-ultra-tier", Answer: []string{"OK"}, Usage: DefaultUsage}
 	c.write("", script, 0o755)
+	writeLauncher(t, c.Bin)
 	c.Set(func(*Behavior) {})
 	return c
 }
@@ -94,16 +95,21 @@ func WriteExecutable(t testing.TB, path, content string) {
 	if err := writeFile(path, content, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	writeLauncher(t, path)
 }
 
-// writeFile replaces path in one step. A process forked while the file is open for writing would inherit it until it
-// has started its own program, and Linux refuses to run a file that is open for writing (ETXTBSY). Forks wait for
-// ForkLock.
 func writeFile(path, content string, mode os.FileMode) error {
+	return writeFileBytes(path, []byte(content), mode)
+}
+
+// writeFileBytes replaces path in one step. A process forked while the file is open for writing would inherit it until
+// it has started its own program, and Linux refuses to run a file that is open for writing (ETXTBSY). Forks wait for
+// ForkLock.
+func writeFileBytes(path string, content []byte, mode os.FileMode) error {
 	syscall.ForkLock.RLock()
 	defer syscall.ForkLock.RUnlock()
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(content), mode); err != nil {
+	if err := os.WriteFile(tmp, content, mode); err != nil {
 		return err
 	}
 	return os.Rename(tmp, path)

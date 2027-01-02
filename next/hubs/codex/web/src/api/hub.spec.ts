@@ -5,6 +5,7 @@ import { apiRequest } from '@/kit'
 import {
   DEFAULT_HUB_SETTINGS,
   fetchHubSettings,
+  normalizeAccount,
   normalizeHubSettings,
   saveHubSettings
 } from './hub'
@@ -51,6 +52,7 @@ describe('hub settings normalization and serialization', () => {
     expect(normalized).toEqual({
       originator: 'Codex CLI',
       user_agent: 'Codex CLI/0.180.0 (Linux; x86_64) xterm',
+      timezone: 'server',
       telemetry_enabled: false,
       native_websocket_enabled: false,
       ws_max_connections: 16,
@@ -76,14 +78,16 @@ describe('hub settings normalization and serialization', () => {
   })
 
   it('omits optional pool settings when absent or non-finite and falls back to native_websocket boolean', () => {
+    expect(DEFAULT_HUB_SETTINGS.telemetry_enabled).toBe(false)
     const normalized = normalizeHubSettings({
       native_websocket: false,
       session_pool_size: Number.NaN,
       turn_pool_size: Number.POSITIVE_INFINITY
     })
 
+    expect(normalized.telemetry_enabled).toBe(false)
     expect(normalized.native_websocket_enabled).toBe(false)
-    expect(normalized.originator).toBe(DEFAULT_HUB_SETTINGS.originator)
+    expect(normalized.timezone).toBe('server')
     expect('session_pool_size' in normalized).toBe(false)
     expect('session_ttl_minutes' in normalized).toBe(false)
     expect('turn_pool_size' in normalized).toBe(false)
@@ -148,6 +152,7 @@ describe('hub settings normalization and serialization', () => {
       body: {
         originator: 'Codex Desktop',
         user_agent: 'Codex CLI/0.180.0 (Linux; x86_64) xterm',
+        timezone: 'server',
         telemetry_enabled: true,
         native_websocket: false,
         ws_max_connections: 8,
@@ -182,7 +187,7 @@ describe('hub settings normalization and serialization', () => {
     const goSource = readFileSync(resolve(process.cwd(), '../internal/engine/persona/agent.go'), 'utf8')
     const rules = /var SettingsRules = fieldcheck\.Fields\{\n([\s\S]*?)\n\}/.exec(goSource)?.[1] ?? ''
     const serverFields = [...rules.matchAll(/^\s*"(\w+)":/gm)].map((m) => m[1]).sort()
-    expect(serverFields).toHaveLength(15)
+    expect(serverFields).toHaveLength(16)
 
     mockedApiRequest.mockResolvedValueOnce({})
     await saveHubSettings({
@@ -198,40 +203,32 @@ describe('hub settings normalization and serialization', () => {
     expect(sent.turn_pool_size).toBe(0)
   })
 
-  it('sends deliberately cleared identity fields as empty strings', async () => {
-    mockedApiRequest.mockResolvedValueOnce({})
-    await saveHubSettings({ ...DEFAULT_HUB_SETTINGS, originator: '', user_agent: '' })
-    expect(mockedApiRequest.mock.calls[0][1]).toMatchObject({
-      body: { originator: '', user_agent: '' }
-    })
-    expect(normalizeHubSettings({ originator: '', user_agent: '' })).toMatchObject({
-      originator: '',
-      user_agent: ''
-    })
-  })
-
   it.each([
-    ['an untouched identity unset', '', ''],
-    ['a customized identity', 'codex-tui', 'codex-tui/0.180.0 (Ubuntu 24.4.0; x86_64) xterm-256color'],
-    ['a partly customized identity', '', 'custom-agent/1.0']
-  ])('keeps %s across load and save', async (_name, originator, userAgent) => {
+    ['a complete identity', 'codex-tui', 'codex-tui/0.180.0 (Ubuntu 24.4.0; x86_64) xterm-256color'],
+    ['an originator left empty', '', 'custom-agent/1.0']
+  ])('keeps %s and the timezone across load and save', async (_name, originator, userAgent) => {
     mockedApiRequest.mockResolvedValue({
-      originator: originator || 'Codex Desktop',
-      default_originator: originator || 'Codex Desktop',
+      originator: originator || 'custom-agent',
       configured_originator: originator,
-      user_agent: userAgent || 'Codex Desktop/0.180.0 (default)',
-      default_user_agent: userAgent || 'Codex Desktop/0.180.0 (default)',
+      user_agent: userAgent,
       configured_user_agent: userAgent,
+      timezone: 'Asia/Shanghai',
+      server_timezone: 'Etc/UTC',
       telemetry_enabled: true
     })
     const loaded = await fetchHubSettings()
-    expect(loaded.fallback_originator).toBe(originator ? undefined : 'Codex Desktop')
-    expect(loaded.fallback_user_agent).toBe(userAgent ? undefined : 'Codex Desktop/0.180.0 (default)')
+    expect(loaded).toMatchObject({ originator, user_agent: userAgent, timezone: 'Asia/Shanghai', server_timezone: 'Etc/UTC' })
 
     const saved = await saveHubSettings(loaded)
     const { body } = mockedApiRequest.mock.calls[1][1] as { body: Record<string, unknown> }
-    expect(body).toMatchObject({ originator, user_agent: userAgent })
-    expect(Object.keys(body).filter((key) => /^(fallback|configured|default)_/.test(key))).toEqual([])
+    expect(body).toMatchObject({ originator, user_agent: userAgent, timezone: 'Asia/Shanghai' })
+    expect(Object.keys(body).filter((key) => /^(server|configured|default)_/.test(key))).toEqual([])
     expect(saved).toEqual(loaded)
+  })
+
+  it('reads the timezone of an account, following the proxy unless told otherwise', () => {
+    expect(normalizeAccount({ id: 1 })).toMatchObject({ timezone: 'proxy', proxy_timezone: '', effective_timezone: '' })
+    const zones = { timezone: 'global', proxy_timezone: 'Asia/Tokyo', effective_timezone: 'Etc/UTC' }
+    expect(normalizeAccount({ id: 1, ...zones })).toMatchObject(zones)
   })
 })

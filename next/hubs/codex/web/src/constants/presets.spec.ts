@@ -9,10 +9,10 @@ import {
 } from '@/utils/presets'
 
 describe('constants/presets (Codex 0.180.0 official client identities)', () => {
-  it('pins CODEX_OFFICIAL_VERSION to 0.180.0 and leaves the default hub identity unset', () => {
+  it('pins CODEX_OFFICIAL_VERSION to 0.180.0 and defaults the hub identity to the first preset', () => {
     expect(CODEX_OFFICIAL_VERSION).toBe('0.180.0')
-    expect(DEFAULT_HUB_SETTINGS.originator).toBe('')
-    expect(DEFAULT_HUB_SETTINGS.user_agent).toBe('')
+    expect(DEFAULT_HUB_SETTINGS.originator).toBe('Codex Desktop')
+    expect(DEFAULT_HUB_SETTINGS.user_agent).toBe(OFFICIAL_CLIENT_PRESETS[0].userAgent)
   })
 
   it('defines all four 0.180.0 Desktop and CLI presets with matching versioned User-Agents', () => {

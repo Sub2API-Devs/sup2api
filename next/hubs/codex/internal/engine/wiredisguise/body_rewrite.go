@@ -2,9 +2,9 @@ package wiredisguise
 
 import (
 	"cmp"
-	"encoding/json"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/tidwall/gjson"
 	"google.golang.org/grpc/codes"
@@ -26,6 +26,7 @@ type ShapeOptions struct {
 	RectifyEncrypted         bool // HTTP only
 	EncryptedRectifyDisabled bool
 	NowMs                    int64
+	Timezone                 *time.Location // what official requests show; nil is Etc/UTC
 }
 
 // BodyAnalyticsSpec carries post-rewrite turn configuration and tool registration facts
@@ -81,7 +82,7 @@ func ShapeRequest(
 	ids = ids.withAgentDefaults(agent)
 	ids.EncryptedRectifyDisabled = ids.EncryptedRectifyDisabled || opts.EncryptedRectifyDisabled
 	nowMs := cmp.Or(opts.NowMs, ids.NowMs)
-	shapedBody, info, err := shapeBodyMode(body, env, opts.InboundHeaders, ids, nowMs)
+	shapedBody, info, err := shapeBodyMode(body, env, opts.InboundHeaders, ids, nowMs, opts.Timezone)
 	if err != nil {
 		return ShapedRequest{}, err
 	}
@@ -109,6 +110,7 @@ func shapeBodyMode(
 	inboundHeaders map[string]string,
 	ids TurnIdentity,
 	nowMs int64,
+	timezone *time.Location,
 ) ([]byte, BodyInfo, error) {
 	d, err := jsonedit.Parse(body)
 	if err != nil || !d.Root().IsObject() {
@@ -137,7 +139,7 @@ func shapeBodyMode(
 	applyServiceTier(d, serviceTier)
 
 	atItem, normTopTools, isRLite, keptTopTools := shapeToolsAndRLite(
-		d, body, root, env, inboundHeaders, ids.ThreadID, canonicalTC, profile, earlyGuardian,
+		d, body, root, env, inboundHeaders, ids.ThreadID, canonicalTC, profile, earlyGuardian, hasCodexTurnMeta,
 	)
 	reasoningEffort, reasoningSummary := sanitizeAndApplyReasoningAndText(
 		d, root, profile, env.PopulateDefaults, isRLite, hasCodexTurnMeta,
@@ -145,16 +147,18 @@ func shapeBodyMode(
 
 	ws := env.WebSocket
 	prewarm := ws && root.Get("generate").Type == gjson.False
+	inField := root.Get("input")
+	official := isOfficialCodexSender(root, cm, inboundHeaders, env)
+	slots := preparePromptSlots(d, body, root, inField, env, ids, official, prewarm, isRLite, profile.SupportsReasoningEffortUpdates)
 	mergedMeta := mergeClientMetadata(cm, inboundHeaders, ids, model, reasoningEffort, isRLite, nowMs, ws, prewarm)
 	if mergedMeta.IsGuardian {
 		d.Delete("service_tier")
 		serviceTier = ""
 	}
-	stripAndApplyTransportFields(d, root, ws, env.EmulateClient, env.PopulateDefaults, reasoningSummary)
+	addDelivery := env.PopulateDefaults && (official || !asksForReasoningSummary(root))
+	stripAndApplyTransportFields(d, root, ws, env.EmulateClient, addDelivery, reasoningSummary)
 
-	inField := root.Get("input")
-	devPrefix := extractBaseInstructionsItem(d, body, root, inField, ids, prewarm, isRLite, profile.SupportsReasoningEffortUpdates)
-	finalInput := rewriteAndBuildFinalInput(body, inField, atItem, devPrefix, ids, prewarm, isRLite, env.EmulateClient, profile)
+	finalInput := rewriteAndBuildFinalInput(body, inField, atItem, slots, ids, newEnvClock(ids.NowMs, timezone), prewarm, isRLite, env.EmulateClient, profile)
 	if inField.Exists() {
 		d.Replace(inField, []byte("null"))
 	} else {
@@ -164,7 +168,7 @@ func shapeBodyMode(
 	d.Set("store", []byte("false"))
 	d.Set("stream", []byte("true"))
 	normalizeParallelToolCalls(d, root.Get("parallel_tool_calls"), isRLite)
-	rewriteInclude(d, root.Get("include"))
+	rewriteInclude(d, root.Get("include"), parseBytesReadOnly(normTopTools))
 	d.Set("prompt_cache_key", []byte(strconv.Quote(ids.PromptCacheKey)))
 	d.Set("client_metadata", mergedMeta.ClientMetaJSON)
 
@@ -222,7 +226,7 @@ func shapeToolsAndRLite(
 	inboundHeaders map[string]string,
 	threadID, canonicalTC string,
 	profile ModelProfile,
-	earlyGuardian bool,
+	earlyGuardian, hasCodexTurnMeta bool,
 ) (atItem, normTopTools []byte, isRLite, keptTopTools bool) {
 	toolsField := root.Get("tools")
 	effectiveTools := toolsField
@@ -237,8 +241,9 @@ func shapeToolsAndRLite(
 		hasAT = inputHasAdditionalTools(in)
 		hasInputFile = inputHasInputFile(in)
 	}
+	rawLiteOff := explicitResponsesLiteDisabled(root, inboundHeaders) && !(env.PopulateDefaults && env.EmulateClient && !hasCodexTurnMeta)
 	forcedLiteOff := !hasAT && toolsHasHostedWebSearch(effectiveTools)
-	explicitLiteOff := explicitResponsesLiteDisabled(root, inboundHeaders) || forcedLiteOff
+	explicitLiteOff := rawLiteOff || forcedLiteOff
 	explicitLiteOn := !explicitLiteOff && explicitResponsesLiteEnabled(root, inboundHeaders)
 	inferredLite := !explicitLiteOff && (hasAT ||
 		(profile.UseResponsesLite && root.Get("reasoning").IsObject() && strings.EqualFold(strings.TrimSpace(root.Get("reasoning.context").Str), "all_turns")))
@@ -281,7 +286,7 @@ func maybeEnableAutoRLite(
 	return builtAT, true
 }
 
-func stripAndApplyTransportFields(d *jsonedit.Doc, root gjson.Result, ws, emulateClient, populateDefaults bool, reasoningSummary string) {
+func stripAndApplyTransportFields(d *jsonedit.Doc, root gjson.Result, ws, emulateClient, addDelivery bool, reasoningSummary string) {
 	for _, f := range unsupportedFields {
 		if !ws || !wsKeptFields[f] {
 			d.Delete(f)
@@ -296,40 +301,5 @@ func stripAndApplyTransportFields(d *jsonedit.Doc, root gjson.Result, ws, emulat
 			d.Delete("generate")
 		}
 	}
-	applyStreamOptions(d, root, emulateClient, populateDefaults, reasoningSummary)
-}
-
-func extractBaseInstructionsItem(
-	d *jsonedit.Doc,
-	src []byte,
-	root, inField gjson.Result,
-	ids TurnIdentity,
-	prewarm, responsesLite, supportsEffortUpdates bool,
-) []byte {
-	instr := root.Get("instructions")
-	if !instr.Exists() {
-		return nil
-	}
-	d.Delete("instructions")
-	if instr.Type != gjson.String || instr.Str == "" {
-		return nil
-	}
-	cleaned := scrubDeveloperText(instr.Str)
-	if cleaned == "" || (cleaned != instr.Str && strings.TrimSpace(cleaned) == "") {
-		return nil
-	}
-	if isOfficialCodexBaseInstructions(cleaned) {
-		msgID := "msg_" + ThreadContentUUIDv5(ids.ThreadID, []byte(cleaned))
-		ptRaw := marshalMessagePassthroughJSON("", 0, false, []string{"model.base_instructions"}, []json.RawMessage{provenanceHarnessJSON}, responsesLite)
-		return roleMessageItemWithPassthrough("developer", cleaned, msgID, ptRaw)
-	}
-	firstTurnID := resolveFirstInputTurnID(src, inField, ids, prewarm, supportsEffortUpdates)
-	effIDs := ids
-	if ts := uuidV7TimestampMs(firstTurnID); ts >= minPlausibleUUIDv7Ms {
-		effIDs.TurnTimestampMs, effIDs.NowMs = ts, ts
-	}
-	itemTsMs := threadItemTimestampMs(effIDs, 0)
-	msgID := "msg_" + SaltedEntityUUIDv7ForCaller(ids.Salt, ids.UserID, ids.ApiKeyID, "msg_instr:"+bodyDigestSeed([]byte(cleaned)), itemTsMs, ids.NowMs)
-	ptRaw := buildDeveloperTextPassthroughJSON(cleaned, firstTurnID, itemTsMs, responsesLite)
-	return roleMessageItemWithPassthrough("developer", cleaned, msgID, ptRaw)
+	applyStreamOptions(d, root, emulateClient, addDelivery, reasoningSummary)
 }

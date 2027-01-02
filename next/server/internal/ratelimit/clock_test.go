@@ -96,7 +96,7 @@ func TestHoldIsAtTheTimeOfTheScript(t *testing.T) {
 		return now.UnixMilli()
 	}
 	before := server()
-	hold, ok, _, err := m.Reserve(ctx, 1, 0, 100, 40)
+	hold, ok, _, err := m.ReserveAll(ctx, []Limits{{ID: 1, TPM: 100}}, Session{}, 40)
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.GreaterOrEqual(t, hold.At.UnixMilli(), before)
@@ -105,7 +105,7 @@ func TestHoldIsAtTheTimeOfTheScript(t *testing.T) {
 
 	clock := base.Add(2999 * time.Millisecond)
 	m.Now = func() time.Time { return clock }
-	hold, ok, _, err = m.Reserve(ctx, 2, 0, 100, 40)
+	hold, ok, _, err = m.ReserveAll(ctx, []Limits{{ID: 2, TPM: 100}}, Session{}, 40)
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.True(t, hold.At.Equal(clock), hold.At)
