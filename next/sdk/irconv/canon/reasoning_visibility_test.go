@@ -68,6 +68,56 @@ func TestReasoningVisibility(t *testing.T) {
 	}
 }
 
+// TestThoughtsWithoutEffort: a client may ask to see the thinking and leave
+// the effort to the model. Turning it off, or not asking, asks for nothing,
+// and no upstream makes a loss of it.
+func TestThoughtsWithoutEffort(t *testing.T) {
+	const (
+		summary  = `{"summary":"auto"}`
+		thoughts = `{"thinkingConfig":{"includeThoughts":true}}`
+	)
+	for _, c := range []struct{ thinking, responses, gemini string }{
+		{`{"includeThoughts":true}`, summary, thoughts},
+		{`{"include_thoughts":true}`, summary, thoughts},
+		{`{"includeThoughts":false}`, "null", "null"},
+		{`{"include_thoughts":false}`, "null", "null"},
+		{`{}`, "null", "null"},
+		{`{"thinkingBudget":0}`, "null", "null"},
+		{`{"thinkingBudget":0,"includeThoughts":true}`, "null", "null"},
+		{`{"thinking_budget":0,"include_thoughts":true}`, "null", "null"},
+	} {
+		t.Run(c.thinking, func(t *testing.T) {
+			body := `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"thinkingConfig":` + c.thinking + `}}`
+			for _, to := range []struct{ upstream, member, want string }{
+				{ProtocolResponses, "reasoning", c.responses},
+				{ProtocolGemini, "generationConfig", c.gemini},
+				{ProtocolAnthropic, "thinking", "null"},
+				{ProtocolChat, "reasoning_effort", "null"},
+			} {
+				if got := rebuiltMember(t, ProtocolGemini, to.upstream, body, to.member); got != to.want {
+					t.Errorf("%s %s %s, want %s", to.upstream, to.member, got, to.want)
+				}
+			}
+			rebuiltMember(t, ProtocolGeminiCount, ProtocolAnthropicCount, body, "")
+			rebuiltMember(t, ProtocolGeminiCount, ProtocolGeminiCount, body, "")
+		})
+	}
+	const want = `{"summary":"detailed"}`
+	if got := rebuiltMember(t, ProtocolResponses, ProtocolResponses, `{"model":"m","input":"hi","reasoning":`+want+`}`, "reasoning"); got != want {
+		t.Errorf("responses client: reasoning %s, want %s", got, want)
+	}
+}
+
+// rebuiltMember is a member of body rebuilt without a loss through the
+// request, for two protocols of one API too (convertedMember has no pair
+// for those).
+func rebuiltMember(t *testing.T, client, upstream, body, member string) string {
+	t.Helper()
+	in, _ := Builtin(client)
+	out, _ := Builtin(upstream)
+	return preparedMember(t, &pairConverter{from: client, to: upstream, in: in.Inbound, out: out.Outbound}, body, member)
+}
+
 // convertedMember is a member of body converted without a loss.
 func convertedMember(t *testing.T, client, upstream, body, member string) string {
 	t.Helper()
@@ -75,12 +125,17 @@ func convertedMember(t *testing.T, client, upstream, body, member string) string
 	if !ok {
 		t.Fatalf("no %s to %s conversion", client, upstream)
 	}
+	return preparedMember(t, conv, body, member)
+}
+
+func preparedMember(t *testing.T, conv Converter, body, member string) string {
+	t.Helper()
 	bound, out, err := conv.Prepare([]byte(body), Options{UpstreamModel: "gemini-3-flash-preview"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if lost := Losses(bound); len(lost) != 0 {
-		t.Errorf("%s losses %v", upstream, lost)
+		t.Errorf("%s losses %v", conv.To(), lost)
 	}
 	var o map[string]any
 	if err := json.Unmarshal(out, &o); err != nil {
