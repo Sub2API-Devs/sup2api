@@ -70,7 +70,7 @@ func (s *Service) upload(ctx context.Context, data []byte, actorID int64, opt Up
 	if err != nil {
 		return nil, err
 	}
-	r, err := s.reviewUpload(ctx, p, &rec.uploadState, actorID)
+	r, err := s.reviewUpload(ctx, p, &rec.uploadState, opt.Source == SourceBuiltin, actorID)
 	if err != nil {
 		return nil, err
 	}
@@ -294,16 +294,38 @@ func writeUpload(ctx context.Context, tx *gorm.DB, p *pkg.Package, actorID int64
 // report it unchanged.
 func insertVersionRow(ctx context.Context, tx *gorm.DB, p *pkg.Package, ver *pkg.Verification, opt UploadOptions, actorID int64) (inserted bool, prior priorUpload, err error) {
 	g := store.G(ctx, tx)
-	prior, err = priorVersion(g, p)
+	prior, err = priorVersion(g, p, opt.Source)
 	switch {
 	case err != nil:
 		return false, priorUpload{}, err
-	case prior.rejected:
-		// A rejected upload may be retried (possibly with other content).
-		if err := versionRow(g, p.Manifest.ID(), p.Manifest.Version).Delete(&model.PluginVersion{}).Error; err != nil {
-			return false, priorUpload{}, err
+	case prior.replace:
+		// A rejected upload may be retried, and a built-in package replaces an
+		// unapproved version row holding different content.
+		res := versionRow(g, p.Manifest.ID(), p.Manifest.Version).Where("consent_status <> ?", ConsentApproved).Delete(&model.PluginVersion{})
+		if res.Error != nil {
+			return false, priorUpload{}, res.Error
+		}
+		if res.RowsAffected == 0 {
+			return false, priorUpload{}, core.ErrConflict.WithMessage(fmt.Sprintf("version %s of %q was already approved", p.Manifest.Version, manifest.DisplayID(p.Manifest.ID())))
 		}
 	case prior.found:
+		if opt.Indexed != nil && prior.consent != ConsentApproved {
+			updates := map[string]any{
+				"signature_status": ver.SignatureStatus,
+				"trust_level":      versionTrust(ver, opt),
+			}
+			if opt.PackageURL != "" {
+				updates["package_url"] = opt.PackageURL
+			}
+			if len(opt.Artifacts) > 0 {
+				updates["artifacts"] = artifactsJSON(opt.Artifacts)
+			}
+			if err := versionRow(g, p.Manifest.ID(), p.Manifest.Version).
+				Where("consent_status <> ?", ConsentApproved).
+				Updates(updates).Error; err != nil {
+				return false, priorUpload{}, err
+			}
+		}
 		return false, prior, nil // idempotent re-upload
 	}
 	return true, priorUpload{}, g.Create(newVersion(p, ver, opt, actorID)).Error
@@ -311,9 +333,9 @@ func insertVersionRow(ctx context.Context, tx *gorm.DB, p *pkg.Package, ver *pkg
 
 // priorUpload is the version row an upload finds (priorVersion).
 type priorUpload struct {
-	found    bool   // the same content: an idempotent re-upload
-	consent  string // its consent status
-	rejected bool   // rejected: a retry, with any content, replaces it
+	found   bool   // the same content: an idempotent re-upload
+	consent string // its consent status
+	replace bool   // rejected (or unapproved conflicting built-in target): replace the row
 	// sha256 and size of the reference package the row records (found):
 	// the review reports them, whichever platform's package came.
 	sha256 string
@@ -330,11 +352,12 @@ func (p priorUpload) reportOn(r *Review) {
 }
 
 // priorVersion reads the version row of the key and version of p, a
-// conflict when it holds other content and was not rejected. The same
+// conflict when it holds other content and was not rejected (unless source
+// is SourceBuiltin and the stored row has not been approved yet). The same
 // content is its package_sha256 or the package of one of its platforms
 // (artifacts): the version as another node's platform downloads it. The
 // row's reference package stays.
-func priorVersion(g *gorm.DB, p *pkg.Package) (priorUpload, error) {
+func priorVersion(g *gorm.DB, p *pkg.Package, source string) (priorUpload, error) {
 	m := p.Manifest
 	var old model.PluginVersion
 	err := versionRow(g, m.ID(), m.Version).Select("package_sha256, package_size, consent_status, artifacts").Take(&old).Error
@@ -345,7 +368,7 @@ func priorVersion(g *gorm.DB, p *pkg.Package) (priorUpload, error) {
 	case err != nil:
 		return priorUpload{}, err
 	case consent == ConsentRejected:
-		return priorUpload{rejected: true}, nil
+		return priorUpload{replace: true}, nil
 	}
 	same := old.PackageSha256 == p.SHA256
 	if !same {
@@ -356,6 +379,9 @@ func priorVersion(g *gorm.DB, p *pkg.Package) (priorUpload, error) {
 	}
 	if same {
 		return priorUpload{found: true, consent: consent, sha256: old.PackageSha256, size: old.PackageSize}, nil
+	}
+	if source == SourceBuiltin && consent != ConsentApproved {
+		return priorUpload{replace: true}, nil
 	}
 	return priorUpload{}, core.ErrConflict.WithMessage(fmt.Sprintf("version %s of %q was already uploaded with different content", m.Version, manifest.DisplayID(m.ID())))
 }
@@ -417,7 +443,7 @@ func (s *Service) carryOverConsent(ctx context.Context, r *Review, key, version 
 	switch {
 	case errors.Is(err, errRoleGrantsNeedConsent):
 		return nil
-	case core.AsError(err) != nil && core.AsError(err).Code == core.ErrPermissionDenied.Code:
+	case isGrantRightsError(err):
 		return nil
 	case err != nil:
 		return fmt.Errorf("carry over consent: %w", err)

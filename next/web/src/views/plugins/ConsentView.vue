@@ -95,7 +95,7 @@ const rows = computed<HPRow[]>(() => {
       // The server carries over a grant that already covers the request (consent.go decide).
       const carried = !!r.diff && hp.current_status === 'granted' && !diffTag
       const required = requiredPermsOf(hp, risk)
-      const lacking = carried && !isManual.value ? undefined : required.find((p) => !auth.hasDynamic(p))
+      const lacking = r.consent_status === 'approved' || (carried && !isManual.value) ? undefined : required.find((p) => !auth.hasDynamic(p))
       // A revoked low-risk permission is not granted automatically: it is sent only when ticked.
       const locked = risk === 'low' && !hp.revoked
       return { ...hp, risk, requiredPerm: lacking ?? required[0] ?? null, allowed: !lacking, locked, diffTag, carried }

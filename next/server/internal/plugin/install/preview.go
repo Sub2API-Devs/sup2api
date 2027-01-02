@@ -30,7 +30,7 @@ func (s *Service) ReviewPackage(ctx context.Context, data []byte, actorID int64,
 	if err != nil {
 		return nil, err
 	}
-	r, err := s.reviewUpload(ctx, p, st, actorID)
+	r, err := s.reviewUpload(ctx, p, st, opt.Source == SourceBuiltin, actorID)
 	if err != nil {
 		return nil, err
 	}
@@ -49,7 +49,7 @@ func (s *Service) previewState(ctx context.Context, p *pkg.Package, opt UploadOp
 		if st, err = s.readUploadState(ctx, tx, p, opt, false); err != nil {
 			return err
 		}
-		prior, err = priorVersion(store.G(ctx, tx), p)
+		prior, err = priorVersion(store.G(ctx, tx), p, opt.Source)
 		return err
 	})
 	return st, prior, err

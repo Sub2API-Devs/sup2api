@@ -50,7 +50,7 @@ func (s *Service) SetGrant(ctx context.Context, key, permission string, scope ma
 // and the grants held.
 type grantTarget struct {
 	key, permission, version, trust string
-	hasPub                          bool
+	verifiedPub                     bool
 	requested                       map[string]any
 	current                         map[string]Grant
 }
@@ -69,11 +69,22 @@ func (s *Service) grantTarget(ctx context.Context, tx *gorm.DB, key, permission 
 	case bumped.Status == StatusAwaitingConsent:
 		return nil, core.ErrConflict.WithMessage("the plugin is awaiting consent")
 	}
-	t := &grantTarget{key: key, permission: permission, hasPub: bumped.Published}
+	t := &grantTarget{key: key, permission: permission}
 	var err error
 	if t.version, err = CurrentVersion(ctx, tx, key); err != nil {
 		return nil, err
 	}
+	var ver model.PluginVersion
+	if err := versionRow(store.G(ctx, tx), key, t.version).Select("signature_status, uploaded_by").Take(&ver).Error; err != nil {
+		return nil, err
+	}
+	builtin := false
+	if ver.UploadedBy == nil {
+		if builtin, err = IsBuiltin(ctx, tx, key); err != nil {
+			return nil, err
+		}
+	}
+	t.verifiedPub = bumped.Published && (ver.SignatureStatus == pkg.SigIndexed || (builtin && ver.UploadedBy == nil))
 	if t.trust, err = pkg.ReadVersionTrust(store.G(ctx, tx), key, t.version); err != nil {
 		return nil, err
 	}
@@ -128,7 +139,7 @@ func (s *Service) applyGrant(ctx context.Context, tx *gorm.DB, t *grantTarget, d
 	if err := s.requireInstall(ctx, actorID); err != nil {
 		return "", err
 	}
-	if err := s.checkGrantRights(ctx, actorID, []decision{d}, t.trust, t.hasPub, false); err != nil {
+	if err := s.checkGrantRights(ctx, actorID, []decision{d}, t.trust, t.verifiedPub, false); err != nil {
 		return "", err
 	}
 	return "plugin.grant.regrant", grants.Reinstate(ctx, tx, t.key, t.permission, d.scope, by)

@@ -3,6 +3,7 @@ package install
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -250,7 +251,8 @@ func (s *Service) decideAndApply(ctx context.Context, tx *gorm.DB, key, version 
 	if ferrs = append(ferrs, oerrs...); len(ferrs) > 0 {
 		return nil, core.InvalidFields(ferrs...).WithMessage("consent does not match the requested permissions")
 	}
-	if err := s.checkGrantRights(ctx, actorID, decisions, c.trust, c.publisherID != nil, c.signatureStatus != pkg.SigIndexed); err != nil {
+	indexed := c.signatureStatus == pkg.SigIndexed
+	if err := s.checkGrantRights(ctx, actorID, decisions, c.trust, c.publisherID != nil && indexed, !indexed); err != nil {
 		return nil, err
 	}
 	if err := s.checkAnswerRisks(ctx, tx, actorID, version, c); err != nil {
@@ -545,13 +547,27 @@ func (s *Service) dbSchemaUnconfined(official bool) bool {
 	return s.d.Schemas != nil && !official
 }
 
+// grantRightsError marks a checkGrantRights refusal where the consenting
+// operator lacks a required plugin:grant:* permission; carryOverConsent turns
+// only this case into awaiting_consent while letting other permission_denied
+// errors (such as a revoked publisher or role-grant denial) fail the upload.
+type grantRightsError struct{ err error }
+
+func (e grantRightsError) Error() string { return e.err.Error() }
+func (e grantRightsError) Unwrap() error { return e.err }
+
+func isGrantRightsError(err error) bool {
+	var target grantRightsError
+	return errors.As(err, &target)
+}
+
 // checkGrantRights verifies the operator may approve every granted
 // high/critical permission (carried-over grants are skipped only for market
 // installs, where checkCarried is false; manual uploads check carried grants
 // too, while built-in installs short-circuit via isSystem).
-// For db.schema: non-official plugins are rejected unless the operator
-// explicitly has plugin:grant:db_schema_unconfined.
-func (s *Service) checkGrantRights(ctx context.Context, actorID int64, ds []decision, trust string, hasPub, checkCarried bool) error {
+// For db.schema: packages from non-official or unverified sources (any manual
+// upload, even if self-declaring sub2api) require plugin:grant:db_schema_unconfined.
+func (s *Service) checkGrantRights(ctx context.Context, actorID int64, ds []decision, trust string, verifiedPub, checkCarried bool) error {
 	if isSystem(ctx) {
 		return nil // built-in plugins ship with the image
 	}
@@ -569,18 +585,9 @@ func (s *Service) checkGrantRights(ctx context.Context, actorID int64, ds []deci
 		}
 	}
 
-	// PL-P0-5: db.schema requires official trust OR the explicit override
-	if needsDBSchema {
-		if s.dbSchemaUnconfined(hasPub && trust == pkg.TrustOfficial) {
-			// Require explicit override permission
-			ok, err := s.d.Authz.Can(ctx, actorID, "plugin:grant:db_schema_unconfined")
-			if err != nil {
-				return err
-			}
-			if !ok {
-				return core.ErrPermissionDenied.WithMessage("granting db.schema to non-official plugins requires plugin:grant:db_schema_unconfined")
-			}
-		}
+	// PL-P0-5: db.schema requires verified official trust OR the explicit override
+	if needsDBSchema && s.dbSchemaUnconfined(verifiedPub && trust == pkg.TrustOfficial) {
+		need["plugin:grant:db_schema_unconfined"] = append(need["plugin:grant:db_schema_unconfined"], "db.schema")
 	}
 
 	perms := make([]string, 0, len(need))
@@ -594,8 +601,12 @@ func (s *Service) checkGrantRights(ctx context.Context, actorID int64, ds []deci
 			return err
 		}
 		if !ok {
-			return core.ErrPermissionDenied.WithMessage(fmt.Sprintf("granting %v requires %s", need[p], p)).
-				WithDetails(map[string]any{"permission": p, "host_permissions": need[p]})
+			msg := fmt.Sprintf("granting %v requires %s", need[p], p)
+			if p == "plugin:grant:db_schema_unconfined" {
+				msg = "granting db.schema to non-official or unverified plugins requires plugin:grant:db_schema_unconfined"
+			}
+			return grantRightsError{err: core.ErrPermissionDenied.WithMessage(msg).
+				WithDetails(map[string]any{"permission": p, "host_permissions": need[p]})}
 		}
 	}
 	return nil
