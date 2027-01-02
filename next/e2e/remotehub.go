@@ -32,7 +32,7 @@ func hubCreds(k string) map[string]any { return map[string]any{"account_key": k}
 func (e *Env) InstallRemoteHub(admin *Session) {
 	e.T.Helper()
 	dp := e.NewDerivedPlugin(admin, RemoteHubPlugin)
-	e.InstallVersion(admin, e.TestPluginPackage(RemoteHubPlugin, dp.Signer, slices.Collect(maps.Values(e.NodePlatforms(admin)))...), nil)
+	e.InstallVersion(admin, e.TestPluginPackage(RemoteHubPlugin, dp.Publisher, slices.Collect(maps.Values(e.NodePlatforms(admin)))...), nil)
 	e.remoteHub = dp.ID
 	admin.OK(e.T, http.MethodPut, "/plugins/"+dp.ID+"/settings", map[string]any{"values": map[string]any{
 		"hub_base_url": e.MockInternalURL, "hub_api_key": hubAdminKey}})

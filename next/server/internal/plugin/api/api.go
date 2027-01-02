@@ -1,5 +1,5 @@
 // Package api exposes the plugin lifecycle console API (CONTRACTS §5.7):
-// /plugins, /publishers, /market, /nodes and /ui/plugins.
+// /plugins, /market, /nodes and /ui/plugins.
 package api
 
 import (
@@ -58,14 +58,12 @@ const (
 	PermUninstall  = "plugin:uninstall"
 	PermEgressRead = "plugin:egress:read"
 	PermMarketRead = "plugin:market:read"
-	PermPubRead    = "publisher:read"
-	PermPubManage  = "publisher:manage"
 	PermNodeRead   = "node:read"
 	PermSelfUI     = "self:plugin_ui"
 )
 
-// RegisterRoutes mounts every route of the module. Code execution and trust
-// roots take a step-up proof each time (§80.2).
+// RegisterRoutes mounts every route of the module. Code execution takes a
+// step-up proof each time (§80.2).
 func (a *API) RegisterRoutes(r *httpapi.Router) {
 	a.registerInstall(r)
 	a.registerConsent(r)
@@ -81,13 +79,6 @@ func (a *API) RegisterRoutes(r *httpapi.Router) {
 	r.Perm(http.MethodPatch, "/market/sources/:id", PermManage, a.updateChannel)
 	r.Perm(http.MethodDelete, "/market/sources/:id", PermManage, a.deleteChannel)
 	r.Perm(http.MethodGet, "/market/plugins", PermMarketRead, a.marketPlugins)
-
-	r.Perm(http.MethodGet, "/publishers", PermPubRead, a.listPublishers)
-	publishers := r.StepUp(core.StepUpPublisherManage)
-	publishers.Perm(http.MethodPost, "/publishers", PermPubManage, a.createPublisher)
-	publishers.Perm(http.MethodPost, "/publishers/:id/keys", PermPubManage, a.addPublisherKey)
-	publishers.Perm(http.MethodPost, "/publishers/:id/revoke", PermPubManage, a.revokePublisher)
-	publishers.Perm(http.MethodPost, "/publisher-keys/:key_id/revoke", PermPubManage, a.revokeKey)
 }
 
 // registerInstall mounts the plugin list and installing, uninstalling and

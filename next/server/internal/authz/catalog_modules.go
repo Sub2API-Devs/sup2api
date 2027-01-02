@@ -161,12 +161,6 @@ var coreModules = []coreModule{
 		{key: perm.PluginMarketRead, en: "Browse the plugin market", zh: "浏览插件市场",
 			desc: lt("Browse the plugin market.", "浏览插件市场。")},
 	}},
-	{"publisher", lt("Publishers", "发布者"), []corePerm{
-		{key: perm.PublisherRead, en: "View publishers", zh: "查看发布者",
-			desc: lt("View trusted publishers and their keys.", "查看受信任的发布者与密钥。")},
-		{key: perm.PublisherManage, en: "Manage publishers and keys", zh: "管理发布者与密钥", sensitive: true, superOnly: true, stepUp: true,
-			desc: lt("Add, edit and revoke publishers and their signing keys.", "新增、修改、吊销发布者及其签名密钥。"), requires: req(perm.PublisherRead)},
-	}},
 	{"node", lt("Cluster", "集群"), []corePerm{
 		{key: perm.NodeRead, en: "View cluster nodes", zh: "查看集群节点",
 			desc: lt("View cluster nodes and their health.", "查看集群节点与健康状态。")},

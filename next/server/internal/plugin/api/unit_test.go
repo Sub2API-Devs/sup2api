@@ -70,23 +70,17 @@ func stepUpCases(t *testing.T) []stepUpCase {
 		{"POST", "/plugins/install-from-market", withConsent, core.StepUpPluginGrant},
 		{"POST", "/plugins/guard/versions/0.1.0/consent", nil, core.StepUpPluginGrant},
 		{"POST", "/plugins/guard/versions/0.1.0/role-grants/confirm", nil, core.StepUpPluginGrant},
-		{"POST", "/publishers", nil, core.StepUpPublisherManage},
-		{"POST", "/publishers/1/keys", nil, core.StepUpPublisherManage},
-		{"POST", "/publishers/1/revoke", nil, core.StepUpPublisherManage},
-		{"POST", "/publisher-keys/k/revoke", nil, core.StepUpPublisherManage},
 		{"POST", "/plugins/review-upload", fileBody(t, []byte("x")), ""},
 		{"POST", "/plugins/review-from-market", market, ""},
 		{"POST", "/plugins/guard/versions/0.1.0/reject", nil, ""},
 		{"POST", "/plugins/guard/enable", nil, ""},
 		{"DELETE", "/plugins/guard", nil, ""},
-		{"GET", "/publishers", nil, ""},
 	}
 }
 
-// Code execution and trust roots take a step-up proof (CONTRACTS §80.2):
-// installing, consenting and the publishers' writes; rejecting, enabling,
-// uninstalling, reading and the install preview do not. An install
-// carrying the consent asks for the consent's scope.
+// Code execution takes a step-up proof (CONTRACTS §80.2): installing and
+// consenting; rejecting, enabling, uninstalling, reading and the install
+// preview do not. An install carrying the consent asks for the consent's scope.
 func TestPluginRoutesStepUp(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	engine := gin.New()

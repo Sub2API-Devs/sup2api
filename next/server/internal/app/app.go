@@ -46,13 +46,12 @@ func run(ctx context.Context, cfg *config.Config, version string, log *slog.Logg
 	}
 
 	// ------------------------------------------------------------ core services
-	trust, err := b.buildCoreServices()
-	if err != nil {
+	if err := b.buildCoreServices(); err != nil {
 		return err
 	}
 
 	// ------------------------------------------------------------ plugin runtime
-	if err := b.startPluginRuntime(trust); err != nil {
+	if err := b.startPluginRuntime(); err != nil {
 		return err
 	}
 	// A managed core builds the background pair now (the console holds it) and
