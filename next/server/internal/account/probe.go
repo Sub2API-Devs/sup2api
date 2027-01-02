@@ -97,7 +97,7 @@ func (tp testProtocolSet) probeProtocols(model string) []string {
 
 // ListInspectableAccounts implements core.AccountProber: every group and
 // every live account, by id, without credentials, settings or proxy.
-func (s *Service) ListInspectableAccounts(ctx context.Context) (*pluginv1.ListInspectableAccountsResponse, error) {
+func (s *Service) ListInspectableAccounts(ctx context.Context, pluginKey string) (*pluginv1.ListInspectableAccountsResponse, error) {
 	db := store.G(ctx, s.d.DB.Gorm)
 	var groups []model.Group
 	if err := db.Select("id, name").Order("id").Find(&groups).Error; err != nil {
@@ -126,17 +126,18 @@ func (s *Service) ListInspectableAccounts(ctx context.Context) (*pluginv1.ListIn
 		out.Groups[i] = &pluginv1.InspectableGroup{Id: g.ID, Name: g.Name}
 	}
 	for i, a := range rows {
-		out.Accounts[i] = s.inspectable(a, memberOf[a.ID])
+		out.Accounts[i] = s.inspectable(a, memberOf[a.ID], pluginKey)
 	}
 	return out, nil
 }
 
-// inspectable is account a, member of groups, as a probing plugin sees it.
-func (s *Service) inspectable(a *row, groups []int64) *pluginv1.InspectableAccount {
+// inspectable is account a, member of groups, as probing plugin pluginKey sees it.
+func (s *Service) inspectable(a *row, groups []int64, pluginKey string) *pluginv1.InspectableAccount {
 	bt, _ := s.accountType(a.PluginKey, a.Type)
 	tp := s.testProtocols(a, true)
 	out := &pluginv1.InspectableAccount{Id: a.ID, Name: a.Name, PluginKey: a.PluginKey, Type: a.Type, Status: a.Status,
-		GroupIds: groups, Models: a.Models, DefaultModels: bt.Type.DefaultModels, NativeProtocols: tp.probeProtocols("")}
+		GroupIds: groups, Models: a.Models, DefaultModels: bt.Type.DefaultModels, NativeProtocols: tp.probeProtocols(""),
+		AutoDisabledByCaller: pluginKey != "" && matchingAutoDisable(a.Status, a.AutoDisabledSource, a.StatusReason, inspectedDisablePrefix(pluginKey))}
 	candidates := a.Models
 	if len(candidates) == 0 {
 		candidates = bt.Type.DefaultModels
@@ -544,7 +545,7 @@ func (s *Service) SetInspectedAccountAutoState(ctx context.Context, pluginKey st
 	if pluginKey == "" {
 		return nil, core.ErrInvalidArgument.WithMessage("plugin key is required")
 	}
-	prefix := pluginKey + ": "
+	prefix := inspectedDisablePrefix(pluginKey)
 	state := &pluginv1.AccountAutomaticState{Action: in.GetAction()}
 	switch in.GetAction() {
 	case pluginv1.AccountAutomaticState_ACTION_DISABLE:

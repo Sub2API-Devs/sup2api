@@ -50,6 +50,20 @@ func (s *Service) getAutoDisablePolicy(c *gin.Context) {
 	httpapi.OK(c, gin.H{"enabled": enabled})
 }
 
+// inspectedDisablePrefix is the status_reason prefix SetInspectedAccountAutoState
+// writes on an automatic disable and clears by.
+func inspectedDisablePrefix(pluginKey string) string {
+	return pluginKey + ": "
+}
+
+// matchingAutoDisable reports whether an account's active automatic disable
+// matches clear_reason_prefix ("" matches any non-limit automatic disable):
+// the condition ACTION_CLEAR uses to lift an active disable, and
+// ListInspectableAccounts uses to report auto_disabled_by_caller.
+func matchingAutoDisable(status, source, reason, prefix string) bool {
+	return status == "auto_disabled" && !limitDisabled(status, source) && strings.HasPrefix(reason, prefix)
+}
+
 func (s *Service) ApplyAccountAutomaticState(ctx context.Context, id int64, state *pluginv1.AccountAutomaticState) (*pluginv1.SetAccountAutomaticStateResponse, error) {
 	return s.applyAutomaticState(ctx, "", id, state, false, nil)
 }
@@ -156,7 +170,7 @@ func (s *Service) applyAutomaticState(ctx context.Context, owner string, id int6
 				}
 				return writeDeferredDisable(ctx, tx, id, false, "", nil, viaPlugin)
 			}
-			if out.Status != "auto_disabled" || !strings.HasPrefix(out.Reason, prefix) {
+			if !matchingAutoDisable(out.Status, source, out.Reason, prefix) {
 				return nil
 			}
 			next, reason = "active", ""

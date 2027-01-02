@@ -287,7 +287,7 @@ func TestListInspectableAccounts(t *testing.T) {
 		pe.exec1(`INSERT INTO account_groups (account_id, group_id) VALUES ($1, $2) RETURNING account_id`, ag[0], ag[1])
 	}
 
-	out, err := pe.svc.ListInspectableAccounts(context.Background())
+	out, err := pe.svc.ListInspectableAccounts(context.Background(), "modelcheck")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -302,7 +302,7 @@ func TestListInspectableAccounts(t *testing.T) {
 		t.Fatalf("accounts: %v", out.GetAccounts())
 	}
 	c := byID[codex]
-	if c.GetPluginKey() != "codex" || c.GetType() != "oauth" || c.GetStatus() != "active" || !slices.Equal(c.GetGroupIds(), []int64{g1, g2}) ||
+	if c.GetPluginKey() != "codex" || c.GetType() != "oauth" || c.GetStatus() != "active" || c.GetAutoDisabledByCaller() || !slices.Equal(c.GetGroupIds(), []int64{g1, g2}) ||
 		len(c.GetModels()) != 0 || !slices.Equal(c.GetDefaultModels(), []string{"gpt-5", "gpt-image-2"}) ||
 		!slices.Equal(c.GetNativeProtocols(), []string{"openai.responses"}) || !slices.Equal(c.GetNonInspectableModels(), []string{"gpt-image-2"}) {
 		t.Fatalf("codex account: %v", c)
@@ -319,6 +319,116 @@ func TestListInspectableAccounts(t *testing.T) {
 		if strings.Contains(string(raw), secret) {
 			t.Fatalf("%q leaked: %s", secret, raw)
 		}
+	}
+}
+
+// auto_disabled_by_caller uses the exact ownership check ACTION_CLEAR uses:
+// true only for an active automatic disable written by the calling plugin,
+// false for a manual disable, a usage_limit disable, another plugin's or
+// failure policy's disable, or one of the caller's later overwritten by any
+// of those; the reason text itself is never exposed.
+func TestListInspectableAccountsAutoDisabledByCaller(t *testing.T) {
+	pe := setupProbe(t)
+	ctx := context.Background()
+	disable := pluginv1.AccountAutomaticState_ACTION_DISABLE
+	clear := pluginv1.AccountAutomaticState_ACTION_CLEAR
+
+	own := pe.account("codex", "oauth", probeKey, "")
+	manual := pe.account("codex", "oauth", probeKey, `status = 'disabled', status_reason = 'modelcheck: by admin', schedulable = false`)
+	limit := pe.account("codex", "oauth", probeKey, "")
+	otherPlugin := pe.account("codex", "oauth", probeKey, "")
+	policy := pe.account("codex", "oauth", probeKey, `status = 'auto_disabled', status_reason = 'quota exhausted'`)
+	overwrittenManual := pe.account("codex", "oauth", probeKey, "")
+	overwrittenLimit := pe.account("codex", "oauth", probeKey, "")
+	overwrittenOther := pe.account("codex", "oauth", probeKey, "")
+
+	for _, id := range []int64{own, overwrittenManual, overwrittenLimit, overwrittenOther} {
+		if _, err := pe.svc.SetInspectedAccountAutoState(ctx, "modelcheck", &pluginv1.SetInspectedAccountAutoStateRequest{
+			AccountId: id, Action: disable, Reason: "secret-mismatch-reason",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := pe.svc.SetInspectedAccountAutoState(ctx, "otherprobe", &pluginv1.SetInspectedAccountAutoStateRequest{
+		AccountId: otherPlugin, Action: disable, Reason: "other mismatch",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	setUsageLimit := func(id int64, reason string) {
+		t.Helper()
+		tx, err := pe.db.SQL.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback() }()
+		if _, err := tx.ExecContext(ctx, `SELECT set_config('sup2api.auto_disabled_source', 'written', true)`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE accounts SET status = 'auto_disabled', status_reason = $2, auto_disabled_source = 'usage_limit' WHERE id = $1`, id, reason); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setUsageLimit(limit, "modelcheck: forged prefix under usage_limit")
+
+	// Overwrite three accounts first disabled by modelcheck.
+	pe.exec1(`UPDATE accounts SET status = 'disabled', status_reason = 'disabled by admin' WHERE id = $1 RETURNING id`, overwrittenManual)
+	setUsageLimit(overwrittenLimit, "usage limit reached: $10.00 / $5.00")
+	pe.exec1(`UPDATE accounts SET status = 'auto_disabled', status_reason = 'Codex usage limit reached' WHERE id = $1 RETURNING id`, overwrittenOther)
+
+	listAs := func(caller string) (*pluginv1.ListInspectableAccountsResponse, map[int64]*pluginv1.InspectableAccount) {
+		t.Helper()
+		out, err := pe.svc.ListInspectableAccounts(ctx, caller)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := map[int64]*pluginv1.InspectableAccount{}
+		for _, a := range out.GetAccounts() {
+			m[a.GetId()] = a
+		}
+		return out, m
+	}
+
+	out, byID := listAs("modelcheck")
+	want := map[int64]bool{
+		own:               true,
+		manual:            false,
+		limit:             false,
+		otherPlugin:       false,
+		policy:            false,
+		overwrittenManual: false,
+		overwrittenLimit:  false,
+		overwrittenOther:  false,
+	}
+	for id, w := range want {
+		if got := byID[id].GetAutoDisabledByCaller(); got != w {
+			t.Fatalf("account %d (status=%s): auto_disabled_by_caller = %v, want %v", id, byID[id].GetStatus(), got, w)
+		}
+	}
+	raw, _ := json.Marshal(out)
+	for _, reasonText := range []string{"secret-mismatch-reason", "quota exhausted", "Codex usage limit"} {
+		if strings.Contains(string(raw), reasonText) {
+			t.Fatalf("reason text %q leaked in ListInspectableAccounts: %s", reasonText, raw)
+		}
+	}
+
+	// Another probing plugin sees only its own disable.
+	_, otherByID := listAs("otherprobe")
+	if otherByID[own].GetAutoDisabledByCaller() || !otherByID[otherPlugin].GetAutoDisabledByCaller() {
+		t.Fatalf("otherprobe view: own=%v other=%v", otherByID[own].GetAutoDisabledByCaller(), otherByID[otherPlugin].GetAutoDisabledByCaller())
+	}
+
+	// Once modelcheck clears its own disable, auto_disabled_by_caller goes back to false.
+	if _, err := pe.svc.SetInspectedAccountAutoState(ctx, "modelcheck", &pluginv1.SetInspectedAccountAutoStateRequest{
+		AccountId: own, Action: clear,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, afterClear := listAs("modelcheck")
+	if afterClear[own].GetStatus() != "active" || afterClear[own].GetAutoDisabledByCaller() {
+		t.Fatalf("after clear: %v", afterClear[own])
 	}
 }
 

@@ -20,8 +20,8 @@ type fakeProber struct {
 	probes []string
 }
 
-func (f *fakeProber) ListInspectableAccounts(context.Context) (*pluginv1.ListInspectableAccountsResponse, error) {
-	f.probes = append(f.probes, "list")
+func (f *fakeProber) ListInspectableAccounts(_ context.Context, key string) (*pluginv1.ListInspectableAccountsResponse, error) {
+	f.probes = append(f.probes, "list:"+key)
 	return &pluginv1.ListInspectableAccountsResponse{Accounts: []*pluginv1.InspectableAccount{{Id: 9, PluginKey: "other"}}}, nil
 }
 
@@ -92,7 +92,7 @@ func TestHostAccountProbeWithGrant(t *testing.T) {
 		Action: pluginv1.AccountAutomaticState_ACTION_CLEAR}); err != nil || !out.GetChanged() {
 		t.Fatalf("state: %v %v", out, err)
 	}
-	want := []string{"list", "probe:volc", "probe:volc", "state:volc"}
+	want := []string{"list:volc", "probe:volc", "probe:volc", "state:volc"}
 	if len(p.probes) != len(want) {
 		t.Fatalf("calls: %v", p.probes)
 	}

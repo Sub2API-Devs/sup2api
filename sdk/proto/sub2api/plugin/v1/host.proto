@@ -985,6 +985,10 @@ message InspectableAccount {
   // account serves on none of native_protocols (e.g. "gpt-image-2" bound
   // only to "openai.images"): ProbeAccountModel refuses them.
   repeated string non_inspectable_models = 10;
+  // True when status is auto_disabled and the active automatic disable was
+  // written by the calling plugin via SetInspectedAccountAutoState (same
+  // ownership rule as SetInspectedAccountAutoState ACTION_CLEAR).
+  bool auto_disabled_by_caller = 11;
 }
 
 message ProbeAccountModelRequest {

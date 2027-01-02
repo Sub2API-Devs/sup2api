@@ -368,7 +368,8 @@ type PluginRequester interface {
 //
 //   - ListInspectableAccounts lists every group and every live account with
 //     the dialogue protocols of protocol.ProbeProtocols its type declares
-//     and it serves natively.
+//     and it serves natively, and marks accounts whose active automatic
+//     disable was set by pluginKey.
 //   - ProbeAccountModel sends one prompt to an account on such a protocol
 //     through the account's own forwarding stack (model mapping, overrides,
 //     egress with proxy and transport bridge, the plugin's Execute or
@@ -384,7 +385,7 @@ type PluginRequester interface {
 //     auto_disable switches decide, a manual disable stays), or lifts only
 //     an automatic disable with that prefix.
 type AccountProber interface {
-	ListInspectableAccounts(ctx context.Context) (*pluginv1.ListInspectableAccountsResponse, error)
+	ListInspectableAccounts(ctx context.Context, pluginKey string) (*pluginv1.ListInspectableAccountsResponse, error)
 	ProbeAccountModel(ctx context.Context, pluginKey string, in *pluginv1.ProbeAccountModelRequest) (*pluginv1.ProbeAccountModelResponse, error)
 	SetInspectedAccountAutoState(ctx context.Context, pluginKey string, in *pluginv1.SetInspectedAccountAutoStateRequest) (*pluginv1.SetAccountAutomaticStateResponse, error)
 }
