@@ -1600,7 +1600,7 @@ anthropic 平台及其端点、用量规则、默认粘性规则由**核心内�
 
 ### 16.1 旧代码与新代码位置
 
-- 旧代码：仓库根目录的 `backend/`、`frontend/` 等（旧版 Sub2API）已从代码里删除，只留在 Git 历史里，最后的源码见 `03008d08d`
+- 旧代码：仓库根目录的 `backend/`、`frontend/` 等（旧版 Sub2API）已从代码里删除，只留在 Git 历史里，最后的源码见 `2855866f2`
 - 新代码：`next/` 目录，以及仓库根目录的 `sdk`、`runtime-contract` 两个 Go 模块。开发分支是 `develop`（早期的 `feat/next-platform` 已不再使用），新工作从 `develop` 开分支，完成后合回 `develop`
 
 ### 16.2 目录结构

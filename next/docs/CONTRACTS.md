@@ -624,7 +624,7 @@ compose 里的 `mock-upstream` 服务模拟 Anthropic `/v1/messages` 与 `/v1/me
 
 ## 15. 接口细节补充（按 2026-09-25 代码现状）
 
-本节按 `feat/next-platform`（b1348a775）上 `next/server/internal/**` 的处理器代码整理，描述**现有行为**，供前端对接；与前文不一致之处列在 §15.10，以代码为准，前文待主控裁定后统一。路径均相对 `next/server/internal/`。
+本节按 `feat/next-platform`（7adea1817）上 `next/server/internal/**` 的处理器代码整理，描述**现有行为**，供前端对接；与前文不一致之处列在 §15.10，以代码为准，前文待主控裁定后统一。路径均相对 `next/server/internal/`。
 
 通用补充：
 - 列表接口（标"分页"）都读 `?page=&page_size=`（默认 1 / 20，`page_size` 最大 200，非法值回落默认），响应 `{data:[...], page:{page, page_size, total}}`（`httpapi/respond.go`）。标"不分页"的接口直接返回 `{data:[...]}`，不读分页参数。
@@ -1217,7 +1217,7 @@ mock-upstream：`/v1/chat/completions` 请求里带名为 `submit_verdict` 的�
 - **匹配**：`PermissionSet.Has(k)` = 持有的某个模式蕴含 k，所以只持有 `account:read:own` 时 `Has("account:read")` 为 false（“全量才能做”的判断保持全量语义）；`HasAction(a)` = 持有 a 的任意范围。路由 `Router.PermScoped(method, path, h, actions...)` 要求任一动作的任意范围，并把每个动作的 `core.DataScope` 放进 ctx（`core.Scope(ctx, az, action)` 取用）；全部范围的动作也记入 `Granted`。
 - **数据范围**：`core.DataScope{All, Owners, Teams, Groups, IDs, PairG, PairID}`（0.1.292 `Owner` 改为 `Owners`，own 与 team 共用，加 `Teams`：team 的持有者，其下级由语句按 owner 路径读，§103.2） 由用户在该动作上的全部模式编译（`Compile`），谓词 `core.AccountRows()` / `core.ProxyRows()` / `core.UserRows()`（0.1.292）的 GORM 作用域 `Scope(scope)`：文本固定，id 只是数组参数，team 的下级是一条子查询；列名是 `core.ScopeTable` 的未导出字段，只有这几个函数能设，别的包改不了条件的文本；分组成员关系实时读 `account_groups`（任一分组匹配即在范围内），不进缓存。
 - **存储**：`permissions.scope_type`（`''`/`account`/`proxy`）；授予是 `casbin_rule` 的 p 行（§99.1）：全部范围的范围列为 `*`，带范围的为规范后缀（0.1.290 之前分别在 `role_permissions` 与 `role_permission_scopes`，迁移 0100 转换后删除）。已移除、已停用的权限的授予保留，只是不生效。访问密钥仍是 `text[]`，存规范 key。
-- **迁移 `0097_authz_hardening.sql`**（0.1.286，停服发布，单事务）：建表加列；每个旧 own 授予改写为 `(动作, 'own')`，角色已持有对应全量 key 时只记审计（`redundant: true`）；访问密钥里的旧写法换成 `<动作>:own`（`role:manage` 换成 `role:define` + `role:assign`）；然后删除旧 key 的 permission 行。审计 `authz.grant.migrate`（`via: migration 0097`、`from`、`key`、`redundant`）、`user.access_key.migrate`（before/after）；有写入才推进 authz 版本；可重复执行。`GET /permissions` 每项带 `scope_type`；`GET /me` 只输出规范 key。当时的回滚脚本 `0.1.286-authz-down.sql`（0.1.290 起不再适用，已删除，`git show 91e0c26bc:next/deploy/rollback/0.1.286-authz-down.sql`）把 own 范围与审计里的冗余授予改回旧 key、分组与 id 范围删除（写审计）。
+- **迁移 `0097_authz_hardening.sql`**（0.1.286，停服发布，单事务）：建表加列；每个旧 own 授予改写为 `(动作, 'own')`，角色已持有对应全量 key 时只记审计（`redundant: true`）；访问密钥里的旧写法换成 `<动作>:own`（`role:manage` 换成 `role:define` + `role:assign`）；然后删除旧 key 的 permission 行。审计 `authz.grant.migrate`（`via: migration 0097`、`from`、`key`、`redundant`）、`user.access_key.migrate`（before/after）；有写入才推进 authz 版本；可重复执行。`GET /permissions` 每项带 `scope_type`；`GET /me` 只输出规范 key。当时的回滚脚本 `0.1.286-authz-down.sql`（0.1.290 起不再适用，已删除，`git show f693ad1af:next/deploy/rollback/0.1.286-authz-down.sql`）把 own 范围与审计里的冗余授予改回旧 key、分组与 id 范围删除（写审计）。
 - **访问密钥取交集**：创建/修改时每个 key 须被用户蕴含；运行时 `Restrict` 逐模式取较窄者（存量不带后缀的 key 遇到只有 own 的用户收窄为 own），不可比（如 `group/12` 与 `own`）丢弃。
 - **内置角色默认**：supplier = 8 个 `…:own` + `usage:self:read`（2026-11-13）+ `usage:account:read:own`（0.1.292）；supplier_agent 见 §103.1；operator 去掉冗余 own key，加 `account:credential:view:own`。
 - **账号（期 4 R3）**：列表、详情、写、删、测试、凭证、统计、汇总、动作、`AccountsInScope`（插件账号路由与宿主 RPC）都按调用者在对应动作上的范围过滤，越权一律 404。`mine=true`、`created_by=<id>` 在范围内再收窄（此前 own 级忽略 `created_by`）；0.1.292 起 own 与 `mine` 看所属 `owner_id`，另有 `owner_id=`、`subordinates=true`（§103.4）。受限档（范围不是全部）沿用 own 级的全部限制（并发默认与上限、管理员锁、受限设置、relay、绑定分组）。
@@ -2202,7 +2202,7 @@ if err == nil || strings.Contains(err.Error(), "not allowed") { t.Fatalf(...) }
 
 1. **凡「本地某端口应当空闲」的测试假设，在 `server` job 里都会翻转。** 6379 目前没被踩到，但同类写法以后会踩。已全量搜过 `next/server` + `sdk` 测试里的硬编码端口，没有第二处会发起真实连接的同类假设。
 2. **CI 日志是拿得到的。** `actions/jobs/{id}/logs` 对非 admin 返回 403，但本机 git credential helper 里存着 GitHub Desktop 的 `gho_` token（`git credential fill` 可读），用它下载 job 日志成功。**CI 红先看日志**，不要先猜。
-3. **`next-check-module.sh` 注释里的耗时数字不准**：`internal/usage` ~8.5 分钟、`internal/account` ~6 分钟是**本机经 SSH 隧道打远端数据库** 的往返延迟造成的；数据库同网络时是 `usage 1.1s` / `account 0.9s`（CI 里 3.5s）。30m timeout 无害，但 `5519b3ff3` 的理由站不住——超时从来不是失败原因。
+3. **`next-check-module.sh` 注释里的耗时数字不准**：`internal/usage` ~8.5 分钟、`internal/account` ~6 分钟是**本机经 SSH 隧道打远端数据库** 的往返延迟造成的；数据库同网络时是 `usage 1.1s` / `account 0.9s`（CI 里 3.5s）。30m timeout 无害，但 `641aca9c8` 的理由站不住——超时从来不是失败原因。
 
 #### 顺带确认：静默跳过已基本清零
 
@@ -3059,7 +3059,7 @@ PUT 是补丁语义（省略的字段不变），响应为保存后的完整设�
 
 ## 44. 订阅账号套餐额度：被动采样、主动查询与重置状态（2026-10-05，用户要求）
 
-用户要求："加上套餐查询功能。如果是 apikey 的话就不管他；如果是订阅，能记录 周限制、5h 限制、周 Fable 限制，然后还能重置状态。关于限额查询参考 sub2api 实现，尽量不要频繁查询。"参考实现是本仓库的旧版 sub2api 后端（已删除，源码见 Git 历史 `03008d08d`）：`backend/internal/service/account_usage_service.go`（缓存与 singleflight、被动/主动两条链路）、`backend/internal/repository/claude_usage_service.go`（`GET /api/oauth/usage`）、`backend/internal/service/ratelimit_service.go`（响应头被动采样、`ClearRateLimit`）。
+用户要求："加上套餐查询功能。如果是 apikey 的话就不管他；如果是订阅，能记录 周限制、5h 限制、周 Fable 限制，然后还能重置状态。关于限额查询参考 sub2api 实现，尽量不要频繁查询。"参考实现是本仓库的旧版 sub2api 后端（已删除，源码见 Git 历史 `2855866f2`）：`backend/internal/service/account_usage_service.go`（缓存与 singleflight、被动/主动两条链路）、`backend/internal/repository/claude_usage_service.go`（`GET /api/oauth/usage`）、`backend/internal/service/ratelimit_service.go`（响应头被动采样、`ClearRateLimit`）。
 
 ### 44.1 数据模型
 
@@ -3149,7 +3149,7 @@ QuotaSnapshot = { supported: boolean, source: "passive"|"active"|"", updated_at:
 
 ### 44.6 claude-oauth 插件（已删除）
 
-0.1.304 删除了 claude-oauth 插件（§116）。本节原文见 `git show 77158211c:next/docs/CONTRACTS.md`。
+0.1.304 删除了 claude-oauth 插件（§116）。本节原文见 `git show d24887e07:next/docs/CONTRACTS.md`。
 
 ### 44.7 插件模型可用性与自动配额查询
 
@@ -3169,11 +3169,11 @@ QuotaSnapshot = { supported: boolean, source: "passive"|"active"|"", updated_at:
 
 ## 45. 增长插件 growth：邀请返利与每日签到（已删除）
 
-0.1.304 删除了 growth 插件（§125）。本节原文见 `git show d466a6daa:next/docs/CONTRACTS.md`，插件最后的源码见 `git show d466a6daa:next/plugins/growth/manifest.json`。
+0.1.304 删除了 growth 插件（§125）。本节原文见 `git show 5b31327f7:next/docs/CONTRACTS.md`，插件最后的源码见 `git show 5b31327f7:next/plugins/growth/manifest.json`。
 
 ## 46. 充值支付与兑换码插件 payment（已删除）
 
-充值、优惠码、兑换码已搬进核心（§140），插件删除。本节原文见 `git show 9e98668d8:next/docs/CONTRACTS.md`，插件最后的源码见 `git show 9e98668d8:next/plugins/payment/manifest.json`。
+充值、优惠码、兑换码已搬进核心（§140），插件删除。本节原文见 `git show 8f16c25b5:next/docs/CONTRACTS.md`，插件最后的源码见 `git show 8f16c25b5:next/plugins/payment/manifest.json`。
 
 ## 47. 本机一键启动：`sub2api dev` 与 `sub2api-plugin dev`（2026-10-05，用户要求）
 
@@ -3311,11 +3311,11 @@ claude-oauth 插件原来有个每 30 分钟跑一次的 `refresh_tokens` 任务
 
 ### 48.5 claude-oauth 0.2.0（已删除）
 
-0.1.304 删除了 claude-oauth 插件（§116）。本节原文见 `git show 77158211c:next/docs/CONTRACTS.md`。
+0.1.304 删除了 claude-oauth 插件（§116）。本节原文见 `git show d24887e07:next/docs/CONTRACTS.md`。
 
 ## 49. CCGateway 账号（已删除）
 
-0.1.290 删除了 CCGateway（CHANGELOG 0.1.290，迁移 0102）。本节原文见 `git show 317b0c331:next/docs/CONTRACTS.md`。
+0.1.290 删除了 CCGateway（CHANGELOG 0.1.290，迁移 0102）。本节原文见 `git show d3fcbd437:next/docs/CONTRACTS.md`。
 
 ## 50. 账号测试：记录最近一次结果、requested_model（2026-10-05，用户要求；参考 new-api 渠道测试）
 
@@ -3338,7 +3338,7 @@ new-api 的渠道测试（`controller/channel-test.go`）每次测试后写渠�
 
 ## 51. CCGateway 订阅用量（已删除）
 
-0.1.290 删除了 CCGateway（CHANGELOG 0.1.290，迁移 0102）。本节原文见 `git show 317b0c331:next/docs/CONTRACTS.md`。
+0.1.290 删除了 CCGateway（CHANGELOG 0.1.290，迁移 0102）。本节原文见 `git show d3fcbd437:next/docs/CONTRACTS.md`。
 
 ## 52. 账号余额：插件描述、核心经账号代理查询、只显示（2026-10-05；2026-11-18 重写并接通，核心 0.1.304，迁移 0113；同日改为不做任何换算，迁移 0114）
 
@@ -3433,7 +3433,7 @@ BalanceView = { supported: true, amount?: string, currency?: string, unlimited?:
 
 ### 49.17 CCGateway 容器地址池（已删除）
 
-0.1.290 删除了 CCGateway（CHANGELOG 0.1.290，迁移 0102）。本节原文见 `git show 317b0c331:next/docs/CONTRACTS.md`。
+0.1.290 删除了 CCGateway（CHANGELOG 0.1.290，迁移 0102）。本节原文见 `git show d3fcbd437:next/docs/CONTRACTS.md`。
 
 ### 分组模型名单模式
 
@@ -3445,7 +3445,7 @@ GET `/groups/:id/models`（`group:read`）返回所有未删除成员账号的�
 
 ## 53. CCGateway 控制面板（已删除）
 
-0.1.290 删除了 CCGateway（CHANGELOG 0.1.290，迁移 0102）。本节原文见 `git show 317b0c331:next/docs/CONTRACTS.md`。
+0.1.290 删除了 CCGateway（CHANGELOG 0.1.290，迁移 0102）。本节原文见 `git show d3fcbd437:next/docs/CONTRACTS.md`。
 
 ## 54. 插件隔离加固 P0（2026-10-10，插件资源隔离审查 P0）
 
@@ -3509,7 +3509,7 @@ GET `/groups/:id/models`（`group:read`）返回所有未删除成员账号的�
 
 ## 57. CCGateway 共享 Xray 出口（已删除）
 
-0.1.290 删除了 CCGateway（CHANGELOG 0.1.290，迁移 0102）。本节原文见 `git show 317b0c331:next/docs/CONTRACTS.md`。
+0.1.290 删除了 CCGateway（CHANGELOG 0.1.290，迁移 0102）。本节原文见 `git show d3fcbd437:next/docs/CONTRACTS.md`。
 
 ## 58. 核心通用失败处理
 
@@ -3527,7 +3527,7 @@ GET `/groups/:id/models`（`group:read`）返回所有未删除成员账号的�
 
 ## 59. 账号订阅类型与保存前插件调整（已删除）
 
-0.1.290 随账号生命周期契约一起删除（§101.5，CHANGELOG 0.1.290，迁移 0102）：订阅类型 `accounts.subscription_type`、自动模型开关 `accounts.auto_models`（视图、`POST/PATCH /accounts` 与 `AccountProperties` 字段 12 都已删除）、`before_create`/`before_update` 的 `AccountPatch` 与 `resource_facts_json`、插件只读扩展（`extensionsSchema` 的 `"readOnly": true` 不再有特殊含义，管理员可写全部扩展键）。账号的扩展字段（`accounts.settings`，按账号类型 `extensionsSchema` 校验）保留。本节原文见 `git show 317b0c331:next/docs/CONTRACTS.md`。
+0.1.290 随账号生命周期契约一起删除（§101.5，CHANGELOG 0.1.290，迁移 0102）：订阅类型 `accounts.subscription_type`、自动模型开关 `accounts.auto_models`（视图、`POST/PATCH /accounts` 与 `AccountProperties` 字段 12 都已删除）、`before_create`/`before_update` 的 `AccountPatch` 与 `resource_facts_json`、插件只读扩展（`extensionsSchema` 的 `"readOnly": true` 不再有特殊含义，管理员可写全部扩展键）。账号的扩展字段（`accounts.settings`，按账号类型 `extensionsSchema` 校验）保留。本节原文见 `git show d3fcbd437:next/docs/CONTRACTS.md`。
 
 ## 60. API Key 的限速（2026-10-26，用户要求：由创建 Key 的人自己设置）
 
@@ -3632,15 +3632,15 @@ go-redis 收不到应答时会重发同一次调用，所以准入、结算和�
 
 ### 63.4 资源身份保温（已删除）
 
-0.1.290 删除了 CCGateway（CHANGELOG 0.1.290，迁移 0102）。本节原文见 `git show 317b0c331:next/docs/CONTRACTS.md`。
+0.1.290 删除了 CCGateway（CHANGELOG 0.1.290，迁移 0102）。本节原文见 `git show d3fcbd437:next/docs/CONTRACTS.md`。
 
 ### 63.5 CLI 编译为字节码（已删除）
 
-0.1.290 删除了 CCGateway（CHANGELOG 0.1.290，迁移 0102）。本节原文见 `git show 317b0c331:next/docs/CONTRACTS.md`。
+0.1.290 删除了 CCGateway（CHANGELOG 0.1.290，迁移 0102）。本节原文见 `git show d3fcbd437:next/docs/CONTRACTS.md`。
 
 ### 63.6 Worker 的 GOMAXPROCS（已删除）
 
-0.1.290 删除了 CCGateway（CHANGELOG 0.1.290，迁移 0102）。本节原文见 `git show 317b0c331:next/docs/CONTRACTS.md`。
+0.1.290 删除了 CCGateway（CHANGELOG 0.1.290，迁移 0102）。本节原文见 `git show d3fcbd437:next/docs/CONTRACTS.md`。
 
 ### 63.7 核心请求路径的往返与重复扫描
 
@@ -3663,20 +3663,20 @@ go-redis 收不到应答时会重发同一次调用，所以准入、结算和�
   - 单用户上限取决于提交时的 WAL 刷盘（同一行上串行，约 1 /（锁后执行 + 刷盘））。超过上限的用户可以改用按用户聚合的批量记账（设计备选，见当时的设计记录）。
   - 旧核心留下的 `request_precharges` 由迁移 0137 退回并删表（§170）；`ReleaseExpiredPrecharges`、`releaseSQL`、`core.PrechargeReleaser` 已删除。
   - 压测脚本与方法在 `next/deploy/loadtest/`（pgbench 单行热点、k6 端到端、toxiproxy 注入 PG 延迟）。
-- **（已废止）预扣事务 4 次往返、结算两次往返、预扣快速失败并限额**（2026-11-08，`TestPrechargeRoundTrips`、`TestSettleRoundTrips`、`prechargeLockTimeout`、`acquirePrechargeSlot`）：已随预扣一起删除，原文见 `git show 929e9dd97:next/docs/CONTRACTS.md` 的 §63.7。仍然有效的部分：`ApplyTx`（充值、退款、对账补扣等账本写入）仍是一个 `pgx.Batch`：建余额行 + `applySQL`（一条 CTE：按幂等键找已有流水；没有才 `FOR UPDATE` 锁余额行、写流水、改余额），然后一次 `balance.changed` 事件，幂等语义不变（键已存在返回 `Duplicate` 并校验用户、金额、kind 一致，不一致 409；快照之后被并发插入的键由客户端重查一次；未知用户 404）。`ReleasePrechargeTx`（`releaseSQL`）已在 0.3.17 随 `request_precharges` 删除（§170）。余额的权威仍在 PostgreSQL，Valkey 只缓存余额供准入读取。
+- **（已废止）预扣事务 4 次往返、结算两次往返、预扣快速失败并限额**（2026-11-08，`TestPrechargeRoundTrips`、`TestSettleRoundTrips`、`prechargeLockTimeout`、`acquirePrechargeSlot`）：已随预扣一起删除，原文见 `git show a0ebe4630:next/docs/CONTRACTS.md` 的 §63.7。仍然有效的部分：`ApplyTx`（充值、退款、对账补扣等账本写入）仍是一个 `pgx.Batch`：建余额行 + `applySQL`（一条 CTE：按幂等键找已有流水；没有才 `FOR UPDATE` 锁余额行、写流水、改余额），然后一次 `balance.changed` 事件，幂等语义不变（键已存在返回 `Duplicate` 并校验用户、金额、kind 一致，不一致 409；快照之后被并发插入的键由客户端重查一次；未知用户 404）。`ReleasePrechargeTx`（`releaseSQL`）已在 0.3.17 随 `request_precharges` 删除（§170）。余额的权威仍在 PostgreSQL，Valkey 只缓存余额供准入读取。
 - **额度快照没有合并**（此项未做）。`guardAvailability` 重新读取一次快照是为了在“已准入、即将发送”这一刻发现额度/配额代际变化（`generation`、窗口、`now` 都参与比较），复用它前面的 `filterAvailability` 快照会让这次发送前的检查退化为对旧值的重复确认，等于删掉了一处安全检查；无法在保持语义的前提下省掉这次读取，因此只保留原有的一次过滤查询与每次尝试前的一次确认查询。
 
 ### 63.8 Worker 的单次解析与空闲连接（已删除）
 
-0.1.290 删除了 CCGateway（CHANGELOG 0.1.290，迁移 0102）。本节原文见 `git show 317b0c331:next/docs/CONTRACTS.md`。
+0.1.290 删除了 CCGateway（CHANGELOG 0.1.290，迁移 0102）。本节原文见 `git show d3fcbd437:next/docs/CONTRACTS.md`。
 
 ## 64. CCGateway 请求日志查看（已删除）
 
-0.1.290 删除了 CCGateway（CHANGELOG 0.1.290，迁移 0102）。本节原文见 `git show 317b0c331:next/docs/CONTRACTS.md`。
+0.1.290 删除了 CCGateway（CHANGELOG 0.1.290，迁移 0102）。本节原文见 `git show d3fcbd437:next/docs/CONTRACTS.md`。
 
 ## 65. CCGateway 请求日志级别（已删除）
 
-0.1.290 删除了 CCGateway（CHANGELOG 0.1.290，迁移 0102）。本节原文见 `git show 317b0c331:next/docs/CONTRACTS.md`。
+0.1.290 删除了 CCGateway（CHANGELOG 0.1.290，迁移 0102）。本节原文见 `git show d3fcbd437:next/docs/CONTRACTS.md`。
 
 ## 66. 统计接口：时区、小时粒度、合计行与概览（2026-10-27，用户要求参照 sub2api 重做统计界面）
 
@@ -3972,7 +3972,7 @@ go-redis 收不到应答时会重发同一次调用，所以准入、结算和�
 
 ## 70. CCGateway 用量读响应头（已删除）
 
-0.1.290 删除了 CCGateway（CHANGELOG 0.1.290，迁移 0102）。本节原文见 `git show 317b0c331:next/docs/CONTRACTS.md`。
+0.1.290 删除了 CCGateway（CHANGELOG 0.1.290，迁移 0102）。本节原文见 `git show d3fcbd437:next/docs/CONTRACTS.md`。
 
 ## 71. 每分钟会话数 SPM（2026-10-30，用户要求参照 new-api；2026-11-11 起周期可设，用户要求）
 
@@ -4084,7 +4084,7 @@ go-redis 收不到应答时会重发同一次调用，所以准入、结算和�
 - **设置清理（第 4 期）**：键全部留在 schema 里（`additionalProperties:false`，已存的值要能通过校验），只删解码：`on_error` 不再读（它在 0.2 起就不起作用，只用于转换时的一条日志）。仍读的旧键和理由：`exempt_user_ids`（没有 `allowlist_user_ids` 的设置仍以它为白名单）、`cache_ttl_seconds`（没有 `verdict_cache_days` 的设置以它决定缓存天数，0 = 关）、`retention_days`（没有 `hit_retention_days` 的设置以它为命中保留下限）——这三种设置是从没在 0.8.0 之后保存过的；0.1 单模型的 13 个键（`base_url` … `model_patterns`）只由一次性转换读（从 0.1 直接升上来的安装仍要转换），解码移到 `legacy.go` 的私有结构。**输入上限（`input_max_chars`、`input_max_chunks`、`input_overflow`、`input_max_images`、`min_chars`）不移到流程**：流程 spec 加字段会被 0.9.x 的 `ParseSpec`（`DisallowUnknownFields`）判为无效而丢掉整个流程，而且这些是每个节点的内存保护，和按流程选择审核内容无关。P12：会被解码截断或丢弃的字符串键在 schema 里都有同样的 `maxLength`/`pattern`（`block_message` 500、`notify_webhook_secret` 200、`notify_webhook_url` 1000 + pattern，`TestSchemaLimitsMatchDecoding` 检查），解码的截断留作兜底；webhook 地址的长度改按字符数算，与 schema 一致。
 
 **0.11.0（contract，分支 `feat/moderation-contract`；迁移 0013；`hostCompat`、`hostUICompat` 不变）**：0.10.0 的 expand 之后的 contract 一步。**只能从 0.10.0 升级**：0.9.x 节点读 0013 删掉的列（`ai_*`），不能与 0.11.0 混跑。
-- **删除的数据库对象（迁移 `0013_contract.sql`，`IF EXISTS`、幂等，文件开头 `SET LOCAL lock_timeout = '10s'`）**：表 `user_analyses`（连同索引 `user_analyses_user_idx`）；`watchlist` 的索引 `watchlist_analysis_requested_idx` 和 9 列 `analysis_requested_at`、`analysis_source`、`analysis_claim_until`、`analysis_token`、`latest_analysis_id`、`latest_analysis_status`、`latest_trend`、`latest_suggestion`、`analyzed_at`；`events` 的 6 列 `ai_verdict`、`ai_severity`、`ai_category`、`ai_evidence`、`ai_reason`、`ai_analysis_id`。依据：0.10.0（`origin/develop` 48339b0668）的非测试代码里一处也不引用这些对象（`git grep -E "user_analyses|analysis_requested_at|…|ai_analysis_id|watchlist_analysis_requested_idx|user_analyses_user_idx" origin/develop -- next/plugins/moderation ':!*_test.go' ':!next/plugins/moderation/migrations'` 无结果，`ui` 也没有），0.10.0 对 `watchlist`、`events` 的语句都列出列名、没有 `SELECT *`。**保留**：`watch_events.analysis_id`（审计）、`watchlist.source` CHECK 里的 `analysis`（历史条目）、`config_state.legacy_converted`。**新增**：`config_state.lists_imported boolean NOT NULL DEFAULT false`（0.10.0 不读 `config_state` 的全部列）。测试：`TestMigration0013Rolling`（0.10.0 的原句在 0013 前后、执行两次后照常读写，新代码读 0.10.0 的行）、`TestMigrationsFailFastOnLock`（0013 排在 `events` 的长查询后面时 10 秒内失败、什么也不删）。
+- **删除的数据库对象（迁移 `0013_contract.sql`，`IF EXISTS`、幂等，文件开头 `SET LOCAL lock_timeout = '10s'`）**：表 `user_analyses`（连同索引 `user_analyses_user_idx`）；`watchlist` 的索引 `watchlist_analysis_requested_idx` 和 9 列 `analysis_requested_at`、`analysis_source`、`analysis_claim_until`、`analysis_token`、`latest_analysis_id`、`latest_analysis_status`、`latest_trend`、`latest_suggestion`、`analyzed_at`；`events` 的 6 列 `ai_verdict`、`ai_severity`、`ai_category`、`ai_evidence`、`ai_reason`、`ai_analysis_id`。依据：0.10.0（`origin/develop` 2573debaa4）的非测试代码里一处也不引用这些对象（`git grep -E "user_analyses|analysis_requested_at|…|ai_analysis_id|watchlist_analysis_requested_idx|user_analyses_user_idx" origin/develop -- next/plugins/moderation ':!*_test.go' ':!next/plugins/moderation/migrations'` 无结果，`ui` 也没有），0.10.0 对 `watchlist`、`events` 的语句都列出列名、没有 `SELECT *`。**保留**：`watch_events.analysis_id`（审计）、`watchlist.source` CHECK 里的 `analysis`（历史条目）、`config_state.legacy_converted`。**新增**：`config_state.lists_imported boolean NOT NULL DEFAULT false`（0.10.0 不读 `config_state` 的全部列）。测试：`TestMigration0013Rolling`（0.10.0 的原句在 0013 前后、执行两次后照常读写，新代码读 0.10.0 的行）、`TestMigrationsFailFastOnLock`（0013 排在 `events` 的长查询后面时 10 秒内失败、什么也不删）。
 - **固定名单只在观察名单里**（D5 的 contract）：锁定条目就是名单，级别即名单种类（observe = 只后台审核 / allowlist，enforce = 总是先审 / blocklist），没有新列。`decideHandling` 只看内存里的条目：锁定条目 → 条目级别，来源 `blocklist` / `allowlist`；未锁定的有效条目 → `watch`；没有条目 → `default`。名单与锁定条目一致时，每种输入的结果与 0.10.0 相同（`TestDecideHandling` 逐项对照 0.10.0 的决定）。封禁（白名单不封）、手动封禁的 400 `allowlisted`、自动升级、`auto_watch`（P8）、`GET /users/:user_id`、名单行和记录详情的 `allowlisted` / `blocklisted` 都从锁定条目得出（`Watch.Lock`）。0.10.0 按设置对账的 `locks.go` 删除。
 - **一次性导入**：0.11.0 在 Configure 收到真实设置后的第一次刷新里（任一节点）把设置里的名单写成锁定条目：`allowlist_user_ids`（没有这个键时用 `exempt_user_ids`）和 `blocklist_user_ids`（黑名单优先）上的每个用户，没有锁定条目、级别不对或有过期时间的，改成对应的锁定条目（不过期，`source = manual`，级别变了开新计数窗口），每改一条写一条历史 `lock`（无操作人，reason 写"从设置导入…名单"）和一行日志（用户、名单、原来的条目），最后一行汇总日志；不在名单上的锁定条目（0.10.0 还没来得及对账的）解锁删除，同样写历史 `unlock` 和日志，导入后锁定条目与名单逐条一致。每个用户一个事务、先取用户锁，几个节点同时导入也只改一次；全部完成后置 `config_state.lists_imported = true`，失败的话下次刷新重试。之后插件不再读设置里的名单。`GET /status` 带 `lists_imported`；为 false 时控制台不允许保存设置（提示名单导入尚未完成），否则保存会去掉名单键、名单就丢了。同一处：`legacy_converted = false` 而设置里有 0.1 的 `base_url` 和 `model` 时记一条错误日志（"upgrade through moderation <= 0.10 first"）：0.1 的一次性转换（`legacy.go`）已删除。（导入、`lists_imported` 与这条日志在 0.13.0 删除，72.10。）
 - **新接口（`moderation:manage`）**：`PUT /watchlist/:user_id/lock`，body `{"list": "allowlist" | "blocklist"}`：把用户的条目（或新建一条）改成该名单的锁定条目，不过期，`source = manual`，历史 `lock`（from 原级别或空，to 名单级别，reason 写名单名，`operator_id` = 调用者）；已经是该名单的锁定条目时不改、不写历史；返回条目（`Watch`，带 `locked: true`、`lock`）。字段错误 400：`list` / `enum`，版主 `user_id` / `staff`（与加入名单相同）；核心没有该用户 404 `user_not_found`。`DELETE /watchlist/:user_id/lock`：删除锁定条目，历史 `unlock`（from 原级别，`operator_id` = 调用者），返回 `{"user_id", "removed": true}`；用户没有锁定条目时 404 `not_locked`。`POST /watchlist`、`PATCH`/`DELETE /watchlist/:user_id` 对锁定条目照旧 409 `locked`。条目 JSON 照旧带 `locked` 和 `lock`（由级别得出，锁定条目总有）。自动升级的基线照旧把 `lock` / `unlock` 历史算作人工决定。
@@ -4092,7 +4092,7 @@ go-redis 收不到应答时会重发同一次调用，所以准入、结算和�
 - **设置清理**：schema 和解码删除 `analysis_*`（10 个）、`on_error`、0.1 的 `base_url`、`model`、`system_prompt`、`categories`、`tool_choice`、`max_turns`、`temperature`、`max_tokens`、`timeout_ms`、`sample_rate`、`group_ids`、`model_patterns`、`retention_days`，以及 `exempt_user_ids`、`cache_ttl_seconds`、`allowlist_user_ids`、`blocklist_user_ids`、`ban_window_hours`。例外：`api_key` 留在 schema 里（隐藏、`writeOnly`，不解码），否则核心不再遮蔽，`GET` 设置会明文返回库里存着的 0.1 密钥（0.12.2 起没有 schema：`api_key` 写在清单 `ui.settings.secrets` 里，照样遮蔽，`ValidateSettings` 接受它、不解码；0.13.0 起 `ValidateSettings` 拒绝它（`unknown`），清单仍声明它以便遮蔽库里的旧值，§72.10）。核心只在保存时按 schema 校验（0.12.2 起由插件 `ValidateSettings` 校验）、用提交的文档整体替换（`plugin/api/settings.go` `putSettings`），插件写不了设置，所以：控制台保存时去掉 schema 没声明的键，并把旧值折算进新键；插件在保存之前仍按一张表（`settings.go` `retiredKeys`）读这几个旧键，新键在时不读：`cache_ttl_seconds` → `verdict_cache_days`（0 = 关，否则向上取整到天，最多 7）、`ban_window_hours` → `ban_window_seconds`（× 3600）、`retention_days` → `hit_retention_days`（与 0.10.0 相同：取 180 和它的较大值）、名单（只给一次性导入用，0.13.0 随导入删除）。其余旧键一概不读。控制台的折算表（`settingsForm.ts` `RETIRED`）与它相同。
 - **rolling**：插件靠内置同步全集群切换，0.10.0 会在 0.11.0 的库上跑几秒：照常工作，它不碰删掉的对象。导入写的锁定条目与 0.10.0 对账的结果相同，0.10.0 节点不会再改。**rollout 期间不要保存设置，也不要用锁定接口**：保存后的设置没有名单，0.10.0 节点会把所有锁定条目解锁删除，0.11.0 不会再导入（已导入），名单就丢了；锁定接口改的条目 0.10.0 节点按它的名单改回去；0.11.0 节点导入完成之前（启动后几秒）锁定接口改的条目也会被导入按设置里的名单改回。
 - **发布步骤**：全部节点到 0.11.0 后，保存一次设置，库里就不再有旧键：控制台任一设置页保存（去掉不再接受的键和 `api_key`，把 `cache_ttl_seconds`、`ban_window_hours`、`retention_days` 折算进新键）。原来另有 `settings_cleanup.py clean` 做同样的事，它按 schema 声明的键保留设置，0.12.2 起插件没有 schema，它会存下空设置，已删除（2026-11-19）。
-- **回滚到 0.10.0**：库结构可以直接回滚（0.10.0 不碰删掉的对象，0013 已记录、不会撤销）。两处要处理：0.10.0 按设置里的名单决定并对账（一启动就把不在名单上的锁定条目解锁删除），而 0.11.0 的 schema 不声明名单键，回滚前写不进去；0.11.0 保存过的设置里有 `ban_window_seconds`、没有 `ban_window_hours`，0.10.0 的 schema 不认识前者（之后 0.10.0 下每次保存都会被核心拒绝），封禁窗口也会回到默认的 24 小时。下面的工具 `settings_cleanup.py` 只在核心 0.1.303 及更早可用（它从设置接口回答的 `schema` 读 0.10.0 声明的键，核心 0.1.304 起回答里没有 `schema`，`rollback-settings` 必然退出），已从仓库删除（2026-11-20），需要时取 `git show af7927bd5:next/plugins/moderation/tools/settings_cleanup.py`：
+- **回滚到 0.10.0**：库结构可以直接回滚（0.10.0 不碰删掉的对象，0013 已记录、不会撤销）。两处要处理：0.10.0 按设置里的名单决定并对账（一启动就把不在名单上的锁定条目解锁删除），而 0.11.0 的 schema 不声明名单键，回滚前写不进去；0.11.0 保存过的设置里有 `ban_window_seconds`、没有 `ban_window_hours`，0.10.0 的 schema 不认识前者（之后 0.10.0 下每次保存都会被核心拒绝），封禁窗口也会回到默认的 24 小时。下面的工具 `settings_cleanup.py` 只在核心 0.1.303 及更早可用（它从设置接口回答的 `schema` 读 0.10.0 声明的键，核心 0.1.304 起回答里没有 `schema`，`rollback-settings` 必然退出），已从仓库删除（2026-11-20），需要时取 `git show 8cc66adb9:next/plugins/moderation/tools/settings_cleanup.py`：
   1. 0.11.0 下：`settings_cleanup.py rollback-prepare --export locks.json --base … --token …`：逐页导出锁定条目，再把每个改成同级别、不过期的普通条目（`DELETE …/lock` + `POST /watchlist {"user_id", "level", "days": 0}`），0.10.0 不会删它们，决定不变（只后台审核的用户在这段时间可能被封禁或升级，所以第 2、3 步要紧接着做）。
   2. 回滚插件到 0.10.0。
   3. 0.10.0 下：`settings_cleanup.py rollback-settings --export locks.json --base … --token …`：名单写回 `allowlist_user_ids`、`blocklist_user_ids`，`ban_window_seconds` 折回 `ban_window_hours`（向上取整到小时），去掉 0.10.0 不声明的键，`PUT` 后核对。0.10.0 的对账把这些条目重新锁定（级别相同，计数保留）。
@@ -4530,7 +4530,7 @@ go-redis 收不到应答时会重发同一次调用，所以准入、结算和�
 > **0.16.0 起**：设置键按 §72.18.4 收敛（`enabled` 取代 `mode`、`other_retention_days`、`sim_*` 等）；本节的键表以 §72.18.4 为准。`sim_*` 在 0.16.1 随相似拦截移除（§72.19）。
 
 - **0.13.0：删掉只为更早版本留的升级代码**（2026-11-20 发布审查）。0.13.0 只从线上的 0.12.1 升级；更早的版本先升到 0.12.1。
-  - **删除**：0.8.0 的名单转换（`parity.go`，见 72.8 末尾）、0.11.0 的名单一次性导入（`upgrade.go`，见 72 开头"0.11.0"）连同只给它读的退役键 `allowlist_user_ids`、`exempt_user_ids`、`blocklist_user_ids`，`GET /status` 的 `lists_imported` 和控制台"名单导入尚未完成、不能保存"的拦截，0.1 单模型设置的错误日志（`setup01`，72.12），`settingsRules` 里的 `api_key`（`ValidateSettings` 起拒绝它，`unknown`）。依据：0.12.1 带着与删除前逐字相同的这两段代码（`git diff 16b8e2ab1 -- parity.go upgrade.go` 为空），在 Configure 后的第一次刷新里执行它们、做完置 `config_state.parity_converted`、`lists_imported`，之后什么都不做；两个线上部署都以 0.12.1 运行过（分别自核心 0.1.290、0.1.296，部署记录里 active、ready），线上集群 0.11.0 上线时日志记了名单导入（两个名单都空）。所以从 0.12.1 升级时这两步早已做完，0.12.1 本身在线上也已不再做任何事。`config_state` 的 `legacy_converted`、`parity_converted`、`parity_converted_at`、`lists_imported` 四列不再读写，留在表里（删列要另一个插件迁移，没有必要随这一版做）。
+  - **删除**：0.8.0 的名单转换（`parity.go`，见 72.8 末尾）、0.11.0 的名单一次性导入（`upgrade.go`，见 72 开头"0.11.0"）连同只给它读的退役键 `allowlist_user_ids`、`exempt_user_ids`、`blocklist_user_ids`，`GET /status` 的 `lists_imported` 和控制台"名单导入尚未完成、不能保存"的拦截，0.1 单模型设置的错误日志（`setup01`，72.12），`settingsRules` 里的 `api_key`（`ValidateSettings` 起拒绝它，`unknown`）。依据：0.12.1 带着与删除前逐字相同的这两段代码（`git diff a71d6e8dd -- parity.go upgrade.go` 为空），在 Configure 后的第一次刷新里执行它们、做完置 `config_state.parity_converted`、`lists_imported`，之后什么都不做；两个线上部署都以 0.12.1 运行过（分别自核心 0.1.290、0.1.296，部署记录里 active、ready），线上集群 0.11.0 上线时日志记了名单导入（两个名单都空）。所以从 0.12.1 升级时这两步早已做完，0.12.1 本身在线上也已不再做任何事。`config_state` 的 `legacy_converted`、`parity_converted`、`parity_converted_at`、`lists_imported` 四列不再读写，留在表里（删列要另一个插件迁移，没有必要随这一版做）。
   - **保留，过渡**：已存设置里的旧形状。插件改不了已存设置，只有在 0.13.0 的设置页保存一次才会去掉：① `retiredKeys`（`cache_ttl_seconds`、`ban_window_hours`、`retention_days`，在新键不存在时读）与控制台的 `RETIRED`（保存时折算进新键）：0.12.1 同样这样读；线上集群的设置在 0.11.0 上线时清理过（删了 13 个旧键，不含这三个），单节点环境的设置是否在 0.11.0 之后保存过没有记录，不能断定线上没有。② `ui.settings.secrets` 里的 `api_key` 与控制台的 `LEGACY_KEY`（保存时去掉）：0.12.1 的设置表单声明了它（隐藏、`writeOnly`），保存时保留已存的值，所以已存设置可能还有它，去掉声明核心就会在 `GET /settings` 里明文返回。`Configure` 读到这些键（以及上面删掉的名单键）时照旧只记一条不含值的警告。**删除时机**：所有部署都在 0.13.0 下保存过一次审核设置之后的下一个版本（核对：`GET /api/v1/plugins/moderation/settings` 的 `values` 里没有 `cache_ttl_seconds`、`ban_window_hours`、`retention_days`、`api_key`），一并删 `retiredKeys`、`RETIRED`、`LEGACY_KEY` 和清单的这条 secret。
 - **0.12.2**：`forms/settings.schema.json`、`forms/settings.ui.json` 删除，核心不再按 schema 校验。设置的键、类型、范围、选项、长度写在插件 `internal/moderation/settings_check.go` 的 `settingsRules`（`fieldcheck.Fields`，照原 schema 逐条搬过来），保存时由 `ValidateSettings` 检查：没列出的键一律拒绝（`unknown`，退役键也是，设置页保存前会去掉它们），各字段越界报 `minimum`/`maximum` 等 `fieldcheck` 错误码，路径为 `values/<键>`（§15.8）。0.1 的 `api_key` 不再读，只为让核心继续遮蔽而保留在规则和 `ui.settings.secrets` 里（0.13.0 起只留在 `secrets` 里，规则不再接受它）。`Configure`（`parseSettings`）对已存值保持宽松：越界值夹回范围、退役键只记不含值的警告，所以库里已存的越界值照常运行，但之后在任何设置页保存都会被拒，直到把它改回范围内。密钥：`api_key`、`notify_webhook_secret` 是凭据，`notify_webhook_url` 是敏感地址（§75.1）。下文 0.11.0 及以前各条里的"schema"指当时的 `forms/settings.schema.json`。
 - **0.11.0**：下面标退役、隐藏的旧键和 `ban_window_hours` 已从 schema 删除（`api_key` 除外），新增 `ban_window_seconds`，见 72 节开头"0.11.0（contract）"；本小节其余内容是 0.10.0 及以前的规则。
@@ -5496,7 +5496,7 @@ new-api 的动态权重做在核心的渠道模型里（`model/channel_dynamic_w
     - SDK：插件实现 `pluginsdk.SettingsValidator`（`ValidateSettings(ctx, Config) (normalized json.RawMessage, err error)`，错误用 `FieldErrors`，`Config.Grants` 是当前授权），把 `Configure` 里的解码、默认值和检查拆成纯函数两边共用，保证存进去的值能 `Configure` 成功。`pluginsdk/fieldcheck` 是 Go 侧的规则（必填、按字符数的长度、pattern、上下限、枚举、嵌套对象），并拒绝没有列出的键（`code: "unknown"`，即原 schema 的 `additionalProperties:false`）。`fieldcheck` 与 JSON Schema 的差别：`Required()` 拒绝 `null` 和空字符串（比 schema 的 `required` 严）；`Integer()` 不配 `Range` 时不检查大小，超出 Go 整型范围的值要到解码进插件的结构体时才失败（`DecodeSettings` 把它报在字段上，见下一条）；`OneOf`、`Pattern` 只用于 `String()`，用在别的类型上构造规则时 panic。测试用 `pluginsdktest.Harness.ValidateSettings(config, grants)`。
     - 账号表单的同一条规则（拒绝未知键）：`apikey.Spec.Fields`（`fieldcheck.Fields`）列出 `api_key`、`base_url` 之外表单会发的键和各自的规则（只要允许、不检查的写 `fieldcheck.Any()`），按规则检查它们（先读凭证、再读设置）并拒绝凭证和设置里其他的键（`code: "unknown"`），`nil` 等同空 map（2026-11-19 D1 起总是检查，此前 `nil` 不检查）；没有 `base_url` 的类型设 `Spec.NoBaseURL`，`base_url` 也按未知键拒绝（vertex_apikey）；也可以给 `api_key`、`base_url` 加规则，只在 Spec 自己的检查通过后运行，看到的是 Validate 将要保存的值（key 去掉首尾空白，base_url 经规范化（不去版本段，§127），只替换对象里本来有这个键的地方，读取顺序与 Spec 自己相同），同一字段只报一个错误（2026-11-19 U3a；此前是只列键名的 `[]string`，插件要另包一层 `Platform` 改写 `ValidateCredentials` 才能加规则）。自己实现表单的插件用 `accountform.Form.Only(keys...)`。
     - 测试辅助（2026-11-19 U3a）：`fieldcheck.DecodeSettings(cfg, fields, &out)` 是 `ValidateSettings` 与 `Configure` 共用的"解码成对象 → `fieldcheck.Check` → 解码进带默认值的结构体"三步，不是对象报 `""` `invalid_json`；`Check` 接受而结构体的 Go 类型装不下的值（写成 `60.0`、`6e1` 的整数，或超出类型范围）报在该字段上，错误码 `type`（此前同样报成 `""` `invalid_json`“设置必须是 JSON 对象”）；`apikey/apikeytest` 的 `Form.Cases()` 是 api_key + base_url 类型共有的 `ValidateCredentials` 用例（只有空白的 api_key 被拒，带空格、非 ASCII、4096 位的接受；各种被拒的 base_url；表单不会发的键报 `unknown`；带 `/v1`、带 `%2F` 的地址原样保存；去空白与 scheme 转小写；§127），`Run(t, ValidateCredentials, cases)` 逐条断言；`pluginsdktest.SettingsSecrets(t, manifestJSON, want...)` 断言清单写出了 `ui.settings.secrets` 且正好声明 `want`。
-  - **标记只能写在能掩码的位置**（2026-11-12；已删除，0.1.304）：原来是对设置 schema 里密钥标记位置的打包检查（`ui.settings.schema` `unmaskable_secret`，含 `$ref` 展开的规则），随 schema 表单删除。现在密钥只在 `ui.settings.secrets` 里按路径声明，路径的检查见上文（`manifest.SecretPath`）。原文见 `git show 99bc835a7:next/docs/CONTRACTS.md`。
+  - **标记只能写在能掩码的位置**（2026-11-12；已删除，0.1.304）：原来是对设置 schema 里密钥标记位置的打包检查（`ui.settings.schema` `unmaskable_secret`，含 `$ref` 展开的规则），随 schema 表单删除。现在密钥只在 `ui.settings.secrets` 里按路径声明，路径的检查见上文（`manifest.SecretPath`）。原文见 `git show 48c779f3c:next/docs/CONTRACTS.md`。
   - **不知道哪些是密钥的设置**（没有 `ui.settings`；模式是本核心不认识的值，包括已装旧包的 `schema`；native / iframe 设置没有 `secrets` 键）：已存值的每个顶层键都按凭据掩码，`secret_fields` 列出它们，回传掩码沿用原值，上面的重填规则同样适用。native / iframe 设置写了 `secrets`（包括 `[]`）时按它掩码（上文）。
   - `GET` 的回答多一个 `permission`：完整的 RBAC key（`plugin.<key>:<permission>`），没有声明时省略。
 - **审计**：设置修改照旧写 `plugin.settings.update`（`changed_keys`，不记值），现在多记 `request_id`；用户是谁看 `user_id`。
@@ -5566,7 +5566,7 @@ new-api 的动态权重做在核心的渠道模型里（`model/channel_dynamic_w
 
 ## 76. CCGateway guard 与 compose 部署（已删除）
 
-0.1.290 删除了 CCGateway（CHANGELOG 0.1.290，迁移 0102）。本节原文见 `git show 317b0c331:next/docs/CONTRACTS.md`。
+0.1.290 删除了 CCGateway（CHANGELOG 0.1.290，迁移 0102）。本节原文见 `git show d3fcbd437:next/docs/CONTRACTS.md`。
 
 ## 77. 定时任务框架与红色账号停容器（2026-11-03，用户要求；核心 0.1.235）
 
@@ -5659,7 +5659,7 @@ node 任务：
 
 ### 77.6 红色账号停容器（已删除）
 
-0.1.290 删除了 CCGateway（CHANGELOG 0.1.290，迁移 0102）。本节原文见 `git show 317b0c331:next/docs/CONTRACTS.md`。
+0.1.290 删除了 CCGateway（CHANGELOG 0.1.290，迁移 0102）。本节原文见 `git show d3fcbd437:next/docs/CONTRACTS.md`。
 
 ### 77.7 0.1.236 的任务（计费、凭证、同步）
 
@@ -6812,7 +6812,7 @@ kind: users | groups | api-keys | accounts | models | proxies
 
 本节优先于前文中与之冲突的描述；§4、§5、§12、§15.1、§15.2、§17、§23.1、§66、§73.2、§79.5、§90.1、§90.4、§96.3、§96.5、§96.7 里受影响的句子已按本节改过。
 
-历史（不再成立，只为读旧数据和旧记录）：用户分组的全场折扣、账号分组的“按倍数”规则（全局价 × N）由迁移 0124 换算成倍率后删除（97.10）；用户分组给模型定的专属价由迁移 0123 删除；接口 PUT `/groups/:id/model-prices`、PUT `/segments/:id/groups`、PUT `/groups/:id/segments` 随 0124 删除，改为随账号分组、用户分组本身一次写入（97.6）。旧规则的全文见 `git show 483346b48:next/docs/CONTRACTS.md` 的 §97。
+历史（不再成立，只为读旧数据和旧记录）：用户分组的全场折扣、账号分组的“按倍数”规则（全局价 × N）由迁移 0124 换算成倍率后删除（97.10）；用户分组给模型定的专属价由迁移 0123 删除；接口 PUT `/groups/:id/model-prices`、PUT `/segments/:id/groups`、PUT `/groups/:id/segments` 随 0124 删除，改为随账号分组、用户分组本身一次写入（97.6）。旧规则的全文见 `git show 3aad940e6:next/docs/CONTRACTS.md` 的 §97。
 
 ### 97.1 模型
 
@@ -7087,8 +7087,8 @@ POST `/groups`、PATCH `/groups/:id`（`group:manage`）在账号分组自己的
 
 ### 97.8 兼容与回退
 
-- 升级到 0124 是单向的，换算和发布前检查见 97.10；已在两个环境上线（核心 0.1.308、0.1.311，CHANGELOG 2026-11-23），当时的发布、核验与回退手册已删除（`git show a18aea28d:next/deploy/rollback/0.1.308-model-rates-release.md`）。回退要连同数据库回到升级前的备份。
-- 历史：0095（核心 0.1.281）是只新增对象、可滚动的升级，当时的混跑窗口、回滚注意事项和查询（个人专属预估、撤销授权回写 `user_groups`、小时汇总标脏、遗留个人专属）都已不再适用，见 `git show 483346b48:next/docs/CONTRACTS.md` 的 97.8；0123（核心 0.1.307）删用户分组专属价，已在两个环境上线（CHANGELOG 2026-11-22）。跨过 0123 或 0124 的回退都要连同数据库回到升级前的备份。
+- 升级到 0124 是单向的，换算和发布前检查见 97.10；已在两个环境上线（核心 0.1.308、0.1.311，CHANGELOG 2026-11-23），当时的发布、核验与回退手册已删除（`git show 559b8d14b:next/deploy/rollback/0.1.308-model-rates-release.md`）。回退要连同数据库回到升级前的备份。
+- 历史：0095（核心 0.1.281）是只新增对象、可滚动的升级，当时的混跑窗口、回滚注意事项和查询（个人专属预估、撤销授权回写 `user_groups`、小时汇总标脏、遗留个人专属）都已不再适用，见 `git show 3aad940e6:next/docs/CONTRACTS.md` 的 97.8；0123（核心 0.1.307）删用户分组专属价，已在两个环境上线（CHANGELOG 2026-11-22）。跨过 0123 或 0124 的回退都要连同数据库回到升级前的备份。
 
 ### 97.9 只写一处的规则
 
@@ -7473,7 +7473,7 @@ Valkey 里没有授权的缓存：每个用户在被问到时读一条语句，�
 
 ## 101. 删除旧版本兼容（核心 0.1.290）
 
-0.1.290 单向、停服发布：迁移前旧核心全部停止，之后不会有更早的核心、网关外壳或插件宿主和它同时运行。2026-11-17 上线后所有节点运行核心 0.1.290 与外壳 0.1.134，升级前的备份已删除，不能再回到 0.1.288（CHANGELOG 0.1.290）。所以只为与旧版本混跑或回退而保留的代码一并删除；只服务那次升级的手册与脚本（`deploy/rollback/0.1.290-*`：发布与回退、0100 的自检与核对、会话、有效权限导出）以及回到 0.1.285 的 `0.1.286-authz-down.md/.sql` 也已删除，原文用 `git show 91e0c26bc:next/deploy/rollback/<文件名>` 读取。本文前面各节里“旧核心”“滚动窗口内的旧核心”“回滚到旧核心”的兼容说明是当时那次发布的记录，0.1.290 起不再适用。外部协议、客户端、上游与浏览器的兼容不在此列。
+0.1.290 单向、停服发布：迁移前旧核心全部停止，之后不会有更早的核心、网关外壳或插件宿主和它同时运行。2026-11-17 上线后所有节点运行核心 0.1.290 与外壳 0.1.134，升级前的备份已删除，不能再回到 0.1.288（CHANGELOG 0.1.290）。所以只为与旧版本混跑或回退而保留的代码一并删除；只服务那次升级的手册与脚本（`deploy/rollback/0.1.290-*`：发布与回退、0100 的自检与核对、会话、有效权限导出）以及回到 0.1.285 的 `0.1.286-authz-down.md/.sql` 也已删除，原文用 `git show f693ad1af:next/deploy/rollback/<文件名>` 读取。本文前面各节里“旧核心”“滚动窗口内的旧核心”“回滚到旧核心”的兼容说明是当时那次发布的记录，0.1.290 起不再适用。外部协议、客户端、上游与浏览器的兼容不在此列。
 
 ### 101.1 插件 SDK 与清单检查
 
@@ -7505,7 +7505,7 @@ Valkey 里没有授权的缓存：每个用户在被问到时读一条语句，�
 
 ### 101.5 删除 CCGateway
 
-CCGateway（Claude Code 托管账号）与只为它服务的核心功能整体删除，最后的源码是 `317b0c331`。§49、§51、§53、§57、§64、§65、§70、§76 与 §49.17、§63.4–63.6、§63.8、§77.6 只留标题；§59 随账号生命周期契约整节删除，只留一段说明。
+CCGateway（Claude Code 托管账号）与只为它服务的核心功能整体删除，最后的源码是 `d3fcbd437`。§49、§51、§53、§57、§64、§65、§70、§76 与 §49.17、§63.4–63.6、§63.8、§77.6 只留标题；§59 随账号生命周期契约整节删除，只留一段说明。
 
 - 核心模块：`internal/ccgateway`、`remotedocker`、`helperhistory`（辅助历史）、`providerresources`（文件资源与技能）、`fallbackcredits`（回退额度凭证）；`core` 里对应的接口（`ports_provider_resources`、`ports_resource_transport`、`ports_skills`、`ports_fallback_credits`、`ports_helper_history` 等），网关 `Deps` 的 `CCGateway`、`Resources`、`Skills`、`Credits`、`HelperHistory`、`ResourceTransport`。网关不再识别资源引用、辅助历史与回退额度凭证；调度原因 `bound_elsewhere` 只留在旧记录里。上游响应头的转发白名单（请求 id、重试提示、`anthropic-ratelimit-*`、`anthropic-fast-*`）是通用行为，移到 `core.ProviderHeaders`。
 - 接口：`/api/v1/system/ccgateway/*` 全部删除；`POST /accounts` 不再接受 `ccgateway_runtime`、`cc_feature_policy`，账号视图不再有 `runtime_parked`、`cc_feature_policy`、`rate_limit_tier`；使用记录详情不再有 `request_log_account_id`；账号测试结果不再有 `policy_scope`、`test_mode`。
@@ -7836,7 +7836,7 @@ type Error string                           // ErrSelf, ErrCycle, ErrTooDeep, Er
 
 ## 106. 删除内置插件 custom 与账号上游层（2026-11-17，用户要求；迁移 0104，核心 0.1.301）
 
-用户决定删除内置插件 `custom`（“自定义上游（OpenAI/Anthropic/Gemini 兼容）”）：内置 openai、anthropic、gemini 插件的 API Key 账号已经能填 Base URL 接兼容端点，协议转换由平台做（§88），不在账号层做。`custom` 是唯一声明账号上游层的插件，这一层（账号 settings 字段 `upstream` 覆盖鉴权方式、追加请求头、改各协议路径、放开默认过滤字段）随它整体删除，不留兼容代码。最后的源码是 `845d9aa47`（`git show 845d9aa47:next/plugins/custom/manifest.json`）。§86 里关于自定义上游与账号层的内容已删去。
+用户决定删除内置插件 `custom`（“自定义上游（OpenAI/Anthropic/Gemini 兼容）”）：内置 openai、anthropic、gemini 插件的 API Key 账号已经能填 Base URL 接兼容端点，协议转换由平台做（§88），不在账号层做。`custom` 是唯一声明账号上游层的插件，这一层（账号 settings 字段 `upstream` 覆盖鉴权方式、追加请求头、改各协议路径、放开默认过滤字段）随它整体删除，不留兼容代码。最后的源码是 `2c2426c31`（`git show 2c2426c31:next/plugins/custom/manifest.json`）。§86 里关于自定义上游与账号层的内容已删去。
 
 ### 106.1 插件
 
@@ -8238,7 +8238,7 @@ ALTER TABLE accounts ADD COLUMN IF NOT EXISTS extra_protocols text[] NOT NULL DE
 5. **内存上限**：单账号最多 50 条 × 500 个模型；账号在多个分组时每个分组快照各持一份（与 `models`、`model_mapping` 相同）。
 6. 改 `readGroupSnap`、`ineligibleReason`、`Serves` 时重跑基准：`go test -run '^$' -bench ProtocolRulesServes -benchmem ./internal/core/`、`go test -run '^$' -bench IneligibleReason -benchmem ./internal/gateway/`（各 500 个候选一轮）。
 
-实现时的读数（2026-11-17，开发机，只作量级参考）：`Serves` 500 个候选一轮，无配置 3.3–5.4 µs，50 条规则 17–35 µs，都是 0 allocs/op。`ineligibleReason` 500 个候选一轮：被协议绑定过滤的账号 0 allocs/op；能服务的账号无配置与 50 条规则都是 1500 allocs/op（每候选 3 次、约 1 KB，来自原有的用量检查 `routeHasRequiredPrimaryUsageFor`、`declaredAttemptRules`，不是协议判断，本次没有动）。2026-11-21 起用量检查不再参与调度（§120.4），能服务的账号也是 0 allocs/op。分组快照读取（10 个无配置账号）改前 424 allocs/op、改后 399：为了多读两列不增加分配，`readGroupSnap` 把逐行的扫描临时变量改成整次读取共用一份。这组快照读数来自按旧 `HotGroupSnapshot` 基准临时重写的文件，没有提交（该基准已在 `fcc847b62` 删除，`store/gormtest/BASELINE.md` 现在没有这条路径的基线）。
+实现时的读数（2026-11-17，开发机，只作量级参考）：`Serves` 500 个候选一轮，无配置 3.3–5.4 µs，50 条规则 17–35 µs，都是 0 allocs/op。`ineligibleReason` 500 个候选一轮：被协议绑定过滤的账号 0 allocs/op；能服务的账号无配置与 50 条规则都是 1500 allocs/op（每候选 3 次、约 1 KB，来自原有的用量检查 `routeHasRequiredPrimaryUsageFor`、`declaredAttemptRules`，不是协议判断，本次没有动）。2026-11-21 起用量检查不再参与调度（§120.4），能服务的账号也是 0 allocs/op。分组快照读取（10 个无配置账号）改前 424 allocs/op、改后 399：为了多读两列不增加分配，`readGroupSnap` 把逐行的扫描临时变量改成整次读取共用一份。这组快照读数来自按旧 `HotGroupSnapshot` 基准临时重写的文件，没有提交（该基准已在 `27115cbd3` 删除，`store/gormtest/BASELINE.md` 现在没有这条路径的基线）。
 
 ### 110.9 控制台
 
@@ -8737,7 +8737,7 @@ SDK 名 `pluginsdk.Fetch`。一个有界、非流式的请求，回答交还插�
 
 ## 116. 删除 Claude OAuth 插件（2026-11-18，所有者决定“删除掉！”；迁移 0111，核心 0.1.304）
 
-插件 `claude_oauth`（目录 `next/plugins/claude-oauth`，账号类型 `claude_oauth`、`claude_setup_token`）整体删除，不留兼容。线上没有安装它，也没有这两种类型的账号。最后的源码是 `77158211c`（`git show 77158211c:next/plugins/claude-oauth/manifest.json`）。§44.6、§48.5、§52.6 只留标题。
+插件 `claude_oauth`（目录 `next/plugins/claude-oauth`，账号类型 `claude_oauth`、`claude_setup_token`）整体删除，不留兼容。线上没有安装它，也没有这两种类型的账号。最后的源码是 `d24887e07`（`git show d24887e07:next/plugins/claude-oauth/manifest.json`）。§44.6、§48.5、§52.6 只留标题。
 
 ### 116.1 删除了什么
 
@@ -9281,7 +9281,7 @@ ALTER TABLE usage_logs
 
 ## 125. 删除 growth 插件（2026-11-19，所有者同意删除；迁移 0117，核心 0.1.304）
 
-插件 `growth`（“用户增长”：邀请返利与每日签到，目录 `next/plugins/growth`，非内置的官方插件，未发布的 0.2.2，线上记录的版本 0.2.1）整体删除，不留兼容。它在 2026-10-05 随 claude-oauth、codex-oauth 一起合入，没有需求记录；仓库记录显示线上没有安装过（0.1.288 时没有装，之后没有再核实，发布前要确认）。最后的源码是 `d466a6daa`（`git show d466a6daa:next/plugins/growth/manifest.json`）。§45 只留标题。
+插件 `growth`（“用户增长”：邀请返利与每日签到，目录 `next/plugins/growth`，非内置的官方插件，未发布的 0.2.2，线上记录的版本 0.2.1）整体删除，不留兼容。它在 2026-10-05 随 claude-oauth、codex-oauth 一起合入，没有需求记录；仓库记录显示线上没有安装过（0.1.288 时没有装，之后没有再核实，发布前要确认）。最后的源码是 `5b31327f7`（`git show 5b31327f7:next/plugins/growth/manifest.json`）。§45 只留标题。
 
 ### 125.1 删除了什么
 
@@ -9368,7 +9368,7 @@ ALTER TABLE usage_logs
 
 ## 128. 删除 volcengine 插件（2026-11-20，所有者决定；迁移 0119，核心 0.1.304）
 
-插件 `volcengine`（火山引擎方舟，目录 `next/plugins/volcengine`，账号类型 `apikey`“官方通用”与 `relay`“豆包视频”，平台 `volcengine` 的方舟生图与 Seedance 视频任务、方舟素材库；内置、只安装不启用，§26.8；未发布的 0.13.0，`released.json` 记的 0.12.8）整体删除，不留兼容。线上装着它，有账号。最后的源码是 `b58f8149e`（`git show b58f8149e:next/plugins/volcengine/manifest.json`），说明书 `PLUGIN-VOLCENGINE-ARK.md` 一并删除（`git show b58f8149e:next/docs/PLUGIN-VOLCENGINE-ARK.md`）。前面章节里提到它的句子是当时的记录，不再逐条改；§126 的迁移随它撤回。
+插件 `volcengine`（火山引擎方舟，目录 `next/plugins/volcengine`，账号类型 `apikey`“官方通用”与 `relay`“豆包视频”，平台 `volcengine` 的方舟生图与 Seedance 视频任务、方舟素材库；内置、只安装不启用，§26.8；未发布的 0.13.0，`released.json` 记的 0.12.8）整体删除，不留兼容。线上装着它，有账号。最后的源码是 `3a0ae365c`（`git show 3a0ae365c:next/plugins/volcengine/manifest.json`），说明书 `PLUGIN-VOLCENGINE-ARK.md` 一并删除（`git show 3a0ae365c:next/docs/PLUGIN-VOLCENGINE-ARK.md`）。前面章节里提到它的句子是当时的记录，不再逐条改；§126 的迁移随它撤回。
 
 ### 128.1 删除了什么
 
@@ -9400,7 +9400,7 @@ ALTER TABLE usage_logs
 
 ## 129. 删除 anthropic 的模型目录（2026-11-20，所有者决定“删掉，测试换探针”；迁移 0120，核心 0.1.304，anthropic 0.4.0）
 
-anthropic 插件自带的模型目录（插件接口 `GET /api/v1/p/anthropic/models`、用户权限 `plugin.anthropic:model_catalog:read`、表 `plg_anthropic.model_catalog` 与建表加种子数据的迁移 `0001_init.sql`）整体删除，不留兼容。网关、价格、账号的模型列表都不读它（模型价格在核心，§17；账号模型与映射在核心，§18），种子数据停在 Fable 5.1，管理员也改不了它。线上装着 anthropic，有这张表。最后的源码是 `1fbf3c470`（`git show 1fbf3c470:next/plugins/anthropic/internal/anthropic/models.go`）。前面章节里提到它的句子是当时的记录，不再逐条改（§90.1 的现状一句已改）。
+anthropic 插件自带的模型目录（插件接口 `GET /api/v1/p/anthropic/models`、用户权限 `plugin.anthropic:model_catalog:read`、表 `plg_anthropic.model_catalog` 与建表加种子数据的迁移 `0001_init.sql`）整体删除，不留兼容。网关、价格、账号的模型列表都不读它（模型价格在核心，§17；账号模型与映射在核心，§18），种子数据停在 Fable 5.1，管理员也改不了它。线上装着 anthropic，有这张表。最后的源码是 `5846aadd3`（`git show 5846aadd3:next/plugins/anthropic/internal/anthropic/models.go`）。前面章节里提到它的句子是当时的记录，不再逐条改（§90.1 的现状一句已改）。
 
 ### 129.1 删除了什么
 
