@@ -14,7 +14,7 @@ import (
 // grant (CONTRACTS §124). A remotehub account behind the mock's proxy: the
 // credit list route reads it with HostService.GetAccount, which writes a
 // plugin.account.read audit row naming no value, and the hub request
-// the plugin describes is sent by the core through the account's proxy. A
+// the plugin describes, sent by the core, tells the hub that proxy. A
 // package still asking for accounts.credentials or accounts.read is refused
 // at upload with the outdated-contract message.
 func TestAC43_PluginAccountContext(t *testing.T) {
@@ -22,7 +22,7 @@ func TestAC43_PluginAccountContext(t *testing.T) {
 	admin := e.Admin()
 	m := e.Mock()
 
-	t.Run("the credits route reads the account and sends through its proxy", func(t *testing.T) {
+	t.Run("the credits route reads the account with its proxy", func(t *testing.T) {
 		e := e.With(t)
 		e.RequireDocker()
 		e.InstallRemoteHub(admin)
@@ -39,8 +39,8 @@ func TestAC43_PluginAccountContext(t *testing.T) {
 			t.Fatalf("credits: %s", r)
 		}
 		calls := callsTo(t, m, mark, "/hub/account/credits")
-		if len(calls) != 1 || !calls[0].Proxied || calls[0].APIKey != token {
-			t.Fatalf("hub requests through the proxy: %+v", calls)
+		if len(calls) != 1 || calls[0].Header(hubProxyHeader) != e.MockInternalURL || calls[0].APIKey != token {
+			t.Fatalf("hub requests with the account's proxy: %+v", calls)
 		}
 
 		rows := e.SQL(fmt.Sprintf(`SELECT user_id IS NULL, detail::text FROM audit_logs WHERE action = 'plugin.account.read' AND target_type = 'account' AND target_id = %s ORDER BY id`, sqlText(itoa(id))))

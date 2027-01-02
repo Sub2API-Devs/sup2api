@@ -3,9 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"net"
 	"net/http"
-	"net/url"
 	"strconv"
 	"time"
 
@@ -55,14 +53,14 @@ func (p *Plugin) asHub(ctx context.Context, path string, body any) (gjson.Result
 		Headers: map[string]string{"authorization": bearer(s.Key), "content-type": "application/json"}}))
 }
 
-// asAccount calls the hub with an account's key, through its proxy.
+// asAccount calls the hub with an account's key and proxy.
 func (p *Plugin) asAccount(ctx context.Context, method, path string, id int64) (gjson.Result, error) {
 	acc, err := p.host.Account(ctx, id)
 	if err != nil {
 		return gjson.Result{}, err
 	}
 	return hubAnswer(pluginsdk.SendAccountRequest(ctx, p.host, &pluginv1.SendAccountRequestRequest{AccountId: id, Method: method,
-		Url: p.settings.Load().BaseURL + path, Headers: map[string]string{"authorization": bearer(accountKey(acc))}}))
+		Url: p.settings.Load().BaseURL + path, Headers: accountHeaders(acc)}))
 }
 
 // status tells what the process was last configured with.
@@ -82,12 +80,8 @@ func (p *Plugin) loginStart(ctx context.Context, req *pluginv1.HTTPRequest) (*pl
 		return fail(err)
 	}
 	body := map[string]any{}
-	if proxy != nil {
-		u := url.URL{Scheme: proxy.GetProtocol(), Host: net.JoinHostPort(proxy.GetHost(), strconv.Itoa(int(proxy.GetPort())))}
-		if proxy.GetUsername() != "" {
-			u.User = url.UserPassword(proxy.GetUsername(), proxy.GetPassword())
-		}
-		body["proxy_url"] = u.String()
+	if u := proxyURL(proxy); u != "" {
+		body["proxy_url"] = u
 	}
 	a, err := p.asHub(ctx, "/hub/login/start", body)
 	if err != nil {

@@ -12,7 +12,7 @@ import (
 // images_edits of the openai platform (answer: "passthrough") beside a
 // stream-only Responses forwards POST /v1/images/generations (JSON and
 // stream) and POST /v1/images/edits (JSON) as they are,
-// through the account's proxy, billing image input and output tokens apart at
+// with the account's proxy for the hub to use, billing image input and output tokens apart at
 // the model's expression price times the group rate. An unpriced image model
 // is refused with 403 model_price_not_configured before any upstream call.
 func TestAC42_HubImages(t *testing.T) {
@@ -65,8 +65,8 @@ func TestAC42_HubImages(t *testing.T) {
 				t.Fatalf("image answer: %s", g.Body)
 			}
 			r := oneMockCall(t, m, mark, k, c.name)
-			if r.Path != c.path || !r.Proxied || r.Header("authorization") != "Bearer "+k || r.Header("x-hub-client-protocol") != "openai.images" {
-				t.Fatalf("%s: upstream %s proxied=%v headers=%s", c.name, r.Path, r.Proxied, r.Headers.Raw)
+			if r.Path != c.path || r.Header(hubProxyHeader) != e.MockInternalURL || r.Header("authorization") != "Bearer "+k || r.Header("x-hub-client-protocol") != "openai.images" {
+				t.Fatalf("%s: upstream %s headers=%s", c.name, r.Path, r.Headers.Raw)
 			}
 			u := e.UsageByRequest(admin, tn.User.UserID, g.RequestID)
 			if u.Get("account_id").Int() != accountID || u.Get("billing_status").String() != "billed" || u.Get("stream").Bool() != c.stream ||

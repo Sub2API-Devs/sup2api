@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
+	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -96,6 +99,29 @@ func accountKey(acc *pluginv1.Account) string {
 	return gjson.Get(acc.GetCredentialsJson(), "account_key").String()
 }
 
+// proxyURL is p as a URL, "" for no proxy.
+func proxyURL(p *pluginv1.AccountProxy) string {
+	if p == nil {
+		return ""
+	}
+	u := url.URL{Scheme: p.GetProtocol(), Host: net.JoinHostPort(p.GetHost(), strconv.Itoa(int(p.GetPort())))}
+	if p.GetUsername() != "" {
+		u.User = url.UserPassword(p.GetUsername(), p.GetPassword())
+	}
+	return u.String()
+}
+
+// accountHeaders are what the hub needs to know of an account: its key and
+// the proxy it goes out through. The core calls a plugin whose only upstream
+// is the one of its settings directly: the proxy is the hub's to use.
+func accountHeaders(acc *pluginv1.Account) map[string]string {
+	h := map[string]string{"authorization": bearer(accountKey(acc))}
+	if p := proxyURL(acc.GetProxy()); p != "" {
+		h["x-hub-proxy-url"] = p
+	}
+	return h
+}
+
 func bearer(key string) string { return "Bearer " + key }
 
 // BuildUpstream sends the request to the hub with the account's key.
@@ -125,8 +151,10 @@ func (p *Plugin) BuildUpstream(_ context.Context, in *pluginv1.ExecuteRequest) (
 	if meta.GetProtocol() != "openai.responses_ws" {
 		u.DefaultHeader("content-type", "application/json")
 	}
-	u.Header("authorization", bearer(accountKey(in.GetAccount()))).
-		DefaultHeader("x-hub-client-protocol", meta.GetClientProtocol()).
+	for k, v := range accountHeaders(in.GetAccount()) {
+		u.Header(k, v)
+	}
+	u.DefaultHeader("x-hub-client-protocol", meta.GetClientProtocol()).
 		DefaultHeader("x-hub-upstream-model", meta.GetModel())
 	return u.Body(in.GetBody()).Model(pluginsdk.RequestModel(in)).Build()
 }
@@ -215,7 +243,7 @@ func (p *Plugin) CheckModelAvailability(ctx context.Context, in *pluginv1.CheckM
 
 func (p *Plugin) BuildQuotaRequest(_ context.Context, in *pluginv1.BuildQuotaRequestRequest) (*pluginv1.BuildQuotaRequestResponse, error) {
 	return &pluginv1.BuildQuotaRequestResponse{Url: p.settings.Load().BaseURL + "/hub/account/usage",
-		Headers: map[string]string{"authorization": bearer(accountKey(in.GetAccount()))}}, nil
+		Headers: accountHeaders(in.GetAccount())}, nil
 }
 
 func (p *Plugin) ParseQuotaResponse(_ context.Context, in *pluginv1.ParseQuotaResponseRequest) (*pluginv1.QuotaResult, error) {

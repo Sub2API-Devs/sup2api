@@ -26,7 +26,7 @@ func hubWSRule(t testing.TB, m *Mock, key string, rule map[string]any, extra map
 }
 
 // hubWSTenant is a group with one remotehub account of key k, optionally
-// behind the mock as its HTTP proxy.
+// with the mock as its HTTP proxy.
 func (e *Env) hubWSTenant(admin *Session, name, k string, proxied bool) *Tenant {
 	e.T.Helper()
 	spec := AccountSpec{PluginKey: RemoteHubPlugin, Type: RemoteHubType, Credentials: hubCreds(k)}
@@ -55,12 +55,12 @@ func eventOf(events []gjson.Result, typ string) (gjson.Result, bool) {
 }
 
 // checkHubHandshake verifies the WebSocket upgrade the plugin described.
-func checkHubHandshake(t testing.TB, r MockRequest, k, model string, proxied bool) {
+func checkHubHandshake(t testing.TB, r MockRequest, k, model string, proxy string) {
 	t.Helper()
-	if r.Method != http.MethodGet || r.Path != "/v1/responses" || r.Proxied != proxied {
-		t.Fatalf("handshake %s %s proxied=%v (want %v)", r.Method, r.Path, r.Proxied, proxied)
+	if r.Method != http.MethodGet || r.Path != "/v1/responses" || r.Proxied {
+		t.Fatalf("handshake %s %s proxied=%v", r.Method, r.Path, r.Proxied)
 	}
-	for name, want := range map[string]string{"authorization": "Bearer " + k, "x-hub-client-protocol": "openai.responses_ws", "x-hub-upstream-model": model} {
+	for name, want := range map[string]string{"authorization": "Bearer " + k, "x-hub-client-protocol": "openai.responses_ws", "x-hub-upstream-model": model, hubProxyHeader: proxy} {
 		if got := r.Header(name); got != want {
 			t.Errorf("handshake %s = %q, want %q", name, got, want)
 		}
@@ -120,7 +120,11 @@ func TestAC45_HubWebSocket(t *testing.T) {
 			if len(handshakes) != 1 || len(turns) != 2 {
 				t.Fatalf("upstream: %d handshakes, %d turns, want 1 and 2", len(handshakes), len(turns))
 			}
-			checkHubHandshake(t, handshakes[0], k, tn.Model, proxied)
+			proxy := ""
+			if proxied {
+				proxy = e.MockInternalURL
+			}
+			checkHubHandshake(t, handshakes[0], k, tn.Model, proxy)
 			for i, r := range turns {
 				b := gjson.Parse(r.Body)
 				if b.Get("type").String() != "response.create" || b.Get("model").String() != tn.Model {
