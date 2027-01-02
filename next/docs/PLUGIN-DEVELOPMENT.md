@@ -1040,5 +1040,9 @@ SDK 版本跟着核心走，补丁版本也可能带不兼容的改动，升级�
 **发布新版本。**
 
 1. 改核心版本号，在仓库根执行 `sh .github/next-ci/next-core-version.sh X.Y.Z`。它把 `main.go`、`Dockerfile`、`build-go.sh` 和各模块 `go.mod` 里的 `runtime-contract` 一起改好；不带参数时只检查是否一致，CI 也跑这项检查。
-2. 把它合到 `Sub2API-Devs/sup2api` 的 `main`。工作流 `sdk-release.yml` 会自动在这个提交上打 `runtime-contract/v<版本>` 和 `sdk/v<版本>` 两个标签，不用手动打。
+2. 把它合到 `Sub2API-Devs/sup2api` 的 `main`。工作流 `sdk-release.yml` 会自动在这个提交上打 `runtime-contract/v<版本>` 和 `sdk/v<版本>` 两个标签，不用手动打，并发布同版本的 npm 包 `@sub2api/sdk`（第 15 节）。
 3. 在仓库外建一个临时模块，按上面的写法引用新版本，确认 `go mod tidy` 和 `go build` 通过。发过的标签不改、不删，有问题就发下一个版本。
+
+## 15. 在仓库外开发插件界面：npm 包 `@sub2api/sdk`
+
+原生界面（`ui/native/`）的组件库、宿主 API、测试辅助和 Vite preset 合成一个 npm 包，插件不用放在 sup2api 仓库里。安装命令和最小的 `tsconfig.json`、`vite.config.ts`、`vitest.config.ts` 见 [`web/packages/sdk/README.md`](../web/packages/sdk/README.md)，约定见 CONTRACTS §23.9。从本仓库搬出去的插件保留 `@sub2api/ui`、`@sub2api/host` 的写法，只改配置。

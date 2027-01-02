@@ -29,7 +29,7 @@
 | `next/grok-cli` | Grok Build 官方客户端传输桥与独立 CLI（Rust，`sub2api-grok-cli`，对齐 `grok-build` 1.0.45 的纯 `rustls` HTTP2/zstd 传输；由独立服务 `next/hubs/grok` 内嵌托管运行，不再随 `grok_build` 插件包分发，CONTRACTS §144、§180） |
 | `next/tools/sub2api-plugin` | 插件 CLI：keygen、build（默认只编本机平台）、pack（一个包只含一个平台：`--platform`；`--shared-only` 先打 `runtimes/` 以外的共享内容，`--shared` 再按平台合包，同一版本各平台包的共享摘要一致；`--all-platforms` 把所有平台打进一个 `<key>-<版本>.s2plugin`，只给内置包和本地市场用；`--require-exec-helpers`）、`compare`（核对同一版本的各平台包）、`platforms`（列出商店平台 linux/amd64、linux/arm64）、sign、verify、index（版本条目带 `artifacts`）、`registry`（含 `add-artifact`：给已发布版本追加平台）、`released-check`、`db diff/check`、`dev`、`manifest`（输出合并 overlay 后的有效清单）、`validate`（不构建就按宿主规则检查清单）、`install`（让核心审查并带批准安装一个包，`--approve`、`--grant`、`--ack-answer-risk`、`--replace-converter`、`--confirm-builtin`、`--verify-code`，CONTRACTS §149） |
 | `next/tools/fpcapture` | 指纹抓包与比对工具（只用于测试，不进镜像）：本地终结 TLS（自签 CA）并转发给 mock，记录 ClientHello（JA3/JA4）、HTTP/1.1 请求头的顺序和大小写、请求体编码、WebSocket 帧，`compare` 逐项比对两份结构化特征；`golden/` 是采集官方 Codex CLI 黄金样本的脚本 |
-| `next/web` | 控制台（Vue 3 + Vite + TS + Pinia + Tailwind），`packages/` 下是共享给插件的 `@sub2api/ui`、`@sub2api/host`、`@sub2api/vite-preset` |
+| `next/web` | 控制台（Vue 3 + Vite + TS + Pinia + Tailwind），`packages/` 下是共享给插件的 `@sub2api/ui`、`@sub2api/host`、`@sub2api/vite-preset`，`packages/sdk` 把它们打成仓库外插件用的 npm 包 `@sub2api/sdk`（CONTRACTS §23.9） |
 | `next/deploy` | 镜像构建脚本、网关托管部署（`gateway/`）、单机栈（`single/`）、e2e 栈、计费压测（`loadtest/`：pgbench、k6、toxiproxy，CONTRACTS §165）、单向发布进行中的发布与回退手册（`rollback/`，发布完成、不能再回退后删除） |
 | `next/e2e` | 验收测试，需要部署好的栈；CI 只编译不运行 |
 | `next/protocol-codec` | 早期为 ccgateway 引入的协议转换库。`next/` 里没有模块 import 它（next CI 仍按普通模块检查它）；但根目录旧版 `backend/` 经 `replace` 依赖它（根目录 `Dockerfile` 也复制它），所以暂不能删（CONVERT-MATRIX.md 开头）。不要在新代码里引用 |
@@ -202,6 +202,7 @@ CI 只跑 `npm ci`、`typecheck`、`test`；`lint` 本地也要跑。
 - 提交说明用英文，格式是 `<范围>: <小写开头的短句>`，范围写模块或包名，多个用逗号分开，例如 `authz: lazy enforcer users, in-place reloads`、`store, billing: ...`、`web(session): ...`、`docs: ...`；发布用 `release 0.1.290: ...`。说清楚改了什么、为什么，不写空泛的 `fix bug`。
 - 推送前先问用户。
 - `Sub2API-Devs/sup2api` 只在用户明确要求时同步。
+- 两个 SDK 与核心同版本，发布方式只有一种：升核心版本 → 合到 `Sub2API-Devs/sup2api` 的 `main` → CI（`sdk-release.yml`，CONTRACTS §23.9）自动发 npm 包 `@sub2api/sdk`，并打 Go SDK 的标签 `runtime-contract/v<版本>`、`sdk/v<版本>`。发出去的版本不能改，也不能重用版本号，所以把升了核心版本的提交推到那个 `main` 前先经用户同意。
 - 发布（核心、网关、插件三条版本线）按 `next/deploy/` 下的手册做：`deploy/gateway/README.md`（发布包与托管升级）、`deploy/gateway/*/README.md`（各环境的部署记录）、`deploy/rollback/<版本>-*.md`（单向迁移的发布与回退）。改核心版本号用 `sh .github/next-ci/next-core-version.sh X.Y.Z`（Go SDK 与核心同版本，CONTRACTS §2）。发布后更新 `CHANGELOG.md`；插件版本变了的，用 `sub2api-plugin registry add-version` 向 touwaeriol/sup2api-plugin 的 `develop` 提 PR 登记（测试通过后由 `develop` 合进 `main` 进入正式频道）。
 
 ## 读代码从哪里开始
