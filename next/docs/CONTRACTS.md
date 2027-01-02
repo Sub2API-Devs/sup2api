@@ -12434,7 +12434,7 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
 - `grok-hub` 的 Go 代码不直接连接 xAI，全部请求经 `internal/bridge` 交给 `sub2api-grok-cli`，没有直连回退（`architecture_guard_test.go`）。
 - CLI 只有两个来源：`GROK_HUB_CLI_BIN` 非空时必须指向存在的普通文件；为空时用 `-tags embedcli` 内嵌的二进制（只支持 linux/amd64）。都没有时启动失败。
 - 内嵌的 CLI 解包到 `<状态目录>/cli/<sha256>/sub2api-grok-cli`。状态目录依次取 `GROK_HUB_STATE_DIR`、`$XDG_STATE_HOME/grok-hub`、`$HOME/.local/state/grok-hub`，所在文件系统必须允许执行。校验、替换和子进程监管与 `codex-hub` 相同（§177.3）。
-- 构建用 `next/hubs/grok/Dockerfile`，上下文是 `next/`；`--target grok-hub-bin` 只导出二进制。
+- 构建用 `next/hubs/grok/Dockerfile`，上下文是仓库根目录；`--target grok-hub-bin` 只导出二进制。
 - `GET /healthz` 返回 `status`、`bridge_healthy`、`db_healthy`、`valkey_healthy`，任何一项不正常时为 503；另有 `revision`（§179.1）。
 
 ### 180.3 客户端身份、请求头与压缩
