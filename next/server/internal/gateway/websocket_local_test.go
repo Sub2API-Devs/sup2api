@@ -8,8 +8,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/coder/websocket"
-
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/sdk/observation"
@@ -123,29 +121,16 @@ func TestWebSocketSwitchedOffSessionReconnectAsksToRestart(t *testing.T) {
 			c.until("error")
 			e.record()
 			waitFor(t, func() bool { return e.wsUp.open.Load() == 0 })
+			gated.awaitUpstreamEnd(c)
 			// What the ending turn itself did to the account (a 401 rule)
 			// is not the reconnect's.
 			e.accounts.mu.Lock()
 			cooledBefore, disabledBefore := len(e.accounts.cooldowns), len(e.accounts.disabled)
 			e.accounts.mu.Unlock()
 			gated.can.Store(false)
-			var err error
-			if end == "connection-limit" {
-				// The session's reader notices the end a moment after the
-				// upstream does, and a turn sent in between fails on its
-				// own. The switch is judged before the message is, so ask
-				// with one that never starts a turn until it has noticed.
-				waitFor(t, func() bool {
-					c.sendRaw("{}")
-					_, err = c.next()
-					return err != nil
-				})
-			} else { // the session itself dropped the connection
-				c.send(create(wsModel, "again"))
-				_, err = c.next()
-			}
-			if code := websocket.CloseStatus(err); code != wsCloseRestart {
-				t.Fatalf("close code %v (%v), want %v", code, err, wsCloseRestart)
+			c.send(create(wsModel, "again"))
+			if code := c.closed(); code != wsCloseRestart {
+				t.Fatalf("close code %v, want %v", code, wsCloseRestart)
 			}
 			e.accounts.mu.Lock()
 			cooldowns, disabled := len(e.accounts.cooldowns)-cooledBefore, len(e.accounts.disabled)-disabledBefore
