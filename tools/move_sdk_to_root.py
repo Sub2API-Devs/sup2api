@@ -42,7 +42,7 @@ MAIN = "next/server/cmd/sub2api/main.go"
 GENERATORS = {"protoc-gen-go": "1.31.0", "protoc-gen-go-grpc": "1.2.0"}
 USE = re.compile(r"^(\s*(?:use )?)\./(sdk|runtime-contract)$", re.M)
 # History: release notes and deployment records name the paths of their time.
-HISTORY = re.compile(r"^(CHANGELOG\.md|next/deploy/gateway/(ovh|ec2pool|clicodeplus)/README\.md)$")
+HISTORY = re.compile(r"^CHANGELOG\.md$")
 
 
 def git(*args):

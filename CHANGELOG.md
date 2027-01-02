@@ -1,6 +1,6 @@
 # 变更记录
 
-记录 next 平台（`next/`）发布到线上的版本，从 2026-11-04 开始，更早的版本见部署记录。日期是北京时间。部署细节、核验和回滚方式见 [OVH 部署记录](next/deploy/gateway/ovh/README.md) 和 [clicodeplus 部署记录](next/deploy/gateway/clicodeplus/README.md)。
+记录 next 平台（`next/`）发布到线上的版本，从 2026-11-04 开始，日期是北京时间。线上的部署细节、核验和回滚过程见内部部署记录，不写在这里。
 
 每次发布在最前面加一节，写清版本、提交和用户能看到的变化。版本有三条线：核心、网关（外壳）、插件（如 moderation）。核心与网关由 tag `core-v<版本>`、`gateway-v<版本>` 触发 GitHub Actions 发布，Release 说明取标题里写着“核心 <版本>”或“网关 <版本>”的那个 `###` 小节，所以打 tag 前先写好这一节（格式见 `next/deploy/gateway/github/README.md`）。
 
@@ -43,7 +43,7 @@
 - ⚠️ **更新已有的检出时**，旧版目录里没有提交的本地文件（如 `backend/config.yaml`、`deploy/.env`）会留在原处，`.gitignore` 仍忽略这些含密钥的配置和数据；确认不再需要后自行删除。
 - README 改为介绍现在的版本。
 
-### 核心 0.3.37（2027-01-01 23:22–23:26 UTC 已在 server 环境上线（ec2pool 尚未升级），尚未晋升 main 发 Release；无核心与插件数据库迁移，多节点升级可走 rolling-v1；插件协议 4、Host API 11 与全部内置插件版本不变）：控制台顶栏常驻全站实时并发 / RPM / TPM
+### 核心 0.3.37（2027-01-01 23:22–23:26 UTC 已在双节点集群上线（单节点环境尚未升级），尚未晋升 main 发 Release；无核心与插件数据库迁移，多节点升级可走 rolling-v1；插件协议 4、Host API 11 与全部内置插件版本不变）：控制台顶栏常驻全站实时并发 / RPM / TPM
 
 - **顶栏显示全站实时用量**（CONTRACTS §66.6）：余额左侧常驻「并发 / RPM / TPM」，任何页面都能看到，与全站仪表盘「性能」卡片共用同一份实时数据，同屏时两处数字同步变化；实时读取失败时两处都显示 `—`，恢复后自动更新。刚打开或刷新仪表盘时，如果概览没带实时计数，卡片先显示近 5 分钟平均值。只有能看全站使用记录（`usage:all:read`）的管理员可见，普通用户和没有这项权限的子管理员看不到。手机窄屏（<768px）不显示也不刷新；标签页切到后台时暂停定时刷新，切回前台后补刷恢复。
 - **新增接口 `GET /api/v1/usage/live`**（`usage:all:read`）：返回 `{"live":{"rpm","tpm","concurrency"}}`。只读 Valkey 里的实时计数，不查使用记录，频繁刷新不增加数据库统计负担；访问密钥可正常读取。计数读取失败时返回 200 并省略 `live`；整个 Valkey 不可用时，控制台登录会话先在鉴权处返回 503，访问密钥仍得到省略 `live` 的 200（顶栏均显示 `—`）。
@@ -59,14 +59,11 @@
 - **被拒的请求不占用另一级的额度**：用户与密钥两级要么都计入，要么都不计入。
 - **迁移 0139**：新增 `users.rpm_limit`、`users.tpm_limit`；`users.max_concurrency` 重新启用，默认值由 5 改为 0。这一列从 2026-10-27 起不再生效，但存量用户大多还留着默认的 5，迁移会先把它们全部清为 0，升级后不会有人突然被限并发。
 
-### 核心内置平台（2027-01-01 已在 server 环境上线（ec2pool 尚未升级），尚未晋升 main 发 Release；无核心与插件数据库迁移，可走 `rolling-v1` 滚动升级；内置插件版本不变）：默认粘性会话规则
+### 核心内置平台（2027-01-01 已在双节点集群上线（单节点环境尚未升级），尚未晋升 main 发 Release；无核心与插件数据库迁移，可走 `rolling-v1` 滚动升级；内置插件版本不变）：默认粘性会话规则
 
 - **核心默认粘性会话规则与 Anthropic → OpenAI `prompt_cache_key` 转换映射**（CONTRACTS §15.5、§169，`CONVERT-MATRIX.md` §9.1 D7）：内置 `openai` 平台规则 `openai-prompt-cache-key` 收敛为 5 项会话级 `keySources`（`body:prompt_cache_key`、`header:session-id`、`header:session_id`、`header:conversation_id`、`header:x-session-id`，不含用户级 `body:user`），`anthropic` 平台规则 `claude-code-session` 在 `body:metadata.user_id` 后补充 `header:x-claude-code-session-id`（未改过的内置规则启动自动同步）；`anthropic.messages` 转 `openai.responses` 或 `openai.chat` 时，若会话缓存 key 为空（如粘性会话关闭或未命中规则），直接将非空 `metadata.user_id` 映射为 `prompt_cache_key`（超过 64 字符取 64 位小写 SHA-256 hex，已有粘性会话 key 时保持粘性值优先）。
-- **`server` 环境按序上线核验（2027-01-01，北京时间 03:32–04:46）**：
-  - 升级前完成 `codex_hub` schema（含旧单二进制、`compose.yml`、`.env`）与 `sup2api` 主库双份 `0600` 备份校验。
-  - 再升级核心（源码 `a0b5bad0e5`，13 个内置插件包逐字节复用原 `0.3.35`），以清单 `bc0d6822…`、计划 `9fcbba15…` 执行双节点 `rolling-v1` 零中断切换（本机与公网 `/readyz` 249/249、247/247 全 `200`），`openai-prompt-cache-key` 自动同步为 5 项键源、`claude-code-session` 补齐 `x-claude-code-session-id`；双节点主从对 `/v1/messages`、`/v1/responses` 及 `anthropic.messages -> openai.responses`（含 `>64` 字符 `metadata.user_id` 与纯 `x-claude-code-session-id` 跨节点连发粘性复用）流式与非流式冒烟 21/21 `200`、`billed`，账本精确闭合，五个容器日志均 `0 ERROR / 0 panic`。
 
-### moderation 0.16.4（2026-12-31 已随核心版本 0.3.35 在 server 与 ec2pool 两套环境上线，尚未晋升 main 发 Release；无核心与插件数据库迁移，可滚动升级；插件协议 4、Host API 11、hostCompat >=0.3.23 <0.4.0 与宿主权限不变）：修复超长文本段缓存死锁及图文混排、后置观察漏缓存
+### moderation 0.16.4（2026-12-31 已随核心版本 0.3.35 在两套线上环境上线，尚未晋升 main 发 Release；无核心与插件数据库迁移，可滚动升级；插件协议 4、Host API 11、hostCompat >=0.3.23 <0.4.0 与宿主权限不变）：修复超长文本段缓存死锁及图文混排、后置观察漏缓存
 
 审核过并通过的内容不再重复送审。审核规则、题表、提示词和第 2 级复审的上下文都没有改动，每轮变化的内容（时间提醒、计费头等）照常送审；已有的通过缓存继续有效。
 
@@ -79,7 +76,7 @@
   - 流程里有 OpenAI 内容审核时，URL 图片本身仍然每次都审（同一地址的内容可能变化），旁边的文本和 base64 图片审过后写入缓存。
 - **后置观察不再重审其他节点审过的内容**：排队的请求在执行前会再查一次共享缓存，以前只要有一段没审过就整个请求重审，现在只送审没审过的部分，审核记录里也只显示这部分文本。流程里既有收图又有不收图的审核器时，没审过的图片仍和同请求的文本一起送审。
 
-### 核心 0.3.35、codex 0.9.10、grok_build 0.4.2 与 antigravity 0.1.2（2026-12-31 已在 server 与 ec2pool 两套环境上线，尚未晋升 main 发 Release；无核心、插件与 Hub 数据库迁移，可走 `rolling-v1` 滚动升级；连同上一节 `moderation` 0.16.4 共 4 个内置插件升补丁版本，其余插件版本不变；插件协议 4、Host API 11 与三个薄插件的 `hostCompat >=0.3.34 <0.4.0` 不变；`codex-hub`、`grok-hub`、`antigravity-hub` 同步更新）：大请求默认 256 MB、在途请求体预算与慢速上传、API 密钥列表实时限速与额度展示、限流计数不因重试出错
+### 核心 0.3.35、codex 0.9.10、grok_build 0.4.2 与 antigravity 0.1.2（2026-12-31 已在两套线上环境上线，尚未晋升 main 发 Release；无核心、插件与 Hub 数据库迁移，可走 `rolling-v1` 滚动升级；连同上一节 `moderation` 0.16.4 共 4 个内置插件升补丁版本，其余插件版本不变；插件协议 4、Host API 11 与三个薄插件的 `hostCompat >=0.3.34 <0.4.0` 不变；`codex-hub`、`grok-hub`、`antigravity-hub` 同步更新）：大请求默认 256 MB、在途请求体预算与慢速上传、API 密钥列表实时限速与额度展示、限流计数不因重试出错
 
 - **新设置“在途请求体总预算”**（`max_inflight_body_mb`，CONTRACTS §111.6）：限制一个节点上全部在途请求的请求体合计，用来防止多个大请求同时到达时耗尽内存（进程实际内存峰值约为请求体的数倍）。默认 0 不限；超出的新请求回 503 并带 `Retry-After: 1`，WebSocket 回错误事件、连接保持。
 - **慢速上传的 WebSocket 大消息不再被心跳切断**（§111.7）：客户端正在发送一个大帧时无法回答 ping，现在只要还收到它的字节就不关闭连接。
@@ -92,33 +89,29 @@
 - **清零已用额度后再退款，不会多出额度**（CONTRACTS §61）：给清零前的账单退款或对账下调时，已用额度最低为 0，以前会变成负数。
 - **同版内置 `moderation` 0.16.3 → 0.16.4 与后续 `0.3.35` 核心粘性规则/转换增量汇总**（供 `core-v0.3.35` Release 说明一并收录，完整细节见上方两节）：
   - **内置 `moderation 0.16.4`**：超长文本先切分为独立子段并逐段缓存、无接收 URL 图片审核器时图文混排请求正常缓存、后置观察仅对未命中共享缓存的片段增量送审。
-- **server 与 ec2pool 两套环境按序上线核验（2026-12-31，北京时间 00:31–00:43）**：源码 `9ba3ce750`（PR #135）。
-  - **server**：清单 `77a7a301…`，计划 `0636590e…`，双节点 `rolling-v1` 零中断（本机与公网 `/readyz` 1542/1542、1210/1210 全 `200`），4 个插件经 rollout `#400`–`#403` 自动升级；`moderation` 开关保持原来的关闭状态。临时密钥 `#233`、`#234`（均已删）双节点流式与非流式 8/8 `200`、`billed`，账本闭合；升级后线上请求 160/160（100%）成功。
-  - **ec2pool**：先把 `sup2api-gw-a` 放宽到内存 `8g`、`4.0` 核、`SUB2API_PLUGIN_MAX_MEMORY_MB=2048`，再以清单 `8ed922cc…`、计划 `4bfbd0f3…` 做 `primary-first-v1`，停服 4.5 秒，4 个插件经 rollout `#103`–`#106` 自动升级。临时密钥 `#120`（已删）双入口流式与非流式 4/4 `200`、`billed`，账本闭合；96/96 账号的 `proxy_enc` 零变化。
-  - 两套环境各自的 `POST …/hub/test` 6/6 `200`、四路 `proxy/test` 4/4 `reachable`，`GET /api/v1/me/api-keys` 的 `live` 实时指标随请求更新，相关容器日志均 `0 ERROR / 0 panic`。
 
-### 核心 0.3.34、codex 0.9.9、grok_build 0.4.1 与 antigravity 0.1.1（2026-12-30 已在 ec2pool 环境上线，server 已于 2026-12-31 直接升至核心 0.3.35，尚未晋升 main 发 Release；无核心与插件数据库迁移，可滚动；`codex-hub`、`grok-hub`、`antigravity-hub` 同步更新，也无迁移；插件协议 4、Host API 11 与宿主权限不变，三个插件的 `hostCompat` 改为 `>=0.3.34 <0.4.0`）：由 Hub 子程序实测代理、代理全路径生效
+### 核心 0.3.34、codex 0.9.9、grok_build 0.4.1 与 antigravity 0.1.1（2026-12-30 已在单节点环境上线，双节点集群已于 2026-12-31 直接升至核心 0.3.35，尚未晋升 main 发 Release；无核心与插件数据库迁移，可滚动；`codex-hub`、`grok-hub`、`antigravity-hub` 同步更新，也无迁移；插件协议 4、Host API 11 与宿主权限不变，三个插件的 `hostCompat` 改为 `>=0.3.34 <0.4.0`）：由 Hub 子程序实测代理、代理全路径生效
 
 - **⚠️ 升级顺序**：所有节点先升级到核心 0.3.34，再升级 `codex` 0.9.9、`grok_build` 0.4.1 与 `antigravity` 0.1.1；核心要回退到 0.3.34 以下时，先把三个插件降回 0.9.8、0.4.0 与 0.1.0。
 - **所有账号类型都能在账号弹窗测试代理**（CONTRACTS §179.7）：已选的代理和新粘贴的代理都有同一个“测试代理”按钮，统一用核心接口 `POST /api/v1/account-types/:plugin_key/:type/proxy/test`。
   - 没有声明 `proxyTest` 的账号类型，由当前网关节点检查出网能力和出口 IP；插件在清单里声明 `accountTypes[].proxyTest: true` 并实现 `PlatformService.TestProxy` 后，改为实测真实上游。
   - 粘贴的地址没有协议头时，由核心依次尝试 `socks5`、`http`、`https`，把找到的协议补进输入框，地址留在输入框里。测试不新建代理记录，保存账号时才查找或新建。
 
-### 核心 0.3.33（2026-12-30 已在 server 环境上线，ec2pool 已随 0.3.34 一并上线，尚未晋升 main 发 Release；无核心数据库迁移，可滚动；界面包 4.6.0、网关仍 0.1.141、插件协议 4、Host API 11、IR 1.1 不变）：流式回答中途的错误处理账号、网关接受表单上传
+### 核心 0.3.33（2026-12-30 已在双节点集群上线，单节点环境已随 0.3.34 一并上线，尚未晋升 main 发 Release；无核心数据库迁移，可滚动；界面包 4.6.0、网关仍 0.1.141、插件协议 4、Host API 11、IR 1.1 不变）：流式回答中途的错误处理账号、网关接受表单上传
 
-- **核心 0.3.32 → 0.3.33**：已在 server 与 ec2pool 上线的 0.3.32 不含以下能力，所以单独升版本。
+- **核心 0.3.32 → 0.3.33**：已在两套线上环境上线的 0.3.32 不含以下能力，所以单独升版本。
 - **流式回答中途的错误也会处理账号**（CONTRACTS §69、§138、§179.3）：200 之后才出现的封禁、验证、额度或限流错误，会立即停用或冷却账号，请求记为失败；以前要等下一次请求失败才处理。`codex`、`grok_build`、`antigravity` 三个平台都生效。
 - **协议转换后的错误保留上游原文**：回答还没开始就失败时，插件能读到上游的错误码、验证链接和重置时间，按 Hub 错误码对应的状态处理账号。
 - **网关端点可以接受文件表单**（CONTRACTS §180）：插件在清单里声明 `request.multipart` 后，`multipart/form-data` 请求体逐字节交给插件，现在用于 `/grok/v1/stt`。声明它的插件必须把 `hostCompat` 下限设为 `>=0.3.33`，否则清单检查不通过；`grok_build` 0.4.0 因此要求先升级核心。
 - **核心发布构建不再编译 Rust**：去掉 `next/Dockerfile` 的 `grok-cli-bins` 阶段和发布流水线里的 QEMU、buildx 步骤，`build-go.sh` 不再读取 `GROK_CLI_BINS_DIR`、`GROK_CLI_BIN`。
 
-### 核心 0.3.32（2026-12-29 已在 server 与 ec2pool 及两套单实例 `codex-hub` 上线，尚未晋升 `main` 发 Release；无核心数据库迁移，可滚动；界面包 4.6.0、网关仍 0.1.141、插件协议 4、Host API 11、IR 1.1 不变）：Anthropic `/v1/messages` `speed: "fast"` 到 OpenAI `service_tier: "priority"` 协议转换映射
+### 核心 0.3.32（2026-12-29 已在两套线上环境及两套单实例 `codex-hub` 上线，尚未晋升 `main` 发 Release；无核心数据库迁移，可滚动；界面包 4.6.0、网关仍 0.1.141、插件协议 4、Host API 11、IR 1.1 不变）：Anthropic `/v1/messages` `speed: "fast"` 到 OpenAI `service_tier: "priority"` 协议转换映射
 
 - **核心 0.3.31 → 0.3.32**（CONTRACTS §178）：
   - **Anthropic `speed` 入站协议转换映射**：`sdk/irconv/canon` 解析 Anthropic `/v1/messages` 请求体时将 `"speed": "fast"` 映射为 IR `service_tier` 参数 `"priority"`，转换到所有 OpenAI 协议上游（`openai.chat`、`openai.responses`，含 `codex`、`openai` API Key、`newapi`/`sub2api` 等；`azure_openai` 照旧由插件侧过滤 `service_tier`，`codex-hub` 按模型能力表门控 `"priority"` 并在模型不支持时返回 400 英文错误）时出站写 `"service_tier": "priority"`；`"speed": "standard"` 或 `null` 不产生参数、不记损失，其他字符串记 `other:speed` 损失，非字符串按标量参数错误拒绝，单独携带 `anthropic-beta: fast-mode-*` 头不触发；同时携带 `service_tier`（`auto` / `standard_only`）时 `"speed": "fast"` 优先且与 JSON 键顺序无关；转往 `gemini.generate` 等非 OpenAI 协议按 `other:speed` 记损失，Anthropic 原生直通不经 IR 不受影响；价格表达式 `param()` 在转换前读客户端原始请求体，`/v1/messages` 快速模式加价可配 `param("speed") == "fast"`。
 - **插件打包工具 `released-check` 修复**：计算源码摘要时重新计入插件通过本地 `replace` 编译进来的嵌套模块（如 modelcheck 的 `third_party/lmfpd`），不再把没有改动的插件误报为已改动；`codex-hub` 这类独立模块仍不计入。
 
-### 核心 0.3.31 与 codex 0.9.6 / codex-hub（2026-12-28～29 已在 server 与 ec2pool 两套环境上线，尚未晋升 main 发 Release；无核心数据库迁移，可滚动；界面包 4.6.0、网关仍 0.1.141、插件协议 4、Host API 11 不变）：插件设置级上游白名单、生命周期直连请求、代理票据解析与外部单客户端反代服务 codex-hub Remote-SSOT 解耦
+### 核心 0.3.31 与 codex 0.9.6 / codex-hub（2026-12-28～29 已在两套线上环境上线，尚未晋升 main 发 Release；无核心数据库迁移，可滚动；界面包 4.6.0、网关仍 0.1.141、插件协议 4、Host API 11 不变）：插件设置级上游白名单、生命周期直连请求、代理票据解析与外部单客户端反代服务 codex-hub Remote-SSOT 解耦
 
 - **核心 0.3.30 → 0.3.31**（CONTRACTS §157.7、§177.1–§177.2）：
   - **清单 `ui.settings.upstreamFields` 与插件设置级上游主机放行**：`manifest.Form`（仅限 `ui.settings`）新增 `upstreamFields`（`sdk/manifest/check/validate.go` `formUpstreamFields` 校验非空去空白顶层键、不重复、不与 `ui.settings.secrets` 重叠，非空时强制 `hostCompat >= 0.3.31`），支持完整 `http(s)://` URL 与裸 `host[:port]` / `[IPv6]:port` 精确主机匹配；核心全出站检查路径（中继、取回、`SendAccountRequest`、`SendPluginRequest`、配额、续期、余额、测试、拉取模型）统一升级为设置级上游感知校验。
@@ -129,11 +122,10 @@
 - **插件**：不在内置清单（`build-go.sh` 的 `BUILTIN_PLUGINS`、`BUILTIN_PLUGINS_INSTALL_ONLY`）里的 5 个插件，已发布的商店包（GitHub Release `plugin-<key>-v<版本>`）仍是 `golang.org/x/net` v0.60.0 构建；它们的 `go.mod`/`go.sum` 已升至 v0.64.0，升补丁版本以便重新打包、登记：azure_openai 0.3.1 → **0.3.2**、bedrock 0.3.1 → **0.3.2**、guard 0.5.0 → **0.5.2**、relay 0.6.1 → **0.6.3**（`0.6.3` 在核心 `0.3.28` 中同步新增 `protocolSwitches` `count_tokens` 开关，`hostCompat` 为 `>=0.3.28 <0.4.0`、`hostUICompat` 为 `^4.6`）、vertex 0.3.1 → **0.3.2**（商店 `index-main`、`index-develop` 里最新分别是 azure_openai 0.3.1、bedrock 0.3.1、relay 0.6.1、vertex 0.3.1；guard 不在索引里，只发过 Release，最新 0.5.0）。azure_openai、bedrock、vertex 3 个插件自身代码、迁移、界面与 `hostCompat`（`>=0.3.0 <0.4.0`）都不变；guardtest 构建随之改为 `0.5.2-test`（e2e `guard.go`）。
 - **`guard` 0.5.2 热路径优化**（合并 `0.5.1` 补丁，`hostCompat` 仍为 `>=0.3.0 <0.4.0`）：`OnEvents` 从逐事件循环执行 SQL 改为单事务批量幂等插入 `processed_events`（`clause.OnConflict` + `clause.Returning{}`）与内存聚合后单次批量累加 `stats_minutely`（最多 2 条 SQL）；基于 `regexp/syntax` 为大小写不敏感 `(?i)` ASCII 正则提供字面量分支 `strings.Index` 与小写 AST RE2 前缀加速（非安全 Unicode 折叠字符自动回退原正则，匹配结果与片段字节偏移 100% 一致）；空规则集跳过请求体转小写分配。
 - **bedrock 随 SDK 带上的变化**：bedrock 的 Converse 路径（非 Claude 模型）用 `sdk/irconv` 的内置 Anthropic 入站解析（`sdk/irconv/canon`），新包会带上 PR #65 的 canon 改动：入站 Anthropic 请求去掉 Claude Code 的 `x-anthropic-billing-header: ` system 块（每次请求都变，转给别的上游会让提示前缀每轮不同）。会话缓存键（`SetSessionCacheKey`）只由核心网关调用，bedrock 不用；OpenAI 构建器里超长 `prompt_cache_key` 取 SHA-256 的改动 bedrock 也用不到。这些都在插件进程内生效，不依赖新的宿主行为，所以 `hostCompat` 不变。其余 SDK 新增（`KVCompareAndSwap`、账号探测）这 5 个插件都没有调用。
-- **发布**：合进 `main` 后 `plugin-release.yml` 发 Release `plugin-azure_openai-v0.3.2`、`plugin-bedrock-v0.3.2`、`plugin-guard-v0.5.2`、`plugin-relay-v0.6.3`、`plugin-vertex-v0.3.2`，再向 sup2api-plugin 的 `develop` 登记（guard 照旧不登记）。
 
 ## 2026-12-25
 
-### 核心 0.3.30（2026-12-25，server 集群 + ec2pool 集群上线；`5c0a72238c`；无迁移，server 双节点 rolling-v1 零中断、ec2pool 单节点 primary-first-v1；内置插件 codex 0.8.11、modelcheck 0.3.8，界面包 4.6.0、网关仍 0.1.141、插件协议 4、Host API 11 不变）：单客户端特征全链路收敛、内置粘性规则去模型维度与单账号串行探测
+### 核心 0.3.30（2026-12-25，双节点集群 + 单节点环境上线；`5c0a72238c`；无迁移，双节点集群 rolling-v1 零中断、单节点环境 primary-first-v1；内置插件 codex 0.8.11、modelcheck 0.3.8，界面包 4.6.0、网关仍 0.1.141、插件协议 4、Host API 11 不变）：单客户端特征全链路收敛、内置粘性规则去模型维度与单账号串行探测
 
 #### 内置粘性规则与账号测试应答排空
 
@@ -144,13 +136,9 @@
 
 - **`modelcheck` 0.3.7 → 0.3.8**（无迁移，`hostCompat` 仍为 `>=0.3.24 <0.4.0`）：引入带引用计数自动回收的按 `account_id` 容量 1 信号量 `accountGate` 与槽内顺序探测（排队期间一旦跨过 `stopAt` 截止排空窗或 `runEnding` 即刻无损早退并交由 `ContinueAfter` 新一轮继续），确保本节点批处理与交互式探测在同一 `account_id` 上任意时刻在途探测严格 `<= 1`（消除单账号多模型/多轮补发并发风暴，不同账号之间保持完整并发）；净化 5 语 Ikale 指纹挑战模板中易触发推理模型安全分类器 `400 invalid_prompt` 拒绝的敏感措辞，保持挑战字符长度与 `[1, 355]` 数学指纹分布不变。
 
-#### 构建、上线核验与回退
-
-- **回退**：无迁移，`codex 0.8.11`（`hostCompat: >=0.3.21 <0.4.0`）与 `modelcheck 0.3.8`（`hostCompat: >=0.3.24 <0.4.0`）均兼容 `0.3.29` 且 KV/表结构向后兼容；如需单退插件可执行 `POST /api/v1/plugins/{codex,modelcheck}/upgrade` 分别切回 `0.8.10` / `0.3.7`（零中断），如需回退核心，server 可直接用 `own-0.3.29` 清单 `6d95ae30e0c65bb8378bf9e5050aeb61507254f489d27bf10c091baf1e7ebc1d` 建 `rolling-v1` 反向计划（零中断），ec2pool 可直接用 `own-0.3.29` 清单 `e0cb4ae95a64ce68f36f544ef0f712487dd4ea8a7281d0627446a876faddea6b` 建 `primary-first-v1` 反向计划，均无需恢复数据库备份。
-
 ## 2026-12-24
 
-### 核心 0.3.29（2026-12-24，server 集群 + ec2pool 集群上线；`23662ca004`；无迁移，server 双节点 rolling-v1 零中断、ec2pool 单节点 primary-first-v1；内置插件不变，界面包 4.6.0、网关仍 0.1.141、插件协议 4、Host API 11 不变）：账号准入通过后才写会话绑定、换号后被限流拒绝不盖掉前次错误及统一 HTTP/原生 WebSocket 收尾
+### 核心 0.3.29（2026-12-24，双节点集群 + 单节点环境上线；`23662ca004`；无迁移，双节点集群 rolling-v1 零中断、单节点环境 primary-first-v1；内置插件不变，界面包 4.6.0、网关仍 0.1.141、插件协议 4、Host API 11 不变）：账号准入通过后才写会话绑定、换号后被限流拒绝不盖掉前次错误及统一 HTTP/原生 WebSocket 收尾
 
 #### 网关：账号准入通过后才写会话绑定
 
@@ -167,14 +155,7 @@
 - 选号期间（含限流准入）客户端离开，使用记录统一记为 499 客户端取消，不再记成 503 或 429。
 - 原生 WebSocket 首轮被 `gateway.attempt` 钩子拒绝时，撤回本请求刚写的会话绑定，与 HTTP 一致（CONTRACTS §85）；握手途中客户端离开时保留绑定，也与 HTTP 一致（PR #107）。
 
-#### 构建、上线核验与回退
-
-- **构建与门禁核验**：develop `23662ca004`（PR #107 合并提交，合入 PR #105 `89a5676c58` 与 PR #106 `288f3fda56`；GitHub Actions `next CI` `#51586394268` 与 `Security Scan` `#51586394230` 全绿）。两集群本机容器化构建产出的 `bin/sub2api`（`2a074d6768fbce17653f5d8bf27ac62efbe54357adcea1aea0bae72ecec9bb0b`）与 `bin/sub2api-plugin`（`e95f1847b43f39fce885edda1740fbe96ade31757f06809d31548eb0dfbf6373`）逐字节一致；前端 `typecheck` + `build`、真实 PostgreSQL 16 全量 `./internal/gateway/...`、`./internal/core`、`./internal/store/gormguard` `CGO_ENABLED=1 go test -race`（零 SKIP）、`released-check --strict`（`index-main`、`index-develop`）、17 个第一方插件 `sub2api-plugin validate`（`HOST-VALIDATE-17-OK`）与 12 个复用内置包 `verify` 全部通过；schema `f94f2c7216fdfa85ac68fbd509ec39cf632e18d41e2a3f6fbb19d4e567d32c64`（138 条）不变，`strategy: rolling`。
-- **server 集群 rolling-v1 零中断上线**（北京时间 22:04–22:14，`sup2api-ccp` + `sup2api-1`）：升级前在线备份 `before-0.3.29-20261224T135738Z.dump`（488,199,987 字节，0600，`pg_restore --list` 927 条，sha256 `cb88c6fa4d3bc29e6fcf59b06fbc6f67a35280829a0f5f032f9adbf4f6d8b1a3`）；12 个内置 `.s2plugin` 逐字节复用 `own-0.3.28`（`COMPARE-REUSED-12-OK`，`trust.pub` `fcb98208…7b08`），清单 **`6d95ae30e0c65bb8378bf9e5050aeb61507254f489d27bf10c091baf1e7ebc1d`**（release `core-v0.3.29`，bundle `1dbfcbc8d9c84397c19719aa59567a226b07865f8bc3706c03626bb744e6f20f`）。预检 `rolling-v1` 零阻断（expected_revision 677，new-api 渠道 392 未动），计划 `3135960826338c8ba5898d758c344b11`（`22:05:07.9–22:06:07.0`）先切 `sup2api-ccp`、后切 `sup2api-1`，本机 `3130`（265/265）与公网 `api.prophey.ai`（208/208）`/readyz` 全程 `200` **中断 0 秒**。两节点核心 **0.3.29**、网关 `0.1.141`，10 个启用插件全部 `active`、`restarts: 0`，`DB-INVARIANTS-IDENTICAL`、`FP-IDENTICAL`、`BILLING-SETTINGS-IDENTICAL`、`CODEX-SETTINGS-IDENTICAL`、`AUTHURL-ORDER-OK`；分组 22（`gpt-5.6-sol` `/v1/responses`，`codex@0.8.10`）临时密钥（`#215`，已删 `204`）双节点流式与非流式 4/4 `200`、`billed`（分组 9 `#214` 已删 `204`，第三方上游升级前既有的 `502` 准确记 `free`；用户余额差值 `1.66696304` 与账本扣减精确相等，`503 billing busy` 0），线上 `openai.responses`（55/56）与 `openai.chat`（3/3）正常，`429 = 0`、`401 = 0`，新增事件死信 0 条、`audit_logs` 后台刷屏 0 条，两节点日志均 `ERROR 0`、`panic 0`。
-- **ec2pool 集群 primary-first-v1 上线**（北京时间 22:07–22:08，`32.191.20.99` Caddy 反代至内网 `10.60.1.7:18080` 单节点 `node-a`）：升级前在线备份 `sup2api-pre-0.3.29-20261224T135749Z.dump`（234,878,499 字节，0600，`pg_restore --list` 819 行 / `TABLE DATA` 117 条，sha256 `0bd28d687fa73cffcc96f8ceef0fcad3453ad9ab11907bd6330d425366fc6c81`）；12 个内置 `.s2plugin` 逐字节复用 `own-0.3.28`（`COMPARE-REUSED-12-OK`，`trust.pub` `2214b9b9…03ad`），清单 **`e0cb4ae95a64ce68f36f544ef0f712487dd4ea8a7281d0627446a876faddea6b`**（release `core-v0.3.29`，bundle `b2eb9d124729b1efb906ff21aac1df6075f02d8cb86359f2ef76647e08048a19`）。预检 `primary-first-v1` 零阻断（revision 80 → 82），计划 `556d40bcea69e5edea8c856d2be48cf7`（`22:07:33.9–22:07:49.4`），本机 `18080` 与公网 `https://sup2api.32.191.20.99.sslip.io` `/readyz` 停服窗口约 **7.6 秒**（`22:07:41.7–22:07:49.3` 本机 / `22:07:41.6–22:07:49.2` 公网）。切换后核心 **0.3.29**，7 个启用插件全部 `active`、`restarts: 0`，`DB-INVARIANTS-IDENTICAL`（73 条非空额度窗口原样保留）、`AUTHURL-ORDER-OK`；分组 1 `gpt-6.3-astra` 临时密钥（`#112`，已删 `204`）双入口流式与非流式 `/v1/responses` 4/4 `200`、`billed`（`codex@0.8.10`，账本 `#1932557`–`#1932560` 与余额差值 `0.00121600` 精确相等），`5xx = 0`、`429 = 0`、`401 = 0`、`499 = 0`，新增事件死信 0 条、`audit_logs` 后台刷屏 0 条，日志 `ERROR 0`、`panic 0`。
-- **回退**：无迁移、内置插件版本未变，server 可直接用 `own-0.3.28` 清单 `23b3d8bf94d4e360cde4d4fc18ed529afa0e882759edca4ca443a693ed270da3` 建 `rolling-v1` 反向计划（零中断）；ec2pool 可直接用 `own-0.3.28` 清单 `7a241ac9f93cbe045a94626ca5244f379811c4e30140ba82da56913910ef9472` 建 `primary-first-v1` 反向计划，均无需恢复数据库备份。
-
-### 核心 0.3.28（2026-12-24，server 集群 + ec2pool 集群上线；`feac0b10f4`；无迁移，server 双节点 rolling-v1 零中断、ec2pool 单节点 primary-first-v1；内置插件 anthropic 0.6.4、newapi 0.3.2、sub2api 0.3.2、codex 0.8.10 及 ec2pool 同步 dynweight 0.9.3，商店插件 relay 0.6.3 待合 main 发布；界面包 4.6.0，网关仍 0.1.141，插件协议 4、Host API 11 不变）：解绑前现查与缓存放行先复核、计数开关改为清单 `protocolSwitches` 声明及 codex 0.8.10
+### 核心 0.3.28（2026-12-24，双节点集群 + 单节点环境上线；`feac0b10f4`；无迁移，双节点集群 rolling-v1 零中断、单节点环境 primary-first-v1；内置插件 anthropic 0.6.4、newapi 0.3.2、sub2api 0.3.2、codex 0.8.10 及单节点环境同步 dynweight 0.9.3，商店插件 relay 0.6.3 待合 main 发布；界面包 4.6.0，网关仍 0.1.141，插件协议 4、Host API 11 不变）：解绑前现查与缓存放行先复核、计数开关改为清单 `protocolSwitches` 声明及 codex 0.8.10
 
 #### “支持 count_tokens”开关扩展到 New API、Sub2API 和中转账号
 
@@ -188,11 +169,7 @@
 - 修复会话绑定可能被过期的“账号不可用”结论误删、并误报 429/502 的问题；解绑前一律现查，且 `preparePool` 首轮已现查确认不可用时直接解绑并复用该结论，不再重复发起第二次实时 RPC（CONTRACTS §18.2）。
 - 由 200 毫秒可用性缓存放行的账号，改为在选号循环内、计入尝试次数和写会话绑定之前先实时复核一次：不可用时驱逐本请求旧可用性条目并直接试下一个候选（保留最早 `Retry-After`，且池级预检仍有候选时不误把缓存复核拒绝覆盖为全池 429），不再用掉唯一一次尝试，也不会把会话留在刚被拒绝的账号上。HTTP 与原生 WebSocket 首轮一致（CONTRACTS §44.7）。
 
-#### 构建、上线核验与回退
-
-- **回退**：无迁移；因 `anthropic 0.6.4`（及未启用的 `newapi 0.3.2`、`sub2api 0.3.2`）声明 `hostCompat: >=0.3.28 <0.4.0`（`codex 0.8.10` 仍兼容 `>=0.3.21 <0.4.0`），如需回退核心，server 先执行 `POST /api/v1/plugins/anthropic/upgrade {"version":"0.6.3"}` 再用 `own-0.3.27` 清单 `1e47a433b79415677ad17934065920a41286751a8d4d149998474431a45dcdea` 建 `rolling-v1` 反向计划（零中断）；ec2pool 若需退回 `0.3.26`，先按 CONTRACTS §176.4 清理可能保存的 `count_tokens` 账号设置键并执行 `POST /api/v1/plugins/anthropic/upgrade {"version":"0.6.2"}`，再用 `own-0.3.26` 清单 `c271079633d78a4523a17a6bdd383308dfa7693f03ab94387dd2948b752d1fc1` 建 `primary-first-v1` 反向计划，均无需恢复数据库备份。
-
-### 核心 0.3.27（2026-12-24，server 集群上线；`efacd367d0`；无迁移，server 双节点 rolling-v1 零中断；内置插件 anthropic 0.6.3、codex 0.8.9、dynweight 0.9.3，网关仍 0.1.141，插件协议 4、Host API 11 不变）：网关粘性命中单账号快路径与大请求准入估算字节上界快路径、Anthropic 账号 `count_tokens` 开关及 codex/dynweight 热路径优化
+### 核心 0.3.27（2026-12-24，双节点集群上线；`efacd367d0`；无迁移，双节点集群 rolling-v1 零中断；内置插件 anthropic 0.6.3、codex 0.8.9、dynweight 0.9.3，网关仍 0.1.141，插件协议 4、Host API 11 不变）：网关粘性命中单账号快路径与大请求准入估算字节上界快路径、Anthropic 账号 `count_tokens` 开关及 codex/dynweight 热路径优化
 
 #### 网关调度与大请求准入快路径，以及内置插件 codex 0.8.9、dynweight 0.9.3
 
@@ -206,18 +183,13 @@
 
 - **Anthropic 账号 `count_tokens` 开关**（CONTRACTS §110.2、§176，`anthropic` 0.6.3，`hostCompat` 仍为 `>=0.3.0 <0.4.0`）：`apikey` 账号类型 `settingsFields` 与 `AnthropicKeyForm` 新增布尔开关 `count_tokens`（新建与未配置的存量账号默认均为 `true`）。接入未实现 `/v1/messages/count_tokens` 的第三方 Anthropic 兼容端点时可关闭该开关：关闭后不影响 `/v1/messages`，客户端 `/v1/messages/count_tokens` 请求在选号阶段按 `protocol_closed` 跳过该账号并照常按优先级与权重调度至同分组其他支持 `count_tokens` 的账号（组内无任何可用账号时返回 404）；账号与分组的 `served_protocols` 同步反映该开关状态。
 
-#### 构建、上线核验与回退
-
-- **server 集群 rolling-v1 零中断上线**（北京时间 12:41–12:48，`sup2api-ccp` + `sup2api-1`，仅 server 集群，ec2pool 未动）：升级前在线备份 `before-0.3.27-20261224T043229Z.dump`（441,650,417 字节，`pg_restore --list` 927 条，sha256 `671458d79d35fd9255d398bbf4db9039f3db6c52cd3a72e37e59b91262d7447e`）；清单 **`1e47a433b79415677ad17934065920a41286751a8d4d149998474431a45dcdea`**（release `core-v0.3.27`，bundle `88462c9cbc193649635ca025022effddf94139d929387d9f98059b32f032d827`）。预检 `rolling-v1` 零阻断（expected_revision 673，new-api 渠道 392 未动），计划 `d1c438be9d8179f94ac1c0a72e871140`（`12:41:19.8–12:46:25.7`）先切 `sup2api-ccp`、无损排空 `sup2api-1` 在途流后切换，本机 `3130`（1250/1250）与公网 `api.prophey.ai`（981/981）`/readyz` 全程 `200` **中断 0 秒**；内置同步（rollout `#379`–`#381`）自动将两节点升至 **anthropic 0.6.3**、**codex 0.8.9**、**dynweight 0.9.3**。两节点核心 **0.3.27**、网关 `0.1.141`，10 个启用插件（含市场安装的 `vertex 0.3.2`）全部 `active`、`restarts: 0`，`DB-INVARIANTS-IDENTICAL`、`FP-IDENTICAL`、`BILLING-SETTINGS-IDENTICAL`、`CODEX-SETTINGS-IDENTICAL`、`AUTHURL-ORDER-OK`；分组 9（`claude-haiku-5-5` `/v1/messages`，`anthropic@0.6.3`）与分组 22（`gpt-5.6-sol` `/v1/responses`，`codex@0.8.9`）临时密钥（`#210`、`#211`，已删 `204`）双节点流式与非流式共 8 次全部 `200`、`billed`（账本与余额扣减精确相等，`503 billing busy` 0），期间 211 次线上真实请求 `5xx = 0`、`429 = 0`、`401 = 0`、`499 = 0`（主力 `api_key 118` `72/72` `100.00%`），新增事件死信 0 条、`audit_logs` 后台刷屏 0 条，日志 `ERROR 0`、`panic 0`。
-- **回退**：无迁移，三个新内置插件 `hostCompat` 下限均兼容 `0.3.26`；如需单退插件可执行 `POST /api/v1/plugins/{anthropic,codex,dynweight}/upgrade` 分别降回 `0.6.2`/`0.8.8`/`0.9.2`，或用 `own-0.3.26` 清单 `b18b3ae4db51959fb862e2acf2e45b697720867b6eafb0154d86842558ca9813` 建 `rolling-v1` 反向计划（零中断，无需恢复数据库备份）。
-
 ## 2026-12-23
 
-### 核心 0.3.26（2026-12-23，server 集群 + ec2pool 集群上线；`d2e32b1ef0`；无迁移，server 双节点 rolling-v1 零中断、ec2pool 单节点 primary-first-v1；网关仍 0.1.141，内置插件版本与协议 4、Host API 11 不变）：跨节点先来先得并发排队、大分组节点内共享限流与冷却读取、同号重试无位置按策略换号及原生 WebSocket 准入 503 对齐
+### 核心 0.3.26（2026-12-23，双节点集群 + 单节点环境上线；`d2e32b1ef0`；无迁移，双节点集群 rolling-v1 零中断、单节点环境 primary-first-v1；网关仍 0.1.141，内置插件版本与协议 4、Host API 11 不变）：跨节点先来先得并发排队、大分组节点内共享限流与冷却读取、同号重试无位置按策略换号及原生 WebSocket 准入 503 对齐
 
 #### 网关：重试拿不到原账号时按策略换号，WebSocket 限流状态读不到时返回 503
 
-- 失败策略安排了原账号重试，但轮到时该账号并发已满、到了限流上限或已冷却停用的，之前直接把错误返回给客户端，有别的空闲账号也不试；现在按策略的下一步换号。策略不允许换号，或请求带 `previous_response_id` 时，返回原账号的上游错误，不再被改成 429（讨论串 #106，CONTRACTS §69）。
+- 失败策略安排了原账号重试，但轮到时该账号并发已满、到了限流上限或已冷却停用的，之前直接把错误返回给客户端，有别的空闲账号也不试；现在按策略的下一步换号。策略不允许换号，或请求带 `previous_response_id` 时，返回原账号的上游错误，不再被改成 429（CONTRACTS §69）。
 - 原生 WebSocket 首轮读不到限流状态时，之前会逐个账号试一遍再返回 429；现在与 HTTP 一样立即返回 503，不换号。已建立连接的后续轮次照常等待，等满仍读不到时返回 503，不再是 429。握手失败后先退回预占的 token 再重试；分组里没有能服务该端点的账号类型时返回 404（CONTRACTS §18.1、§71.3）。
 - 绑定账号重试后再换号时，调度插件和均衡负载之前只看到原账号，插件排除（权重 0）的账号仍可能被选中；现在换号时才计算，看到全部候选（CONTRACTS §24.3）。
 - 使用记录：发布了失败策略时，失败后换下的账号也列为“尝试失败”；绑定账号失败后由别的账号服务的请求不再记为粘性命中；实际服务的账号不再同时列为“失败策略限定”而跳过；因读不到账号或限流状态而结束的请求也记下粘性规则，并退回本请求写的绑定。
@@ -225,7 +197,7 @@
 
 #### 网关：同一节点的请求共用账号用量和冷却的读取
 
-- 选号要读全组账号的冷却和 RPM/TPM/会话用量，之前每个请求各读一遍，账号越多开销越大。现在同一节点的并发请求共用一次读取，最多用到 200 毫秒前的状态，过期就等新值（讨论串 #104，CONTRACTS §167.7）。并发、限流和排队顺序仍由 Redis 脚本实时判断，不会超上限；请求间隔超过 200 毫秒时选号结果和以前一样。
+- 选号要读全组账号的冷却和 RPM/TPM/会话用量，之前每个请求各读一遍，账号越多开销越大。现在同一节点的并发请求共用一次读取，最多用到 200 毫秒前的状态，过期就等新值（CONTRACTS §167.7）。并发、限流和排队顺序仍由 Redis 脚本实时判断，不会超上限；请求间隔超过 200 毫秒时选号结果和以前一样。
 - 本节点设置或解除的冷却立即生效；别的节点设置的冷却最多晚 200 毫秒知道，可能多撞一次上游错误，再照常换号。账号会话数满时，已占名额的会话照常放行。控制台和统计的读数不变。
 - 共用的旧状态只决定先试谁：因限流返回 429、或解除会话绑定之前，先按最新状态再判一次（同时来的请求合用一次读取）。冷却一结束账号立即可选，刚结束冷却的绑定账号继续服务它的会话；TPM 预占结算成小用量后，下一个请求立即可用。确认时只认自己发起之后的读取，更早的读取失败不影响它。
 - 账号会话数都满时，带会话标识的新请求不再各自重读全部账号的计数，只在拒绝前批量问一次自己是否已占名额（CONTRACTS §71.3）。没有绑定、但名额还在某个满账号上的会话，先试别的账号，都不行时才用那个账号。
@@ -236,21 +208,21 @@
 
 #### 网关：粘性绑定读不到不再当成新会话
 
-- 读会话绑定去掉单独的 200 毫秒时限，改由 Redis 客户端自带的超时和重试决定；仍读不到时返回 503，不换号、绑定不变，不论有没有配置失败策略（此前没有配置时会当成新会话换到别的账号）。等待中客户端断开记为客户端取消。HTTP 与 WebSocket 相同（CONTRACTS §15.5，讨论串 #104）。
+- 读会话绑定去掉单独的 200 毫秒时限，改由 Redis 客户端自带的超时和重试决定；仍读不到时返回 503，不换号、绑定不变，不论有没有配置失败策略（此前没有配置时会当成新会话换到别的账号）。等待中客户端断开记为客户端取消。HTTP 与 WebSocket 相同（CONTRACTS §15.5）。
 
 #### 网关：新会话不再绑在拒绝了它的账号上
 
-- 新会话选中账号时就写入绑定；账号随后因限流拒绝它、请求改由别的账号服务时，绑定之前仍留在拒绝它的账号上，之后的请求在 `stick` 规则下可能 429，在 `failover` 规则下每次都溢出。现在准入被拒或出错时撤回本请求刚写的绑定，会话绑到实际服务它的账号；原来就有的绑定不变。绑定账号刚到限流上限、准入时才被拒绝的，`stick` 规则返回 429，不再换到别的账号；换号服务的 WebSocket 请求不再记为粘性命中。HTTP 与 WebSocket 相同（CONTRACTS §18.1，讨论串 #104）。
+- 新会话选中账号时就写入绑定；账号随后因限流拒绝它、请求改由别的账号服务时，绑定之前仍留在拒绝它的账号上，之后的请求在 `stick` 规则下可能 429，在 `failover` 规则下每次都溢出。现在准入被拒或出错时撤回本请求刚写的绑定，会话绑到实际服务它的账号；原来就有的绑定不变。绑定账号刚到限流上限、准入时才被拒绝的，`stick` 规则返回 429，不再换到别的账号；换号服务的 WebSocket 请求不再记为粘性命中。HTTP 与 WebSocket 相同（CONTRACTS §18.1）。
 
 #### 网关：满的账号直接跳过，不再逐个去占位
 
-- 账号大量占满时，之前每个请求要对满的账号逐个占位，5000 个全满就要 5000 次往返。现在第一次占位被拒后读一次在用数（同一节点的请求共用，最多旧 200 毫秒），已知满的跳过；都满时用最新的在用数再确认一轮，才返回 429，所以刚空出来的名额不会被漏掉（讨论串 #104，CONTRACTS §18.2、§167.7）。5000 个账号全满时，一次拒绝从约 5003 次往返、约 190 毫秒降到约 6 次、约 13 毫秒（本机）。第一次占位就成功的请求不多读。
+- 账号大量占满时，之前每个请求要对满的账号逐个占位，5000 个全满就要 5000 次往返。现在第一次占位被拒后读一次在用数（同一节点的请求共用，最多旧 200 毫秒），已知满的跳过；都满时用最新的在用数再确认一轮，才返回 429，所以刚空出来的名额不会被漏掉（CONTRACTS §18.2、§167.7）。5000 个账号全满时，一次拒绝从约 5003 次往返、约 190 毫秒降到约 6 次、约 13 毫秒（本机）。第一次占位就成功的请求不多读。
 - 有人排队的账号名单也由同一节点的请求共用。能不能用、排队顺序仍由占位脚本判断，不会超上限，也不会插队；调度记录里跳过的原因仍是“并发已满”；实际服务请求的账号不再同时记为因限流或并发满被跳过。打开兜底排队时按最新名单选目标，别的节点刚排满一个账号时不会误报 429。
 - 在用数的读法改为批量计数，结果不变；控制台、统计和 API Key 列表的读数不共用。
 
 #### 网关：每个请求少几次 Redis 往返
 
-- 限流的准入、结算、读用量、退回会话改由脚本自己取 Redis 时间，不再先单独取一次，每个操作少一次往返；准入时余额只读一次，估算前后的两次判断用同一个值；账号统计只发脚本摘要，不再每条都发约 2KB 的脚本原文，Valkey 重启后自动补载，不丢也不重复计（讨论串 #104，CONTRACTS §68.3、§25.8）。限额、透支规则、拒绝条件和错误码不变。
+- 限流的准入、结算、读用量、退回会话改由脚本自己取 Redis 时间，不再先单独取一次，每个操作少一次往返；准入时余额只读一次，估算前后的两次判断用同一个值；账号统计只发脚本摘要，不再每条都发约 2KB 的脚本原文，Valkey 重启后自动补载，不丢也不重复计（CONTRACTS §68.3、§25.8）。限额、透支规则、拒绝条件和错误码不变。
 - 压测脚本 `stack.sh` 可用 `VALKEY_ARGS` 给 Valkey 加启动参数，压测文档写明为何不用开 `io-threads`；默认部署不变。
 
 #### 网关：账号排队跨节点先来先得，粘性请求排不上直接 429
@@ -263,90 +235,62 @@
 
 - 账号全满时，没有粘性绑定的请求（含带会话标识、还没绑定账号的新会话首个请求）默认不再排队，立即返回 429；已绑定账号的粘性请求照旧排队等绑定账号（2026-12-22 用户决定，CONTRACTS §78.5）。网关设置 `queue_fallback_max_waiting` 默认 100 → **0**、`queue_fallback_wait_seconds` 默认 30 → **0**；兜底排队的代码和设置保留，两项都设成大于 0 即可打开。粘性排队上限默认 8（代码早已是 8，文档与控制台初始值从 3 改正），最长等待 120 秒不变。无迁移；已保存过网关设置的部署沿用库里存的值，要关闭兜底排队需在控制台把两项改成 0。
 
-#### 构建、上线核验与回退
-
-- **构建与门禁核验**：develop `d2e32b1ef0`（PR #100、#101、#102、#103 合并提交，GitHub Actions `next CI` 与 `Security Scan` 12/12 全绿）。两集群本机容器化构建产出的 `bin/sub2api`（`42cc2358b1f0802959e913315dc88abbd8b2099d409eba52eb5dc772d533bc19`）与 `bin/sub2api-plugin`（`83dd05cde7b1b4a53500667fe35ae5b05d71e92ebfb4b578858a0d980b5332a0`）逐字节一致；核心全量 Linux `CGO_ENABLED=1 go test -race`（连 PostgreSQL 16 零 SKIP）、前端 `typecheck` + `build`、17 个第一方插件 `sub2api-plugin validate`（`HOST-VALIDATE-OK`）与 12 个已签名内置包 `verify` 全部通过；schema `f94f2c7216fdfa85ac68fbd509ec39cf632e18d41e2a3f6fbb19d4e567d32c64`（138 条）不变，`strategy: rolling`。
-- **server 集群 rolling-v1 零中断上线**（北京时间 22:19–22:24，`sup2api-ccp` + `sup2api-1`）：升级前在线备份 `before-0.3.26-20261223T141709Z.dump`（434,514,703 字节，`pg_restore --list` 927 条，sha256 `38d87fa54860411b3939210ca1e33f344581ef5bb0213d2e2861bd840d1c7043`）；12 个内置 `.s2plugin` 逐字节复用 `codex-0.8.8` bundle `015775fc…`（`COMPARE-OK` 仅 `bin/sub2api` 与 `bin/sub2api-plugin` 变化，`trust.pub` `fcb98208…7b08`），清单 **`b18b3ae4db51959fb862e2acf2e45b697720867b6eafb0154d86842558ca9813`**（release `core-v0.3.26`，bundle `58830ac6768bb9aeb7cfce2495eb6bc988bc8a6238c1e64e270088d224c54668`）。预检 `rolling-v1` 零阻断（expected_revision 671，new-api 渠道 392 未动），计划 `10a78a240fcd2c4459f6a66965d4d1ed`（`22:19:33.0–22:22:50.3`）先切 `sup2api-ccp`、无损排空 `sup2api-1` 5 条在途流后切换，本机 `3130`（817/817）与公网 `api.prophey.ai`（641/641）`/readyz` 全程 `200` **中断 0 秒**；两节点核心 **0.3.26**、10 个启用插件（含 `codex 0.8.8` 与市场安装的 `vertex 0.3.2`）全部 `active`、`restarts: 0`，`FP-IDENTICAL`、`BILLING-SETTINGS-IDENTICAL`、`CODEX-SETTINGS-IDENTICAL`、`PLUGINS-DB-IDENTICAL`；分组 9（`claude-haiku-5-5` `/v1/messages`）与分组 22（`gpt-5.6-sol` `/v1/responses`）临时密钥（`#206`、`#207`，已删 `204`）双节点流式与非流式共 8 次全部 `200`、`billed`（账本与余额差值精确相等），期间 58 次线上请求 `5xx = 0`、`429 = 0`、`499 = 0`，日志 `ERROR 0`、`panic 0`。
-- **ec2pool 集群 primary-first-v1 上线**（北京时间 22:40–22:44，`32.191.20.99` Caddy 反代至内网 `10.60.1.7:18080` 单节点 `node-a`）：升级前在线备份 `sup2api-pre-0.3.26-20261223T143947Z.dump`（233,616,802 字节，`pg_restore --list` 819 条 / `TABLE DATA` 117 条，sha256 `cbfc15841ffdfa19ab72cf35ec8388eff6b1f8e05f53cd90a07490a737a4f157`）；11 个内置包复用 `own-0.3.25` bundle `d9290ead…` 并合入线上 `codex-0.8.8.s2plugin`（`0f85bcea…5398`，`sup2api-ec2pool-2026` 签名，`trust.pub` `2214b9b9…03ad`，`COMPARE-OK`），清单 **`c271079633d78a4523a17a6bdd383308dfa7693f03ab94387dd2948b752d1fc1`**（release `core-v0.3.26`，bundle `79ea7996cb3e940c42e116a860e88d4b754d5c6931971c5b3d0d2f9d3ac4d322`）。预检 `primary-first-v1` 零阻断（revision 76 → 78），计划 `912b5d03da9fbfbf7ed203250b6b4cf7`（`22:42:03.0–22:42:18.0`），本机 `18080` 与公网 `https://sup2api.32.191.20.99.sslip.io` `/readyz` 停服窗口约 **7.5 秒**（`22:42:10.0–22:42:17.6`）；切换后核心 **0.3.26**，7 个启用插件（含 `codex 0.8.8`）全部 `active`、`restarts: 0`，`DB-INVARIANTS-IDENTICAL`（72 条非空额度窗口原样保留）；分组 1 `gpt-6.3-astra` 临时密钥（`#110`，已删 `204`）双入口流式与非流式 `/v1/responses` 4 次及随后 12 次真实请求全部 `200`、`billed`，新增事件死信 0 条、`audit_logs` 后台刷屏 0 条，日志 `ERROR 0`、`panic 0`。
-- **回退**：无迁移、插件版本未变，server 可用 `codex-0.8.8` 清单 `0a19ef23117f99d2f5c398476a5ee1c241bb5b8afcf30547039bc8a062484d0b` 建 `rolling-v1` 反向计划（零中断）；ec2pool 可用 `0.3.25` 清单 `c186df2a8fc97850b66d7b5b78ac8740b2b3f9f585940cd3cacdb4f136c8b754` 建 `primary-first-v1` 反向计划（已装 `codex 0.8.8` 保持不变），均无需恢复数据库备份。
-
 ## 2026-12-22
 
-### 核心 0.3.25 与内置插件 codex 0.8.7（2026-12-22，ec2pool 集群 + server 集群上线；`7e3b7f0a48`；核心迁移 `0138_account_quota_keep_on_renewal.sql`，按 primary-first-v1 发布，不能滚动；网关仍 0.1.141，插件协议 4、Host API 11 不变）
+### 核心 0.3.25 与内置插件 codex 0.8.7（2026-12-22，单节点环境 + 双节点集群上线；`7e3b7f0a48`；核心迁移 `0138_account_quota_keep_on_renewal.sql`，按 primary-first-v1 发布，不能滚动；网关仍 0.1.141，插件协议 4、Host API 11 不变）
 
 - **刷新令牌后额度不再消失**（CONTRACTS §44.1、§175.1）：续期令牌、改账号设置、改代理时保留已有的额度窗口，只作废进行中的旧查询。管理员保存了不同的凭证，或账号换了类型时，才清空额度。已经清空的额度不会自动恢复，要等下一次流量或手动刷新用量。
 - **编辑账号时没改凭证，不再当成换了凭证**（CONTRACTS §175.5）：账号更新事件和审计只在凭证内容真的变了时记 `credentials`，改名之类的修改不会再让插件清掉套餐和重置次数；只改了上游地址等设置时记 `settings`。
 - **测试账号、检测模型、刷新用量时自动刷新令牌**（CONTRACTS §175.2）：上游回 401 且账号类型支持刷新时，核心先刷新令牌，再用新令牌重试一次，不用再手动点“刷新令牌”；停用的账号也一样。刷新失败或重试后仍是 401 时照原样报错。只记录最后一次结果，检测的总时限不变。
-- **ec2pool 集群上线**（北京时间 16:28–16:31，`10.60.1.7` 单节点 `node-a`）：升级前在线备份 `sup2api-pre-0.3.25-20261222T082824Z.dump`（226,751,364 字节，`pg_restore --list` 813 条 / `TABLE DATA` 117 条，sha256 `c5fe3ba45837355e573fa54edd4c83b653a86bf196b2e3bbe58054091fddb5fd`）；`sup2api-ec2pool-2026` 签名打包 `codex-0.8.7.s2plugin`（`faec6abd988f35e537d4d69df2f7148f5a40649e11c6c0993328a67ff4e5ee38`），其余 11 个内置包逐字节复用 `own-0.3.24`（`COMPARE-OK`），清单 **`c186df2a8fc97850b66d7b5b78ac8740b2b3f9f585940cd3cacdb4f136c8b754`**（bundle `d9290ead50bf9234bad7b8ab51696d2c15a9a5dae632801daf12dfd7883293f5`）。预检 `primary-first-v1` 零阻断（expected_revision 74），计划 `0d7b4eb0f18450665d2a3cbb39fe30ee`（`16:29:14.6–16:29:29.1`），本机 `18080` 与公网 `https://sup2api.32.191.20.99.sslip.io` `/readyz` 停服窗口约 **7.6 秒**（`16:29:21.6–16:29:29.2`）；内置同步（rollout `#88`）将 `codex` 自 `0.8.6` 升至 **0.8.7**，7 个启用插件全部 `active`、`restarts: 0`，`schema_migrations` 138 条且 `invalidate_account_quota_identity()` 新触发器生效，存量 70 条非空额度窗口、账号状态与系统设置前后逐字节一致（`DB-INVARIANTS-IDENTICAL`），`/p/codex/subscription/summary` 与 `/p/codex/reset-credits/summary` 返回 `200`，切换后即刻承载 106 次真实请求（105 次 `200`、5xx `0`），新增死信 0 条，日志 `ERROR 0`、`panic 0`。
-- **server 集群上线**（北京时间 16:34–16:45，`sup2api-ccp` + `sup2api-1`）：升级前在线备份 `before-0.3.25-20261222T083424Z.dump`（426,178,110 字节，`pg_restore --list` 942 条，sha256 `ea926e13793e70e30f8061d7e2edd3ac8d71b4f74e029303ec07b76a49cbc064`）；`sup2api-plugins-2026` 签名打包 `codex-0.8.7.s2plugin`（`d88e61798de97aeadb2c2e9209f5a607d6cb261b35412346d6a8a5f6151ceb79`），其余 11 个内置包逐字节复用 `codex-0.8.6` bundle（`COMPARE-OK`），清单 **`fad8e52e752355bdccc02fff7c5738c86bf094b8c8b618eeae555e39963adce7`**（bundle `a76fe8c70f298f53f96f6156c7df82e4a691e8ce7ee57a1a25ee8a4913af9c77`）。切换前临时暂停 new-api 渠道 392；预检 `primary-first-v1` 零阻断（expected_revision 667），计划 `928e9397e567ca1724a258c530ea106e`（`16:37:16.6–16:42:14.2`）先无损排空 `sup2api-ccp` 在途长流并停机转发，随后主节点 `sup2api-1` 停机执行迁移 `0138` 并启动 `0.3.25`（本机 `3130` 停服约 **8.2 秒** `16:41:39.7–16:41:47.9`，公网 `api.prophey.ai` 约 **9.3 秒** `16:41:42.7–16:41:52.0`），内置同步（rollout `#376`）将两节点升至 **codex 0.8.7** 后即刻恢复渠道 392（`status=1`、26 项 `enabled=true`）。核验：两节点核心 `0.3.25`、9 个启用插件全部 `active`、`restarts: 0`，`FP-IDENTICAL`、`CODEX-SETTINGS-IDENTICAL`、`BILLING-SETTINGS-IDENTICAL`、`DB-INVARIANTS-IDENTICAL`（存量 119 条非空额度窗口原样保留），`AUTHURL-ORDER-OK`；对从未写过套餐缓存的存量停用 codex 账号（`#135`–`#138`）调用 `POST /api/v1/p/codex/subscription/summary` 当场从已存凭证自动补读出 `plan: pro` 与 `active_until`（不请求上游）；分组 9 临时密钥经两节点各发流式与非流式 `/v1/messages` 共 4 次全部 `200`、`billed`（临时密钥已删），主力 `api_key 118` 恢复后 `100.00%`（7/7），新增事件死信 0 条，两节点（`sup2api-1` 与 `sup2api-ccp`）日志均 `ERROR 0`、`panic 0`。
-- **升级与回退**（CONTRACTS §175.3）：已执行核心迁移 `0138`（schema 已推进至 `f94f2c72…`），网关预检拒绝跨 schema 直接回退到 `0.3.24`，优先修复前进；如需单退插件可执行 `POST /api/v1/plugins/codex/upgrade {"version":"0.8.6"}`（`hostCompat` `>=0.3.21 <0.4.0` 兼容 `0.3.25`），极端情况下整体回退须停节点、用上述升级前 `pg_dump` 备份恢复数据库后 `redeploy` 回 `0.3.24` 清单（丢备份后数据，未演练）。
+- **升级与回退**（CONTRACTS §175.3）：已执行核心迁移 `0138`（schema 已推进至 `f94f2c72…`），网关预检拒绝跨 schema 直接回退到 `0.3.24`，优先修复前进；如需单退插件可执行 `POST /api/v1/plugins/codex/upgrade {"version":"0.8.6"}`（`hostCompat` `>=0.3.21 <0.4.0` 兼容 `0.3.25`），整体回退只能停节点、用升级前的备份恢复数据库后 `redeploy` 回 `0.3.24`（会丢备份之后的数据）。
 
 ## 2026-12-21
 
-### 核心 0.3.24 与内置插件 modelcheck 0.3.7（2026-12-21，server 集群 + ec2pool 集群同步上线；`365e62c649`；核心无迁移，插件迁移 `0005_probes.sql`；server 双节点 rolling-v1 零中断，ec2pool 自 0.3.22 primary-first-v1 同步带上 0.3.23 的 UI SDK 4.4.0 / moderation 0.16.3 / dynweight 0.9.2；UI SDK 4.5.0，网关仍 0.1.141，插件协议 4、Host API 11 不变）
+### 核心 0.3.24 与内置插件 modelcheck 0.3.7（2026-12-21，双节点集群 + 单节点环境同步上线；`365e62c649`；核心无迁移，插件迁移 `0005_probes.sql`；双节点集群 rolling-v1 零中断，单节点环境自 0.3.22 primary-first-v1 同步带上 0.3.23 的 UI SDK 4.4.0 / moderation 0.16.3 / dynweight 0.9.2；UI SDK 4.5.0，网关仍 0.1.141，插件协议 4、Host API 11 不变）
 
 - **UI SDK 4.5.0 账号行操作原生弹窗扩展点**（CONTRACTS §23.3、§174）：`manifest.AccountAction`（`ui.accountActions`）新增可选 `component` 字段，账号列表单行菜单点击时直接挂载插件注册的原生弹窗组件（传入 `{ open, account }`），多选批量栏继续走声明的 `POST` `route` 批量入队，核心保持对具体插件零耦合。`@sub2api/ui`、`@sub2api/host`、`@sub2api/vite-preset` 与 `HOST_UI_VERSION` 升至 `4.5.0`（向下兼容 `^4.0`–`^4.4` 插件）。
 - **单账号交互式模型检测弹窗 `ModelCheckModal`**（CONTRACTS §164.16）：对标账号「模型测试」弹窗，由 `modelcheck` 插件基于核心 `accounts.probe` Go SDK 与 `@sub2api/ui` 原生组件实现。在账号列表单行点击「立即检测模型」（或账号详情「模型检测」页签点击「交互式检测」）直接弹出交互窗口，支持搜索与补充自定义模型、最多 3 模型并发实时探测、跨节点轮询与单行/全局随时停止（集群广播取消上游在途探测）、Top-3 校准置信度与「部分匹配」展示、展开查看 3 道指纹挑战题耗时/数字统计/折叠回答原文；不受后台分组规则或总开关限制，纯诊断不触发自动停用（命中后台规则的模型同步刷新列表指纹徽标与历史明细），后台定时巡检与多选批量队列保持原样不变。
 - **发起模型检测免二次确认、定向空入队明确报错与列表徽标自动刷新**（CONTRACTS §23.3、§164.16）：移除 `modelcheck` 发起检测的二次确认弹窗；定向账号调用 `POST /run` 无可入队项时返回 `400` 明确双语原因；控制台对返回 `{ queued }` 的异步插件操作如实提示“已加入后台队列（N 项）”，且账号列表行内徽标在 `running > 0` 时每 10 秒自动刷新。
-- **server 集群上线**（北京时间 21:45–21:53，`sup2api-ccp` + `sup2api-1`）：升级前在线备份 `before-0.3.24-20261221T134351Z.dump`（420,042,008 字节，`pg_restore --list` 934 条，sha256 `2688d51662932841bad7ac8e9834e89b7f5dcd4f18cb1ae932005c00cd7ae9c1`）；本机构建 `stage/own-0.3.24/`，`bin/sub2api` `03869d3e312ead1906274739c5306ff60580943493f9b771b9e2e96c730966c0`、`bin/sub2api-plugin` `26c58cb107dcdf8fa441c537890814fbf2ec6e7326aba07140fb4d0b31db5528`，11 个未变内置插件包（含 `codex-0.8.3` `64c9777c…`、`dynweight-0.9.2`、`moderation-0.16.3`）逐字节复用 `stage/codex-0.8.3`，新打包 `modelcheck-0.3.7.s2plugin`（`f3d9ad5e132c238df489288c344ae793a97cd502927036444dc4a96c79f70918`，内容摘要 `1ed835d5f499937748c1dd8241a4c80449ad6e4107b98fe47822dd310c103f48`，`sup2api-plugins-2026` 签名；24 个插件二进制均嵌 `x/net v0.64.0`，17 个第一方包离线 `HOST-VALIDATE-OK`），清单 **`4bb42a93f2f1efe780fc86c9448413cfdfd090e2da662276a5b6085ce307ae6a`**（bundle `69ff9e3c58ed51b368c98f28e8e27552decb6a63d64d457a14c3be8096f69bd8`，rolling，schema `71bd11c3…ed240d` 不变）。预检 `rolling-v1` 零阻断（revision 661 → 663），计划 `3c71587c0dc7c30a2c6327e43c03dc85`（`21:45:38.1–21:53:03.4`）先切 `sup2api-ccp`、无损排空 `sup2api-1` 约 20 条在途流后切换，本机 `3130`（1806/1806）与公网 `api.prophey.ai`（1417/1417）`/readyz` 全程 200 **中断 0 秒**；内置同步自动执行 `0005_probes.sql` 并将两节点升至 `modelcheck 0.3.7`，两节点核心 `0.3.24`、9 个启用插件全部 `active`、`restarts: 0`，各项配置与账号状态前后一致，日志 `ERROR 0`、`panic 0`。
-- **ec2pool 集群上线**（北京时间 21:47–21:49，`32.191.20.99` Caddy 反代至内网 `10.60.1.7:18080`，`https://sup2api.32.191.20.99.sslip.io`）：升级前在线备份 `sup2api-pre-0.3.24-20261221T134716Z.dump`（223,054,643 字节，`pg_restore --list` 805 条 / `TABLE DATA` 116 条，sha256 `de4bef2c23d093dfc213a88779bddb0ea3209742b421e0e84586504325d46018`）；在 `ec2pool`（`stage/own-0.3.24/`）构建与 server 逐字节一致的 `bin/sub2api`（`03869d3e…`）与 `bin/sub2api-plugin`（`26c58cb1…`），复用 `own-0.3.22` 的 8 个未变包及 `stage/codex-0.8.3` 的 `codex-0.8.3.s2plugin`（`4585b1e5…`），新打包 `modelcheck-0.3.7.s2plugin`（`2ceb4bf93d2b2881a7c3373834979a4fb12f5277a7ca51914ac31b1701a79304`）、`dynweight-0.9.2.s2plugin`（`7ee70a153cdecd440f54f8425f6a8983e2dc62431ca0821c5d0c88ced96be90b`）、`moderation-0.16.3.s2plugin`（`6ddbebb82c194f096cb6d0688bedba5dc9fc5e5fe591bd45949d5099080d9663`）（`sup2api-ec2pool-2026` 签名，24 个二进制均嵌 `x/net v0.64.0`，17 个第一方包离线 `HOST-VALIDATE-OK`），清单 **`e0ea44a88c8aae400dbdc736a349ee48a6d7524e5823d338b9ebd989682fda87`**（bundle `03a46576445237ff4424ec990a08954a959e10ed5da3fcf155651e0c04a6e2dd`，rolling，schema `71bd11c3…ed240d` 不变）。预检 `primary-first-v1` 零阻断（revision 72 → 74），计划 `78e88bd7d1924af342ebf61ba2f0cc2a`（`21:48:06.7–21:48:22.2`）停服窗口约 **7.6 秒**；切换后核心 **`0.3.24`**，7 个启用插件全部 `active`（anthropic 0.6.2、`codex 0.8.3`、gemini 0.6.2、grok_build 0.3.3、`modelcheck 0.3.7`、`moderation 0.16.3`、openai 0.7.3）且 `restarts: 0`，存量账号与配置前后逐字节一致（`DB-INVARIANTS-IDENTICAL`），日志 `ERROR 0`、`panic 0`。
 
-### 核心 0.3.23 与内置插件 modelcheck 0.3.6、dynweight 0.9.2、moderation 0.16.3（2026-12-21；无迁移，可滚动；UI SDK 4.4.0，插件协议 4、Host API 11 不变；server 集群先行上线，ec2pool 随核心 0.3.24 同步合入）
+### 核心 0.3.23 与内置插件 modelcheck 0.3.6、dynweight 0.9.2、moderation 0.16.3（2026-12-21；无迁移，可滚动；UI SDK 4.4.0，插件协议 4、Host API 11 不变；双节点集群先行上线，单节点环境随核心 0.3.24 同步合入）
 
 - **UI SDK 4.4.0 表格筛选条件与分页 URL 双向同步**（CONTRACTS §23.8、§173）：`@sub2api/host` 新增 `useUrlState(defaults, opts)` 并为 `useList` 扩展 `url?: boolean | ListUrlOptions`（首次请求前同步从 URL 水合筛选条件与页码/每页条数，默认值自动省略保持干净 URL，只增删本表自己的 query 参数、保留同路由无关参数，浏览器前进/后退自动还原重载）。**只有翻页走 `router.push`**（浏览器后退回到上一页），筛选变化、改每页条数、越界页自动退回末页都走 `router.replace`（连续输入不堆叠历史记录）；同一时刻多个表格的写入合并成一次导航，同路由其他代码改无关参数（如剥离跳入用的 `?account=`、切 `?tab=`）不会回滚表格状态；控制台同一页面只改 query 时不再滚回页首。`page_size` 上限从 500 改为 200（`MAX_PAGE_SIZE`，与核心和插件 SDK 的分页上限一致），页码越过末页时自动退到末页（主站与插件共用）。新增辅助导出 `urlInt`、`urlId`、`urlEnum`（URL 参数校验）、`useDraftFilters`（“下拉即查、搜索框提交才查”的草稿表单）、`peekHost`，以及类型 `UrlStateOptions<T>`、`ListUrlOptions<F>`；`parse` 改为增量覆盖（空串也会传入，返回 `undefined` 表示拒绝，未返回的键走内置转型）。`@sub2api/ui` 弹层外壳 `OverlaySurface` 从 `@sub2api/host` 导入 `URL_SCOPE_KEY`，自动隔离弹窗/抽屉内嵌表格；`SResourcePage` 新增可选 `url` 属性。
 - **控制台全量表格 URL 化**：控制台 `useList` 默认开启 URL 同步，覆盖账号、账号分组、用户分组、代理、用户、我的 API Key、模型价格、优惠码、兑换码、充值订单、我的充值订单、余额流水、我的余额流水（`ledger_` 前缀）、本地发布者（`local_` 前缀，发布者管理页的页签同步到 `?tab=`）与三种视角的用量明细，并通过 `useUrlState` 覆盖用量概览、已安装插件、插件市场、后台任务、审计日志（插件详情页的审计页签用 `audit_` 前缀；页码越过末页时同样以 `replace` 退到末页）、可用模型、价格同步预览与协议与转换页面；刷新页面或分享链接即可保留全部筛选与分页状态。
 - **内置插件表格同步接入**：`modelcheck` 0.3.5 → **0.3.6**（检测结果表筛选与分页；账号搜索框改为回车或点“搜索”才查询并回到第 1 页，打字过程不再发请求；从账号页跳入的账号筛选不再被回滚，清除后不残留）、`dynweight` 0.9.1 → **0.9.2**（有效权重 `status_` 与权重事件 `events_` 筛选及分页，账号跳入与“查看事件”的筛选切页签后保留，升级夹具同步为 `0.9.3-test`）、`moderation` 0.16.2 → **0.16.3**（审核记录、观察名单 `watch_`、审核方案 `schemes_` 与审核流程 `flows_` 筛选及分页；审核记录选“全部结果”后刷新仍是全部结果，地址里的非法排序与用户 ID 被忽略），清单均声明 `hostCompat: ">=0.3.23 <0.4.0"`、`hostUICompat: "^4.4"`。
-- **核验**：两节点核心 `0.3.23`、网关 `0.1.141`，`bin/sub2api` 与构建一致，9 个启用插件全部 `active`、`restarts: 0`（anthropic 0.6.2、codex 0.8.2、**dynweight 0.9.2**、gemini 0.6.2、grok_build 0.3.3、mailer 0.3.1、**modelcheck 0.3.6**、**moderation 0.16.3**、openai 0.7.3）；失败策略、codex 设置、计费设置、moderation（保持 `enabled=false`）与 modelcheck 配置/verifiers 前后逐项一致；分组 9 临时密钥 `#200`（`claude-haiku-5-5`）经两节点各发一次流式与非流式 `/v1/messages`，4 次全部 `200`、`billed`，余额扣减与 billed 记录合计精确相等，密钥已删（`204`，无残留）；双节点 >35 分钟日志 `ERROR 0`、`panic 0`，`circuit breaker`、`billing_unavailable`、`gave_up`、helper `warning:` 均为 0，Valkey 无 `billing:breaker`；双端 19 条带查询参数的全站 URL 化控制台与插件路由及 11 个 JS/CSS 资源包全部 `200`，宿主共享块导出 `useUrlState`、`useList`、`useDraftFilters`、`urlInt`、`urlId`、`urlEnum`、`peekHost`，`GET /api/v1/ui/plugins` 中 3 个升版插件均声明 `host_ui_compat: "^4.4"`，其 UI 4.4 包与配套分页筛选接口全部 `200`。
-- **观察**：升级前 30 分钟（北京时间 20:01:50–20:31:50）352 次、成功 96.02%，切换期（20:31:50–20:36:10）55 次、90.91%，升级后 30 分钟（20:36:10–21:06:10）366 次、93.72%。主力 `api_key 118`（new-api 渠道 392，`anthropic.messages`）升级前 **`99.40%`**（330/332）→ 切换期 **`100.00%`**（49/49）→ 升级后 **`99.08%`**（324/327），24 小时累计 99.64%（55,530/55,728）；两段的 5xx 构成一致，都是升级前就有的问题：分组 22（17 个 codex 账号均被管理员停用）的 `503 no available account` 11 → 13 次与零星上游响应头超时 `502` 2 → 3 次；`429`、overloaded、`401`、`499`、记账 pending/failed、自动停用均为 0。
-- **回退**：无迁移，可零中断滚动；因 3 个升版插件声明 `hostCompat: ">=0.3.23 <0.4.0"`，须先经 `POST /api/v1/plugins/{dynweight,modelcheck,moderation}/upgrade` 分别降回 `0.9.1`/`0.3.5`/`0.16.2`，两节点均 `active` 后再用 0.3.22 清单 `fdb13e31…5dfe1` 预检并跑反向 `rolling-v1`，无需恢复数据库备份。
-- **未做（当时）**：ec2pool 当时仍为核心 0.3.22（后于 12-21 随核心 0.3.24 一并升级；从跳板 `ec2pool` 登录 `10.60.1.7` 仍 `Permission denied (publickey)`，待公钥补齐后在 ec2pool 本机构建清单以 `primary-first-v1` 升级）；没有晋升 `main`、没有发插件 Release、没有向 sup2api-plugin 登记新版本。
 
 ## 2026-12-20
 
-### 核心 0.3.22（2026-12-20，server 集群 + ec2pool 集群同步上线）：新建账号切换认证方式保留基本信息；代理支持部分掩码密码展示、查看与复制（`ec69f5db3`；无迁移，12 个内置插件包全部原样复用；server 双节点 rolling-v1 零中断，ec2pool 单节点 primary-first-v1；网关仍 0.1.141；插件协议 4、Host API 11 不变）
+### 核心 0.3.22（2026-12-20，双节点集群 + 单节点环境同步上线）：新建账号切换认证方式保留基本信息；代理支持部分掩码密码展示、查看与复制（`ec69f5db3`；无迁移，12 个内置插件包全部原样复用；双节点集群 rolling-v1 零中断，单节点环境 primary-first-v1；网关仍 0.1.141；插件协议 4、Host API 11 不变）
 
 - **新建账号切换认证方式保留基本信息**（CONTRACTS §41.3、§110.9）：修复同一 `creationGroup` 内切换认证方式（如 Codex 设备码 ↔ Codex）时清空上方已填账号名称、账号分组以及已选/粘贴代理的问题。
 - **代理部分掩码密码与查看、复制体验优化**（CONTRACTS §15.4、§21.5、§96.1、§96.3）：`GET /proxies`、`GET /proxies/:id` 新增不可逆部分掩码字段 `password_masked`（短密码全掩码 `"****"`，较长密码保留首尾 1–3 位便于区分同入口 `host:port` 下的不同代理账号）；`GET /lookup/proxies` 支持按主机、代理用户名、出口 IP 搜索，并在候选摘要返回 `protocol://[user[:password_masked]@]host:port`（无认证不显示多余占位，有出口 IP 时附带显示）。账号编辑弹窗与详情抽屉在关联可见代理时直接展示上述代理串与出口 IP，支持一键「复制」及（有密码且具 `proxy:manage` 权限时经 `POST /proxies/:id/reveal-url` 二次验证）「查看 / 隐藏」完整代理串；代理管理列表认证列同步展示部分掩码密码。
-- **ec2pool 集群上线**（北京时间 03:41–03:47，`32.191.20.99` Caddy 反代至内网 `10.60.1.7:18080`，`https://sup2api.32.191.20.99.sslip.io`）：升级前在线备份 `sup2api-pre-0.3.22-20261219T194104Z.dump`（213,308,443 字节，`pg_restore --list` 805 条 / `TABLE DATA` 116 条，sha256 `13eeb65180b5c462db2afc15f4cfd6589e6644625acb023c084f97ad62b38291`）；在 `ec2pool`（`stage/own-0.3.22/`）构建 `bin/sub2api` `0d71fd3159b75fb6ff054404d87f06f21398182c3ba123fce9c687625e559a09`（与 server 逐字节一致），12 个内置包全部逐字节复用线上已由 `sup2api-ec2pool-2026` 签名原包（含 `codex 0.8.2` `98fe7496…`、`modelcheck 0.3.5` `49c9cbb9…`），17 个第一方包离线 `HOST-VALIDATE-OK`，清单 **`2851aa55bac2f1396f6c211ea1c6e7d3e84bb40cd64c02c03daf780983b5db18`**（bundle `a5b446da57f9920db8da1515b83f445fc55f6281c48068d856118b0872ec05aa`，rolling，schema `71bd11c3…ed240d` 不变）。预检 `primary-first-v1` 零阻断（revision 70 → 72），计划 `9281998973f7836bf214bf632f0db6b9`（`03:41:51.5–03:42:06.0`）停服窗口约 **7.6 秒**；切换后核心 `0.3.22`、7 个启用插件全部 `active`、存量账号与配置前后逐字节一致（`DB-STATE-IDENTICAL`），日志 `ERROR 0`、`panic 0`，`GET /api/v1/proxies` 与 `GET /api/v1/lookup/proxies`（含 `#176`）实测返回部分掩码代理串且无多余“无认证”占位。
 
 ## 2026-12-19
 
-### modelcheck 0.3.5（2026-12-19，server 集群 + ec2pool 集群零停机升级）：缺样题槽最多并发补发 3 次、`1/3` 或 `2/3` 有效样本按最高排名模型判定并显式提示“部分匹配”（`dbe0ef33d`；核心保持 0.3.21，`hostCompat` 仍为 `>=0.3.15 <0.4.0`）
+### modelcheck 0.3.5（2026-12-19，双节点集群 + 单节点环境零停机升级）：缺样题槽最多并发补发 3 次、`1/3` 或 `2/3` 有效样本按最高排名模型判定并显式提示“部分匹配”（`dbe0ef33d`；核心保持 0.3.21，`hostCompat` 仍为 `>=0.3.15 <0.4.0`）
 
 - **缺样并发补发与部分匹配兜底判定**（CONTRACTS §164.15）：
   - **并发补发最多 3 次**：首轮并发发出 3 道题后，仅对未得到有效回答（`!Accepted`）且错误可重试（超时、`408`/`429`/`5xx`/`529`、上游过载/限流、`incomplete_answer`/`invalid_answer` 等；永久性 `4xx` 如 `400`/`401`/`403` 与宿主调用失败不重试）且剩余运行预算 ≥35 秒的槽位重新生成新题并发补发，最多补发 3 次（单槽最多 4 次尝试），凑满 3 条有效回答即停；每槽历次尝试均完整记入 `Sample.Attempts`，单次检测运行锁窗口相应放宽至 `13m30s`。
   - **部分样本按第一名模型判定 + UI“部分匹配”提示**：补发结束后若凑满 3 条有效回答仍按校准置信度 ≥75% 判定；若仅剩 `1/3` 或 `2/3` 条有效回答（`probability_status: "uncalibrated"`，`top_probability: 0`），直接按有效样本排名第一的候选模型与声明模型比对判定 `matched` 或 `mismatched`（仅 `0/3` 有效回答且曾有探测到达上游时为 `insufficient`），自动停用原因注明 `on <n>/3 partial samples`，检测结果表、账号详情“模型检测”标签页及账号列表内联徽章均显式展示警告徽标 `部分匹配 n/3`（`Partial n/3`）及无校准置信度说明。
-- **两套集群零中断上线与 ec2pool 实测验证**（北京时间 23:40–23:55）：
-  - `ec2pool`（`10.60.1.7`）构建 `modelcheck-0.3.5.s2plugin`（`49c9cbb9df9fb96517855d08aeb350b6b625bf2f39bddf575dd77ca5da9542c5`，双架构 `bin/plugin` `8cae23d9…` / `e7695cec…` 均嵌 `x/net v0.64.0`，`sup2api-ec2pool-2026` 签名，12 个内置包 `HOST-VALIDATE-OK`），经管理 API 上传审批并执行 `POST /api/v1/plugins/modelcheck/upgrade {"version":"0.3.5"}`（rollout #81），`node-a` 核心 0.3.21 零停机热切换至 `modelcheck 0.3.5`（`state: active`、`restarts: 0`、`ERROR: 0`、本机与公网 `/readyz` `200`）；随后对 0.3.4 下因单题超时处于 `insufficient` 的 14 个在线账号重测 `gpt-6.3-astra`，其中 12 个经并发补发凑满 `3/3` 有效样本校准判定 `mismatched`（`gpt-5.6-luna` `99.9%–100.0%`），2 个（`#59`、`#94`）补发后以 `2/3` 部分匹配兜底判定 `mismatched`（`gpt-5.6-luna`），14 个降智账号已全部停用；
-  - `server` 双节点集群（`sup2api-ccp` + `sup2api-1`）Linux `go test -race` 与前端 Vitest 单测全过，打包 `modelcheck-0.3.5.s2plugin`（`c75d454431ee65ff59fd27e5886a2469c9309de223faae5b405f68941474717d`，双架构 `bin/plugin` 与 `ec2pool` 逐字节一致，`sup2api-plugins-2026` 签名，`bin/sub2api` `2060a300…`、`codex-0.8.2.s2plugin` 与其余 10 个内置包逐字节复用，24 个二进制均嵌 `x/net v0.64.0` 且 `HOST-VALIDATE-OK`），清单 **`ace1c894ff865a754955fa56c6e057b72b063a5b5eb165ed307279a6a2836dd9`**（bundle `02d29afe254f0c196c7b9c0645e98ba1b7b9c0e51f6b1c4eef2a0161adc698c6`），计划 `9a2cdf09781d8f20b78831656e420cbc`（revision 653 → 655）先切 `sup2api-ccp`、无损排空 `sup2api-1` 在途流后切换，**中断 0 秒**，内置同步自动将两节点升至 `modelcheck 0.3.5`（`state: active`、`restarts: 0`、`ERROR: 0`）。
 
-### 核心 0.3.21 与 codex 0.8.0（2026-12-19，server 集群 + ec2pool 集群同步上线）、多节点状态同步（server 双节点 rolling-v1 零中断；ec2pool 自 0.3.13 primary-first-v1 升级含迁移 0135–0137；网关仍 0.1.141；插件协议 4、Host API 11 不变）
+### 核心 0.3.21 与 codex 0.8.0（2026-12-19，双节点集群 + 单节点环境同步上线）、多节点状态同步（双节点集群 rolling-v1 零中断；单节点环境自 0.3.13 primary-first-v1 升级含迁移 0135–0137；网关仍 0.1.141；插件协议 4、Host API 11 不变）
 
-- **未做**：尚未晋升 `main`、未发插件 Release、未向 sup2api-plugin 登记新版本。
+改动见标题，上线过程见内部部署记录。
 
 ## 2026-12-18
 
-### 核心 0.3.20（2026-12-18，仅 server 集群；ec2pool 不动）：站点配置、codex 0.7.11、modelcheck 0.3.4（`21d424c0c`；无迁移，server 双节点 rolling-v1，零中断；网关仍 0.1.141；插件协议 4、Host API 11 不变）
-
-- **部署前**：备份 `~/sup2api-managed/backups/core-0.3.20-pre/before-0.3.20-20261218T091552Z.dump`（519,524,612 字节，`pg_restore --list` 934 条，sha256 `97ef668db5e01ad8a26571f1c7e89af333ac84fc90033bce8e32fd191c86a897`）。只读导出失败策略、codex 设置、计费设置、moderation、modelcheck 配置与流量基线（server `~/rel0320/`）。无迁移，new-api 渠道 392 没有动。
-- **上线**（北京时间 17:33–17:34）：预检 rolling-v1、blockers 为空（revision 645）；计划 `78594078691f2b0cbd13fca1128c6562` 17:33:15–17:34:07，ccp 先滚、sup2api-1 后滚（两边在途请求都很少，stop 各 2–4 秒）。**中断 0 秒**（3130 656 次、`api.prophey.ai` 612 次、ccp 3140 714 次每秒探测全部 200）。计划完成后内置 rollout 把 codex 升到 0.7.11（17:34:19–17:34:26）、modelcheck 升到 0.3.4（17:34:21–17:34:28），系统同意自动批准，没有 awaiting_consent。
-- **核验**：两节点核心 0.3.20，9 个插件 active、restarts 0（anthropic 0.6.2、**codex 0.7.11**、dynweight 0.9.1、gemini 0.6.2、grok_build 0.3.3、mailer 0.3.1、**modelcheck 0.3.4**、moderation 0.16.2、openai 0.7.3），两节点 `bin/sub2api` 与 codex helper 都与构建一致；失败策略、codex 设置、计费设置、moderation（仍为 `enabled=false`）、modelcheck 配置与 verifiers 都与升级前相同；`GET /api/v1/settings/site` 200，返回 `{"name":"","logo_url":null}`，`settings` 表没有 `site` 行，首页标题仍是 sub2api，`/favicon.svg` 200。两节点日志 ERROR 0、panic 0，`circuit breaker`、`billing_unavailable`、`gave_up` 0，helper 的 warning 0，`local state` 与 CAS/swap 冲突 0；Valkey 共享状态键正常（`pool:<sha>:t2` 1 个、`:r2:*` 306 个），没有 `billing:breaker`。分组 9 临时密钥（197，已删）经 `api.prophey.ai`（ccp）和 3130（sup2api-1）各发非流式、流式 `/v1/messages` 共 4 次，全部 200、billed（anthropic@0.6.2），余额变化等于费用合计 0.000026，503 billing busy 0。
-- **观察**：升级前 30 分钟（17:03–17:33）36 次、30.56%；升级后 30 分钟（17:34–18:04）39 次、58.97%（含冒烟 4 次）。两段的失败都来自升级前就有的问题：key 181 的 503 no available account（分组 22 的 17 个 codex 账号都被管理员停用，最后一个 #150 在 14:14 停用）各 11 次；key 182（账号 129）的上游 400 invalid request 8 → 5 次、上游 503 Overloaded 6 → 0 次。401、pending/failed、自动停用都是 0。codex 流量从 14:14 起就是 0，升级前后都无法统计成功率。api_key 118 最近一次请求在 08:08，前后窗口都是 0 次，24 小时 99.12%（452/448）不变。
-- **modelcheck**：手动触发已有规则（`POST /p/modelcheck/run {"group_id":22}`，不改规则）返回 queued 0：规则覆盖的分组 22 账号都是“禁用”状态，0.3.2 和 0.3.4 默认都不检测禁用账号，下一轮定时检测（20:00）也会是 0。0.3.4 的耗时因此还没法和 0.3.2 比；0.3.2 的最后一次检测（14:00，账号 #150）用时 739.7 秒，14 次探测中 4 次 `probe_timeout`。
-- **回退**：无迁移，用 0.3.19 清单 `9b4bb7964625cea9a0c7d62f92bbdf7fae0413bced2d57d86947ebc24997a5b6` 反向 rolling-v1（预检无 blocker 再执行，零中断）。插件只升不降：回到 0.3.19 核心后 codex 仍是 0.7.11、modelcheck 仍是 0.3.4（`hostCompat` 兼容）；确需降回用 `POST /api/v1/plugins/codex/upgrade {"version":"0.7.10"}`、`POST /api/v1/plugins/modelcheck/upgrade {"version":"0.3.2"}`（旧版本在 plugin_versions 里仍是 approved；未实测）。
-- **未做**：没有晋升 `main`、没有发插件 Release、没有向 sup2api-plugin 登记新版本；ec2pool 没有动。
-- 现场文件：server `~/rel0320/`、`~/sup2api-managed/stage/own-0.3.20/`；dmit `/root/rel0320/`；部署记录见共享目录 `thread88/deploy-server-0320.md`。
+### 核心 0.3.20（2026-12-18，仅双节点集群；单节点环境不动）：站点配置、codex 0.7.11、modelcheck 0.3.4（`21d424c0c`；无迁移，双节点集群 rolling-v1，零中断；网关仍 0.1.141；插件协议 4、Host API 11 不变）
 
 本次发布包含的改动：
 
-### 站点配置：自定义站点名称与 Logo（随核心 0.3.20 上线；无迁移，可滚动；讨论串 #84）
+### 站点配置：自定义站点名称与 Logo（随核心 0.3.20 上线；无迁移，可滚动）
 
 - **控制台**：系统设置新增“站点配置”页：设置站点名称（最多 64 个字符，留空恢复默认），上传 Logo（PNG、JPEG、WebP、GIF、ICO、SVG，最大 1 MB），可删除 Logo 恢复默认。侧栏左上角、登录页、浏览器标签页标题和 favicon 显示自定义的 Logo 与名称，保存后立即生效；未配置时保持默认（sub2api 与 “S” 图标）。侧栏的版本号照旧显示。只有 `settings:read` 的用户只能查看。
 - **核心**：新模块 `internal/site`，设置存在 `settings` 表的 `site` 行；公开接口 `GET /api/v1/site`、`GET /api/v1/site/logo`（登录前可读），管理接口 `GET|PUT /api/v1/settings/site`、`PUT|DELETE /api/v1/settings/site/logo`（`settings:read` / `settings:manage`）。Logo 类型只按内容识别；SVG 含脚本、事件属性、`javascript:`、`foreignObject`、外部引用等一律拒绝；图片接口带 `nosniff` 与沙箱 CSP。多节点：保存后广播 `config:changed`（`settings.site`），各节点立即重读。保存写审计。见 CONTRACTS §171。
 
-### modelcheck 0.3.4（讨论串 #82）：一次检测只发 3 条、同时发出、失败不重发，取消轮次，检测对完全异步（随核心 0.3.20 上线；只改插件，无迁移，可滚动，`hostCompat` 不变）
+### modelcheck 0.3.4：一次检测只发 3 条、同时发出、失败不重发，取消轮次，检测对完全异步（随核心 0.3.20 上线；只改插件，无迁移，可滚动，`hostCompat` 不变）
 
-- **起因**：线上实测（server，账号 #150）一次检测要 11～21 分钟：3 轮串行、每轮等最慢的一条、补发再逐条串行，回答停不下来的号每次都撞满超时。
+- **起因**：线上实测一次检测要 11～21 分钟：3 轮串行、每轮等最慢的一条、补发再逐条串行，回答停不下来的号每次都撞满超时。
 - **一次检测**（CONTRACTS §164.14）：每个（账号、模型）只发一组 3 道题，同时发出，每条最多 3 分钟；超时、过载、回答无效等任何失败都**不重发**，直接记为这一条的结果。3 条都有效时照旧按校准置信度判定（≥ 75% 判相符 / 不符，否则置信度不足）；只有 1～2 条有效时为“样本不足”（给排名、不给置信度）；一条有效的都没有时为“失败”，原因列出每条的情况，如 `no answer of 3: 2 timed out, 1 overloaded`。一次检测最长约 3 分钟（原来 11～21 分钟）。
 - **取消轮次**：“采样强度”设置去掉；结果、账号浮层不再显示计票和“不符票指向”。自动停用原因改为 `fingerprint mismatch on <模型> (detected as <模型>, <概率>%)`。
 - **检测对完全异步**：一次运行不再等一整批账号做完才看下一批；每个（账号、模型）各自检测，同一账号的多个模型也同时测，不设并发上限（用户要求）。运行期间每 3 秒查一次新标的待测对，手动“重测”几秒内开始，不用排在别的检测后面。离任务截止不足 4.5 分钟（原为 22.5 分钟）时不再开始新的检测，剩下的自动续跑。
@@ -354,135 +298,83 @@
 - **检测明细**：每条探测记录状态（成功、回答无效、超时、过载、出错）和耗时（`elapsed_ms`）；明细的标题直接列出 3 条的状态和耗时，超时醒目标出，不再有“第几轮”。旧明细照常显示。
 - **升级说明**：线上配置里的 `rounds`（`{"rounds":3,...}`）被忽略，不用改配置，下次保存配置后它从库里消失；结果表不迁移，`rounds_planned` 记 1，旧结果的计票列在下次检测时清零。接口 `GET /results`、`GET /summary` 不再返回 `votes`。
 
-### modelcheck 0.3.3（讨论串 #81）：账号列表徽章直接显示第一个被测模型的结果（随核心 0.3.20 上线，包含在 modelcheck 0.3.4 包里；只改插件界面，无迁移，可滚动，`hostCompat` 不变）
+### modelcheck 0.3.3：账号列表徽章直接显示第一个被测模型的结果（随核心 0.3.20 上线，包含在 modelcheck 0.3.4 包里；只改插件界面，无迁移，可滚动，`hostCompat` 不变）
 
 - **账号列表**：模型检测徽章不再只显示 `✗ 指纹 0/1` 这样的计数，而是直接显示规则里第一个被测模型的结果，如 `✗ gpt-5.6-luna 100.0%`、`✓ gpt-6.3-astra 98.1%`（概率只在有校准置信度时显示）；样本不足、置信度不足显示 `? 样本不足`、`? 置信度不足`，待检测、检测中、失败显示状态。被测模型不止一个时，后面跟一个 `相符数/总数` 的小徽章，任一模型不符就是红色。悬停浮层照旧列出全部模型（CONTRACTS §164.13）。
 
-### 核心 0.3.19（2026-12-18，仅 server 集群；ec2pool 仍 0.3.13）：modelcheck 0.3.2（`e710e5ff0`；无迁移，server 双节点 rolling-v1，零中断；网关仍 0.1.141；插件协议 4、Host API 11 不变）
-
-- **部署前**：备份 `~/sup2api-managed/backups/core-0.3.19-pre/before-0.3.19-20261218T051752Z.dump`（519,484,371 字节，`pg_restore --list` 934 条，sha256 `790f0e8d4105c20852c17994ae6a59047e3cc59bfebed50e9a6e1fa491f838a9`）。只读导出失败策略、codex 设置、计费设置、moderation、modelcheck 配置与流量基线（server `~/rel0319/`）。无迁移，new-api 渠道 392 没有动。
-- **上线**（北京时间 13:22–13:26）：预检 rolling-v1、blockers 为空（revision 643）；计划 `77bf0e220a90d5661b7122ee070fcbf0` 13:22:39–13:25:46，ccp 先滚（排空在途请求约 105 秒）、sup2api-1 后滚（约 38 秒）。**中断 0 秒**（3130、`api.prophey.ai`、ccp 3140 每秒探测共 1,223 次全部 200）。modelcheck 0.3.2 由内置 rollout 系统同意自动批准，两节点都 active。
-- **核验**：两节点核心 0.3.19，9 个插件 active、restarts 0（anthropic 0.6.2、codex 0.7.10、dynweight 0.9.1、gemini 0.6.2、grok_build 0.3.3、mailer 0.3.1、**modelcheck 0.3.2**、moderation 0.16.2、openai 0.7.3），`bin/sub2api` 与构建一致，codex helper 不变；失败策略、codex 设置、计费设置、moderation（settings 仍为用户 12-16 关闭的状态）、modelcheck 配置与 verifiers 都与升级前相同；两节点日志 ERROR 0、panic 0，`circuit breaker`、`billing_unavailable`、`gave_up` 0。分组 9 临时密钥（196，已删）经 `api.prophey.ai`（ccp）和 3130（sup2api-1）各发非流式、流式 `/v1/messages` 共 4 次，全部 200、billed（anthropic@0.6.2），余额变化等于费用合计 0.000026，503 billing busy 0。
-- **观察**：升级前 30 分钟（12:52–13:22）58 次、84.48%；升级后 30 分钟（13:25:50–13:55:50）181 次、43.09%。成功率下降全部来自客户端 key 141 的请求量突增（23 → 134 次），其中 96 次是 Gemini 上游 400 Model armor（内容过滤，以往每次部署都有）；其余失败是 key 182（账号 129）的上游 503 Overloaded 4 次、400 invalid request 3 次，升级前就持续出现。去掉 key 141，升级后 key 181 36/36、冒烟 4/4 成功。5xx 只有上游 503，401、pending/failed、自动停用都是 0。api_key 118（渠道 392）最近一次请求在 12-18 08:08（北京时间），升级前后窗口都是 0 次，无法对比；它 24 小时成功率 99.12%（452/448）、7 天 89.16%，升级后不变。ccp 日志 13:47 有 1 条 ERROR `request failed … /api/v1/p/:key/*path … context canceled`（控制台插件接口的请求被客户端取消），其余 ERROR 0。modelcheck 0.3.2 还没跑过定时检测（每 6 小时一次），升级前 1 小时仍有 0.3.1 的 `probe_timeout`（10 分钟）5 条，新的 3 分钟上限和按轮补发要等下一轮确认。
-- **回退**：无迁移，用 0.3.18 清单 `514e115d8b4263cc8a9ecc91c4fab2787773d863f36cb793e00a5c944c41b2a4` 反向 rolling-v1（预检无 blocker 再执行，零中断）。插件只升不降，回到 0.3.18 核心后 modelcheck 仍是 0.3.2（`hostCompat` 兼容）；确需降回用 `POST /api/v1/plugins/modelcheck/upgrade {"version":"0.3.1"}`（0.3.1 在 plugin_versions 里仍是 approved；未实测）。
-- **未做**：没有晋升 `main`、没有发插件 Release、没有向 sup2api-plugin 登记新版本；ec2pool 仍 0.3.13。
-- 现场文件：server `~/rel0319/`、`~/sup2api-managed/stage/own-0.3.19/`；dmit `/root/rel0319/`；部署记录见共享目录 `thread80/deploy-server-0319.md`。
+### 核心 0.3.19（2026-12-18，仅双节点集群；单节点环境仍 0.3.13）：modelcheck 0.3.2（`e710e5ff0`；无迁移，双节点集群 rolling-v1，零中断；网关仍 0.1.141；插件协议 4、Host API 11 不变）
 
 本次发布包含的改动：
 
-### modelcheck 0.3.2（讨论串 #80）：补发预算按轮计算，单条探测 3 分钟（随核心 0.3.19 上线；只改插件，无迁移，可滚动，`hostCompat` 不变）
+### modelcheck 0.3.2：补发预算按轮计算，单条探测 3 分钟（随核心 0.3.19 上线；只改插件，无迁移，可滚动，`hostCompat` 不变）
 
 - **每轮都能补发**（CONTRACTS §164.12）：以前一次检测的补发预算是从检测开始算的 10 分钟、各轮共用，第 1 轮只要有一条回答停不下来、跑满单条时限，后面各轮的过载、截断、数字不够的题就一次都不补发，凑不满 3 条有效回答、拿不到校准置信度。现在每轮在首发结束后有自己的 4 分钟补发预算，前面的轮用完了不影响后面的轮；补发探测的时限不超过本轮预算的剩余。
 - **单条探测最多 3 分钟**（原 10 分钟，600 秒 → 180 秒）：停不下来的回答 3 分钟时截断，按可重试错误补发。
 - **运行窗口**：一轮最长 3 + 4 = 7 分钟，一次运行在离截止（任务时限仍是 1 小时）不足“轮数 × 7 分钟 + 1.5 分钟”（3 轮 22.5 分钟，5 轮 36.5 分钟；原为轮数 × 10 分钟 + 1.5 分钟）时不再开始新检测，在途的做完后自动续跑。
 - 不按“数字已经够多”提前截断回答。
 
-### 核心 0.3.18（2026-12-18，仅 server 集群；ec2pool 仍 0.3.13）：10 个内置插件补丁版本，用 `x/net` v0.64.0 重新打包（GO-2026-7051）（`11d523d8e`；无迁移，server 双节点 rolling-v1，零中断；网关仍 0.1.141；插件协议 4、Host API 11 不变）
+### 核心 0.3.18（2026-12-18，仅双节点集群；单节点环境仍 0.3.13）：10 个内置插件补丁版本，用 `x/net` v0.64.0 重新打包（GO-2026-7051）（`11d523d8e`；无迁移，双节点集群 rolling-v1，零中断；网关仍 0.1.141；插件协议 4、Host API 11 不变）
 
 - **版本**：开发版本号改为 `0.3.18`（`main.Version`、`Dockerfile`、`build-go.sh`、codex 线路测试的核心版本）。核心代码相对 0.3.17 没有变化，没有迁移，可走 rolling-v1。
 - **插件**：0.3.17 逐字节复用 0.3.16 原包的 10 个内置插件仍带 `golang.org/x/net` v0.60.0（GO-2026-7051）；它们的 `go.mod`/`go.sum` 早已是 v0.64.0，这次只升补丁版本，让新内容可以打包、登记：anthropic 0.6.1 → **0.6.2**、dynweight 0.9.0 → **0.9.1**、gemini 0.6.1 → **0.6.2**、grok_build 0.3.2 → **0.3.3**、mailer 0.3.0 → **0.3.1**、moderation 0.16.1 → **0.16.2**、newapi 0.3.0 → **0.3.1**、openai 0.7.2 → **0.7.3**、sub2api 0.3.0 → **0.3.1**、typesafe 0.3.0 → **0.3.1**。代码、迁移、界面与 `hostCompat`（`>=0.3.0 <0.4.0`）都不变；codex 0.7.10、modelcheck 0.3.1 已是 v0.64.0 构建，不变。升级夹具随之上移，保持高于正式版：anthropic `0.6.2-test` → `0.6.3-test`、dynweight `0.9.1-test` → `0.9.2-test`（e2e AC05、`build-demo.sh`、`deploy/ci/check.sh`）。
-- **部署前**：备份 `~/sup2api-managed/backups/core-0.3.18-pre/before-0.3.18-20261217T181049Z.dump`（676,778,459 字节，`pg_restore --list` 934 条，sha256 `3e49cbc86acd07adccb84469d76240a7a537171bd8baf2f181078215b275cec3`）。只读导出失败策略、codex 设置、计费设置、moderation、modelcheck 配置与流量基线（server `~/rel0318/`）。无迁移，new-api 渠道 392 没有动。
-- **上线**（北京时间 02:14–02:16）：预检 rolling-v1、blockers 为空（revision 641）；计划 `017d58ff5d61701e47a83654383cf2ef` 02:14:38–02:15:28，ccp 先滚、sup2api-1 后滚。**中断 0 秒**（3130、`api.prophey.ai`、ccp 3140 每秒探测全部 200）。计划完成后内置 rollout 依次上传并切到 10 个新版本（系统同意自动批准，全部 approved、签名有效），02:16:25 两节点 9 个启用插件都是新版本；newapi、sub2api、typesafe 仅安装，新版本已登记。
-- **核验**：两节点核心 0.3.18，9 个插件 active、restarts 0（anthropic 0.6.2、codex 0.7.10、dynweight 0.9.1、gemini 0.6.2、grok_build 0.3.3、mailer 0.3.1、modelcheck 0.3.1、moderation 0.16.2、openai 0.7.3），`bin/sub2api` 与构建一致；失败策略、codex 设置、计费设置、moderation（settings 仍为用户 12-16 关闭的状态）、modelcheck 配置都与升级前相同；两节点日志 ERROR 0、panic 0，`circuit breaker`、`billing_unavailable`、`gave_up` 0，Valkey 没有 `billing:breaker`，pending/failed 0；以前每次部署都有的 5 条“version already stored with other content”这次没有了。分组 9 临时密钥（195，已删）经 `api.prophey.ai`（ccp）和 3130（sup2api-1）各发非流式、流式 `/v1/messages` 共 4 次，全部 200、billed（anthropic@0.6.2），余额变化等于费用合计。0.3.17 的探测修复也已确认：12-18 02:00 那一轮 modelcheck 检测 10 条中成功 7 条（平均 37.7 秒），`invalid_answer` 0 条。
-- **观察**：升级前 30 分钟（01:44–02:14）44 次、90.91%（失败是 modelcheck 探测 overloaded 2、超时 1 和 key 141 的上游 400 Model armor 1）；升级后 30 分钟（02:15–02:45）34 次、91.18%，失败只有 key 141 的上游 400 Model armor 3 次；5xx、401、pending/failed、自动停用都是 0。分组 22 的 codex 请求前后都是 100%（16 次 → 11 次）。api_key 118 前后都是 0 次。
-- **回退**：无迁移，用 0.3.17 清单 `47214889fd7df50aa4075b38c180bda6752a237e25f8a3f39824f9d31cc7ad8a` 反向 rolling-v1（预检无 blocker 再执行，零中断）。插件只升不降，回到 0.3.17 核心后 10 个插件仍留在新补丁版本（`hostCompat` 兼容、代码相同）；确需降某个插件用 `POST /api/v1/plugins/<key>/upgrade {"version":"<旧版本>"}`（未实测）。
-- **未做**：没有晋升 `main`、没有发插件 Release、没有向 sup2api-plugin 登记新版本（codex 0.7.10、modelcheck 0.3.1 和这 10 个补丁版本都还要做）；ec2pool 升级待用户决定。
-- 现场文件：server `~/rel0318/`、`~/sup2api-managed/stage/own-0.3.18/`（含 `xnet.out`）；dmit `/root/rel0318/`；部署记录见共享目录 `thread78/deploy-server-0318.md`。
 
 ## 2026-12-17
 
-### 核心 0.3.17（2026-12-17，仅 server 集群；ec2pool 仍 0.3.13）：记账补到成功与记账熔断、删除旧预扣（迁移 0137）、探测整份读取回答、codex 0.7.10、modelcheck 0.3.1、`x/net` 安全修复（`688a451a7`；核心迁移 0137，单向；server 双节点 primary-first-v1，中断约 8–10 秒；网关仍 0.1.141；插件协议 4、Host API 11 不变）
+### 核心 0.3.17（2026-12-17，仅双节点集群；单节点环境仍 0.3.13）：记账补到成功与记账熔断、删除旧预扣（迁移 0137）、探测整份读取回答、codex 0.7.10、modelcheck 0.3.1、`x/net` 安全修复（`688a451a7`；核心迁移 0137，单向；双节点集群 primary-first-v1，中断约 8–10 秒；网关仍 0.1.141；插件协议 4、Host API 11 不变）
 
 - **网关不更新**（仍 0.1.141）：网关代码只多了把 `SUB2API_BILLING_BREAKER_FAILURES`、`SUB2API_BILLING_BREAKER_PROBE`（以及 0.3.11 起的 `SUB2API_BILLING_WORKERS`、`SUB2API_BILLING_QUEUE`）加进传给核心的环境白名单和依赖升级；线上网关传不了这些变量，核心用默认值（熔断 10 次、探测 `5s`）。`govulncheck` 显示网关在 `x/net` v0.60.0 时也不调用 GO-2026-7051 的代码。
-- **部署前**：备份 `~/sup2api-managed/backups/core-0.3.17-pre/before-0.3.17-20261217T153052Z.dump`（676,600,570 字节，`pg_restore --list` 939 条，sha256 `77d89b87eebdcbcaea40e47930464b7de66cb79bb08f5dd45de3428cfc7060bb`）。只读导出失败策略、codex 设置、计费设置、moderation、modelcheck 配置与流量基线（server `~/rel0317/`）。0137 预检：user 1 剩 3 行预扣共 0.246，与手册一致；**与手册不同**的是对应的 3 条使用记录（722、724、726，10-08，`failed`，attempts 10，`total_cost` 0）还在，全库 pending/failed 只有这 3 行，确认后接受。
-- **上线**（北京时间 23:46–23:52）：new-api 渠道 392 于 23:46:32 关闭（status 1→2，整行备份，不含 key）。预检 primary-first-v1、blockers 为空（revision 639）；计划 `0768d4d249d9440d3797125c7de1b9bc` 23:49:07–23:49:53：ccp 先转发到主节点并停止，sup2api-1 停机，迁移 `0137_drop_request_precharges.sql` 于 23:49:25 执行，主节点 23:49:28 恢复，ccp 23:49:52 恢复本地服务。**中断**：本机 3130 `/readyz` 约 8.2 秒，`api.prophey.ai` 约 10.2 秒，ccp 本机 3140 约 9 秒；计划窗口内 3 次请求，5xx 0、499 0（1 次是 key 141 的上游 400 Model armor）。内置 rollout 由系统同意自动批准：23:50:05 codex 0.7.10、23:50:15 modelcheck 0.3.1 启动，没有调用 consent/upgrade 接口。392 于 23:51:33 原样恢复（整行导出与升级前逐字节一致）。codex 0.7.10 早于建议的 12-18 08:04 上线：没有槽位表的账号提示缓存冷一次，不影响正确性。
-- **核验**：
-  - 两节点核心 0.3.17，9 个插件 active、restarts 0（codex 0.7.10、modelcheck 0.3.1，其余版本不变）；两节点 `bin/sub2api` 与包内 codex helper 都与构建一致，helper 版本 0.178.0。
-  - `request_precharges` 已删，迁移记录到 0137；user 1 有 3 条 `refund` 流水（各 +0.082，`release request precharge`）。0137 把 722、724、726 的 attempts 清零，新核心的补记任务 23:50:00 把它们补成 `billed`：722 按 `billing_detail` 里保存的用量重新算出 0.015092 并向 user 1 扣款（10-08 那次请求当时没记上账，属于“记账补到成功”的设计行为，user 1 是内部账号），724、726 费用为 0、没有流水。user 1 余额核对一致，净效果退回 0.246、补扣 0.015092。
-  - 记账熔断没有误开：两节点日志 `circuit breaker`、`billing_unavailable`、`gave_up` 都是 0，Valkey 没有 `billing:breaker`；pending/failed 0。
-  - 失败策略、codex 设置、计费设置、moderation（settings 仍为用户 12-16 关闭的状态）、modelcheck 配置与 verifiers 都与升级前相同。
-  - 两节点日志 ERROR 0、panic 0，`compare-and-swap`、`local state` 都是 0；WARN 是超管登录、Landlock、停机时的 route 恢复、5 个仅安装插件的“version already stored with other content”（既有现象）和上游错误。
-  - 分组 9 临时密钥（194，已删）经 `api.prophey.ai`（ccp）和 3130（sup2api-1）各发非流式、流式 `/v1/messages`（claude-haiku-5-5）共 4 次，全部 200、billed，余额变化等于费用合计，没有 503 `billing_unavailable`。
-- **观察**：升级前 1 小时（22:30–23:30）118 次、70.34%，失败是 key 141 的上游 400 Model armor 22 次、529 overloaded 12 次、401 1 次；升级后约 27 分钟（23:50–00:17）50 次、92.00%，失败只有 key 141 的上游 400 Model armor 4 次，5xx、401、pending/failed、自动停用都是 0。分组 22 的 codex 请求升级前 28 次、71.43%（失败全是 529）→ 升级后 15 次、100%。api_key 118（渠道 392）前后都是 0 次，无法对比。探测长回答不再出现 `invalid_answer` 要等 modelcheck 下一轮定时检测（约 12-18 02:00）确认。
-- **回退**：0137 之后不能直接回退到 0.3.16（网关拒绝跨 schema 的反向计划，0.3.16 核心拒绝启动），优先修复前进。只有 codex 有问题时单独降插件：`POST /api/v1/plugins/codex/upgrade {"version":"0.7.8"}`（未实测；0.7.8 包已从节点目录清理，`plugin_versions` 里仍是 approved）；modelcheck 0.3.1 与 0.3.0 代码相同，不用降。必须回到 0.3.16 时只能停两节点、用上面的备份恢复、再 `redeploy` 回 0.3.16 清单 `8e96faca36b7546b620bd5891dbfb9df6f486827c27a8bc6535a4f5db50219bb`，先起 sup2api-1 再起 ccp（会丢掉备份之后的全部数据，user 1 的 0.246 回到未退、722 回到 failed；未演练）。发布与回退步骤曾记于 `next/deploy/rollback/0.3.17-billing-0137-release.md`（ec2pool 亦升级完成后已删除）。
-- **未做**：`codex-freeze-agent`（0.7.9）没有执行；没有晋升 main、没有发插件 Release；插件进程侧的 `x/net` 升级（复用的包仍带 v0.60.0）和 ec2pool 升级待用户决定。
-- 现场文件：server `~/rel0317/`、`~/sup2api-managed/stage/own-0.3.17/`；dmit `/root/rel0317/`（3140 探测、ccp 日志）；部署记录见共享目录 `thread78/deploy-server.md`。
 
 本次发布包含的改动：
 
-### 核心：记账补到成功、记账熔断、删除旧预扣（讨论串 #78，修复 #77 审查的 P1、P2；核心迁移 0137，改库，按 primary-first 发布；插件协议 4、Host API 11 不变）
+### 核心：记账补到成功、记账熔断、删除旧预扣（核心迁移 0137，改库，按 primary-first 发布；插件协议 4、Host API 11 不变）
 
 - **记账补到成功**（CONTRACTS §170.1、§63.7）：记不上账的使用记录保留原费用，不再在重试 10 次后把 `total_cost` 置 0、永久不收钱。数据库的临时故障（连接断开、超时、`57014` 语句超时、`40P01` 死锁、`53300` 连接数满等，判定是 `gormpg.IsTransient`）不计重试次数，补记任务一直补到成功；只有行自己的确定性错误（如价格表达式找不到）计次，到 10 次放弃：写 `anomalies.billing = "gave_up"`、ERROR 日志和一条 `billing_gave_up` 通知记录。
 - **手动补记**：新接口 `POST /api/v1/usage/:id/rebill`（权限 `usage:settle`，名称改为“处理核心放弃结算的用量”）对 pending 或 failed 的使用记录立即补记一次，成功后放弃的行标记为 `rebilled` 并写审计 `usage.rebill`；原因还在时返回 409，不动钱；只扣一次。
 - **记账熔断**（CONTRACTS §170.2、§25.8）：记账因数据库临时故障连续失败 `SUB2API_BILLING_BREAKER_FAILURES`（默认 10）次时，该节点打开熔断并写 Valkey 键 `billing:breaker`（带 TTL），其他节点约 1 秒内跟着打开；打开期间所有要计费的请求在调度和上游之前返回 **503 `billing_unavailable`**（`billing is temporarily unavailable, try again later`），控制台、充值、补记本身不受影响，已放行的在途请求照常完成并补记。打开的节点每 `SUB2API_BILLING_BREAKER_PROBE`（默认 `5s`）ping 一次 PostgreSQL，通过就关闭；任何节点上任何一条记账成功也立即关闭。日志：打开时 ERROR `billing: circuit breaker open, …`，关闭时 INFO `billing: circuit breaker closed`。以前 PostgreSQL 记不上账时余额不动，用户会被一直放行。
-- **删除旧预扣**（CONTRACTS §170.3，迁移 `0137_drop_request_precharges.sql`）：先按原释放语义退回剩下的预扣（每行一条 `refund` 流水，`ref_type` `precharge`，`note` `release request precharge`；对应使用记录还是 pending/failed 的把 `billing_detail.attempts` 清零，交给补记任务重新补），再删除 `request_precharges` 表；旧预扣清理的代码（`ReleaseExpiredPrecharges` 等、`core.PrechargeReleaser`）一并删除，“旧预扣清理一出错整轮补记都不跑”的问题随之消失。迁移不写 `balance.changed` 事件、不动余额缓存（最多 10 分钟内显示退款前的余额，只会多拒、不会多放）。线上情况：ec2pool 这张表为空；server 有 3 行（user 1，各 0.082），迁移会给 user 1 退回共 0.246，写 3 条退款流水。
+- **删除旧预扣**（CONTRACTS §170.3，迁移 `0137_drop_request_precharges.sql`）：先按原释放语义退回剩下的预扣（每行一条 `refund` 流水，`ref_type` `precharge`，`note` `release request precharge`；对应使用记录还是 pending/failed 的把 `billing_detail.attempts` 清零，交给补记任务重新补），再删除 `request_precharges` 表；旧预扣清理的代码（`ReleaseExpiredPrecharges` 等、`core.PrechargeReleaser`）一并删除，“旧预扣清理一出错整轮补记都不跑”的问题随之消失。迁移不写 `balance.changed` 事件、不动余额缓存（最多 10 分钟内显示退款前的余额，只会多拒、不会多放）。
 - 新环境变量 `SUB2API_BILLING_BREAKER_FAILURES`（正整数，默认 10）、`SUB2API_BILLING_BREAKER_PROBE`（Go 时长，默认 `5s`）：托管部署要等网关更新后才能传给核心，不设时用默认值。
 
-### 核心：账号探测整份读取回答（讨论串 #78，修复 #77 审查的 P3；无迁移；插件协议 4、Host API 11 不变）
+### 核心：账号探测整份读取回答（无迁移；插件协议 4、Host API 11 不变）
 
 - **去掉探测读回答的 512 KiB 上限**（CONTRACTS §163.2 第 7 条）：`accounts.probe`（modelcheck 用）以前只读回答的前 512 KiB，长回答（尤其 SSE）被静默截断、判成不完整（modelcheck 里表现为 `invalid_answer` `unexpected end of JSON input`，0.3.16 上线后观察到 3 条）并被反复重发。现在整份读取，读取只受探测的 `timeout_seconds` 约束。控制台“测试账号”仍只读回答的前缀，不变。
 
-### 核心：协议转换带上粘性会话的缓存 key，剔除 Claude Code 计费头（讨论串 #76，PR #65；无迁移，可滚动，插件协议 4、Host API 11 不变）
+### 核心：协议转换带上粘性会话的缓存 key，剔除 Claude Code 计费头（PR #65；无迁移，可滚动，插件协议 4、Host API 11 不变）
 
 - **转换后的请求带 `prompt_cache_key`**（CONTRACTS §169）：请求经协议转换（如 /v1/messages 转 OpenAI Responses 给 codex 账号）时，粘性规则取到的会话值原文写进 IR 的缓存 key，Responses、Chat 上游收到 `prompt_cache_key`（超过 64 个字符时为它的 SHA-256）。客户端自己带了 `prompt_cache_key` 时不覆盖；没有规则取到值或粘性会话关闭时不写；Anthropic、Gemini 上游不写。同协议直通的请求不变。/v1/messages 只有带 `metadata.user_id` 时才有这个 key。
 - **回归修复**：经转换的 Anthropic 请求重新去掉 Claude Code 的 `x-anthropic-billing-header: ` 系统块（旧 `protocol-codec` 会去掉，IR 转换漏了）。块里的 `cch` 每次请求都变，以前 codex 插件的会话锚点每轮都变、每轮换会话槽。
 - 上线后，已有会话第一次带上 key 或去掉计费头时，codex 插件派生的会话变一次，那一轮缓存可能不命中。
 
-### modelcheck 0.3.1（讨论串 #78，修复 #77 审查的 P4；只改清单，无迁移）
+### modelcheck 0.3.1（只改清单，无迁移）
 
 - 清单 `hostCompat` 从 `>=0.3.5 <0.4.0` 改为 **`>=0.3.15 <0.4.0`**，插件代码不变。0.3.0 起的判定依赖核心 0.3.15 的完整回答语义（`finish_reason`、`input_tokens` / `output_tokens`、`timeout_seconds`），旧下限让插件能装在不支持这些的核心上（CONTRACTS §163.2）。探测整份读取回答是核心一侧的修复，不要求再提高下限。
 
-### 依赖：`golang.org/x/net` v0.64.0 安全修复 GO-2026-7051（讨论串 #73，PR #62；线上 server 0.3.16、ec2pool 0.3.13 都还是 v0.60.0，随 0.3.17 发布）
+### 依赖：`golang.org/x/net` v0.64.0 安全修复 GO-2026-7051（PR #62；线上双节点集群 0.3.16、单节点环境 0.3.13 都还是 v0.60.0，随 0.3.17 发布）
 
 - 所有 Go 模块 `golang.org/x/net` v0.60.0 → v0.64.0（GO-2026-7051），同时 `x/crypto` v0.57 → v0.60、`x/sys` v0.48 → v0.50（插件沙箱 `landlock_linux.go` 随之适配）、`x/sync`、`x/text` 小版本升级。以前这条误记在已发布的核心 0.3.9 名下，已改正。
 
-### 核心 0.3.16（2026-12-17，仅 server 集群；ec2pool 仍 0.3.13）（无核心迁移，server 双节点 rolling-v1，零中断；网关仍 0.1.141）
-
-- **部署前**：备份 `~/sup2api-managed/backups/core-0.3.16-pre/before-0.3.16-20261217T115829Z.dump`（676,444,949 字节，`pg_restore --list` 939 条，sha256 `65a406e48f413cf8261122e18498efc5d817a2f36c4e5d1a171a2e3b151088f9`）。只读导出失败策略、codex 设置、计费设置、moderation、modelcheck 配置与流量基线（server `~/rel0316/`）。
-- **上线**（北京时间 20:01–20:04）：预检 rolling-v1、blockers 为空（revision 637）；计划 `f25763d908eae3ec0436589378fbf6b3` 20:01:43–20:03:17，先 ccp（20:01:53 停、20:02:45 恢复），后 sup2api-1（20:02:47 停、20:03:17 恢复）。本机 3130、`api.prophey.ai`、ccp 本机 3140 的 `/readyz` 每秒探测全部 200，**中断 0 秒**。计划完成后内置 rollout 于 20:03:37 把两节点的 codex 切到 0.7.8。
-- **核验**：
-  - 两节点核心 0.3.16，9 个插件 active、restarts 0（codex 0.7.8，其余版本不变）；两节点 `bin/sub2api` 与包内 codex helper 都与构建一致，helper 版本 0.178.0。
-  - 失败策略、codex 设置、计费设置、moderation（settings 仍为用户 12-16 关闭的状态）、modelcheck 配置与 verifiers 都与升级前相同。
-  - 两节点日志 ERROR 0、panic 0，`compare-and-swap`、`local state` 都是 0；WARN 是上游 overloaded、超管登录、滚动时的 route 恢复和停进程时的瞬时状态。
-  - 分组 9 临时密钥（192，已删）经 `api.prophey.ai`（ccp）和 3130（sup2api-1）各发非流式、流式 `/v1/messages`（claude-haiku-5-5）共 4 次，全部 200、billed，余额变化等于费用合计。
-- **观察**：分组 22 的 codex 请求（#134–#149 当时都已停用，流量都在 #150）升级前 1 小时（19:01:40–20:01:40）55 次、89.09%，升级后 1 小时（20:03:30–21:03:30）87 次、87.36%；两段的失败都只有上游 529 overloaded，429、403、`local state` 都是 0；成功请求的 p50 延迟 16.3 秒 → 7.0 秒。全站另有 key 141 的 Gemini 400 “Penalty is not enabled for this model”（客户端参数，12-14 起每天都有）。modelcheck 20:00 那轮探测里有 3 条 `invalid_answer`（`unexpected end of JSON input`），都是 77–99 秒的长回答，疑为核心探测读应答的 512 KiB 上限截断了 SSE，真实流量里没有，待另查。
-- **回退**：无核心迁移。先 `POST /api/v1/plugins/codex/upgrade {"version":"0.7.7"}` 把 codex 降回 0.7.7（未实测；0.7.7 只认旧键，从升级时的旧状态或空池重新开始），再用 0.3.15 清单 `5f74da6533a02d72d2bc21aecb15071bf924990e51954f4ab3d3b80af75bec19` 建反向 rolling 计划。插件只升不降，只回退核心不会把 codex 降回 0.7.7。
-- 现场文件：server `~/rel0316/`、`~/sup2api-managed/stage/own-0.3.16/`；dmit `/root/rel0316/`（3140 探测）；部署记录见共享目录 `thread71/deploy-server.md`。
+### 核心 0.3.16（2026-12-17，仅双节点集群；单节点环境仍 0.3.13）（无核心迁移，双节点集群 rolling-v1，零中断；网关仍 0.1.141）
 
 本次发布包含的改动：
 
-### 核心 0.3.15（2026-12-17，仅 server 集群；ec2pool 仍 0.3.13）：迁移 0135 probe 使用记录、迁移 0136 插件授权水位、modelcheck 0.3.0（`bc9f68644`；核心迁移 0135、0136，modelcheck 插件迁移 0003、0004；server 双节点 primary-first-v1，中断约 8–9 秒；网关仍 0.1.141）
-
-- **部署前**：备份 `~/sup2api-managed/backups/core-0.3.15-pre/before-0.3.15-20261217T082545Z.dump`（676,235,718 字节，`pg_restore --list` 918 条，sha256 `b5510778fe8b3773a17a2ec39d3fc7efec842753bac2b62759f6c1e0f80b2f23`）。只读导出失败策略、codex 设置、计费设置、moderation、modelcheck 配置与结果、插件版本与流量基线（server `~/rel0315/`）。
-- **上线**（北京时间 16:39–16:42）：new-api 渠道 392（原 status=1）16:39:18 关闭，sup2api 侧 api_key 118 自 08:08 起就没有请求。预检 primary-first-v1、blockers 为空（revision 635）；计划 `ce098d9d4093e0d70c2b283ee6510388` 16:40:46–16:42:00：ccp 先转发到主节点并停止，sup2api-1 停机，迁移 `0135_usage_source_plugin.sql`、`0136_plugin_auth_revisions.sql` 于 16:41:29 执行，主节点 16:41:31 启动，ccp 16:41:59 恢复本地服务。**中断**：本机 3130 `/readyz` 约 8.3 秒（16:41:24.9–16:41:33.2），`api.prophey.ai` 约 9.3 秒（16:41:27.7–16:41:37.0），ccp 本机 3140 约 7 秒；计划窗口内 10 次请求，只有 1 次 499（主节点停机那一刻客户端断开）。392 于 16:42:34 原样恢复（status=1、abilities 11 条启用）。
-- **modelcheck 0.3.0 授权**：内置包随核心升级时，核心启动时的系统同意按清单授予全部宿主权限（`ensureBuiltin`），16:42:08 自动批准，`events` 授予的 scope 为 `{"subscribe":["account.deleted"]}`（审计 `plugin.consent`，系统操作）；rollout #351 把 0.2.1 换成 0.3.0，插件迁移 0003、0004 16:42:09 执行，16:42:15 active。**没有停在 `awaiting_consent`**，不需要人工确认（原升级说明写错了，已改）。启用状态和配置（version 2，每 6 小时测分组 22 的 gpt-6.3-astra）与升级前一致。已删账号的孤儿结果和 runs 为 0 行，不需要清理。
-- **核验**：
-  - 两节点核心 0.3.15，9 个插件 active、restarts 0（modelcheck 0.3.0，其余版本不变）；`bin/sub2api` 与构建一致。
-  - `schema_migrations` 到 0136；`usage_logs.source_plugin`（varchar，默认 `''`）已存在；`plugin_auth_revisions` 14 行（每个插件一行，modelcheck 因 0.3.0 授权写入升到 26，其余 1）。
-  - 失败策略、codex 设置、计费设置、moderation（settings 仍为用户 12-16 关闭的状态）、modelcheck 配置与 verifiers 都与升级前相同。
-  - 两节点日志 ERROR 0、panic 0；WARN 是超管登录、Landlock、重启时的 route 恢复、5 个仅安装插件的“version already stored with other content”（既有现象）和 modelcheck 0.2.1 实例因授权换版重启一次。
-  - 分组 9 临时密钥（191，已删）经 `api.prophey.ai`（ccp）和 3130（sup2api-1）各发非流式、流式 `/v1/messages`（claude-haiku-5-5）共 4 次，全部 200、billed，余额变化等于费用合计，`source_plugin` 为空。
-- **观察**（16:42:30–17:01）：38 次请求，28 次成功；失败是 key 141 的 Gemini 400 “Penalty is not enabled for this model”（客户端参数，12-14 起每天都有）8 次和上游 529 overloaded 2 次，5xx 只有这 2 次，401、429、计费 pending/failed、自动停用都是 0。升级前 1 小时（15:40–16:40）217 次、85.71%，失败同样是 529 和上游 400。api_key 118 升级前 1 小时、升级后都是 0 次（24 小时 462 次、99.13%，都在 08:00–08:08），无法对比。
-- **回退**：托管部署跑过 0135/0136 后不能直接回到 0.3.14（旧核心拒绝启动，网关拒绝跨 schema 的反向计划）。优先修复前进；确需回退只能停两节点、用上面的备份恢复、再 `redeploy` 回 0.3.14 清单 `faa402e469981de80579f9850f7ac51739a6afcd57f685fe5f0ee9f3eaead5c4`（会丢掉备份之后的数据，未演练）。modelcheck 回退到 0.2.1 前先删除 `state = 'low_confidence'` 的结果。
-- 现场文件：server `~/rel0315/`、`~/sup2api-managed/stage/own-0.3.15/`；dmit `/root/rel0315/`（3140 探测）；部署记录见共享目录 `thread69/deploy-server.md`。
+### 核心 0.3.15（2026-12-17，仅双节点集群；单节点环境仍 0.3.13）：迁移 0135 probe 使用记录、迁移 0136 插件授权水位、modelcheck 0.3.0（`bc9f68644`；核心迁移 0135、0136，modelcheck 插件迁移 0003、0004；双节点集群 primary-first-v1，中断约 8–9 秒；网关仍 0.1.141）
 
 本次发布包含的改动：
 
-### 核心：插件授权兜底轮询改看授权水位（讨论串 #68；核心迁移 0136，只加不删；改库，托管升级按 primary-first-v1 发布，升级前必须备份，上线后不能直接回退到 0.3.14；插件协议 4、Host API 11 不变）
+### 核心：插件授权兜底轮询改看授权水位（核心迁移 0136，只加不删；改库，托管升级按 primary-first-v1 发布，升级前必须备份，上线后不能直接回退到 0.3.14；插件协议 4、Host API 11 不变）
 
 - **对账不再每轮重读授权**（CONTRACTS §5.7“授权水位”）：rollout 对账每 5 秒对每个本地插件实例重读插件行和授权（`plugin_permission_grants` ∪ `plugin_staged_grants`），线上约每秒 17 次。现在每插件一个授权水位 `plugin_auth_revisions.revision`，对账在已有的插件查询里顺带读出，水位没变就不读库，变了才全量重读。事件不看水位：授权写入后的本节点刷新照旧无条件重读；其他节点收到 `plugin:events` 的 `config` 广播后，下一轮对账对该插件强制重读（水位按 0），不受水位影响。撤权 fence 不变。广播丢失时靠兜底对账收敛，最坏为一个对账间隔（5 秒）加一轮对账的耗时。
 - **托管核心的就绪检查同样看水位**：网关约每 3 秒查一次核心 status，其中就绪检查原来每次为每个启用插件读一次授权表；现在按（插件、本地版本、水位）缓存上次读到的授权，水位或本地版本变了才重读，判定逻辑不变。
 - **迁移 `0136_plugin_auth_revisions.sql`**：新表 `plugin_auth_revisions(plugin_key, revision)`，按现有插件回填 1；触发器在写入的同一事务里递增水位：两张授权表的增删改与 TRUNCATE、`plugins` 新插入的行和 `config_enc`、`egress_policy`、`resource_limits` 的变化（其它列不递增）。只有非托管部署可能出现新旧核心混跑：这时老核心写授权同样递增，老核心自己照旧每轮全量读。
 - **托管部署不能直接回退**：0.3.14 及更早的核心遇到库里不认识的迁移会拒绝启动（`VerifyCoreSchema`），网关也拒绝跨 schema 的自动回退；上了 0136 后要回到 0.3.14 只能用升级前的数据库备份恢复，所以升级前必须备份。
 
-### 核心：账号探测要完整回答、有时限、写不计费的使用记录（讨论串 #67；核心迁移 0135，改库的版本按 primary-first-v1 发布；迁移只给 `usage_logs` 加一个带常量默认值的列（只改目录、不重写表）；非托管部署回退到旧核心是安全的（旧核心照常读写），但已写入的 probe 记录会进入旧版本的概览和汇总；托管部署上了新迁移后不能直接回退到 0.3.14（旧核心拒绝启动、网关拒绝跨 schema 回退），只能用升级前的备份恢复；插件协议 4、Host API 11 不变）
+### 核心：账号探测要完整回答、有时限、写不计费的使用记录（核心迁移 0135，改库的版本按 primary-first-v1 发布；迁移只给 `usage_logs` 加一个带常量默认值的列（只改目录、不重写表）；非托管部署回退到旧核心是安全的（旧核心照常读写），但已写入的 probe 记录会进入旧版本的概览和汇总；托管部署上了新迁移后不能直接回退到 0.3.14（旧核心拒绝启动、网关拒绝跨 schema 回退），只能用升级前的备份恢复；插件协议 4、Host API 11 不变）
 
 - **`ProbeAccountModel` 只认正常结束的完整回答**（CONTRACTS §163.2）：回答新增 `finish_reason`（各协议归一为 `stop`、`length`、`content_filter`、`refusal`、`tool_calls`、`other`，没收到结束事件为空）和 `input_tokens`、`output_tokens`。2xx 但没有正常结束（被截断、拒答、内容过滤、停不下来）时 `ok=false`、`error_code="incomplete_answer"`，`error_message` 写明结束原因，已收到的文本照常返回。
 - **单条探测有时限**：请求新增 `timeout_seconds`（0 取 300 秒，最多 900 秒），超时 `ok=false`、`error_code="probe_timeout"`，返回已收到的文本。SDK `protocol.ProbeTimeout`、`ProbeDefaultTimeout`、`ProbeMaxTimeout`、`ProbeFinishStop`。
-- **每条探测写一条使用记录，不计费**：`usage_logs` 新增 `source_plugin`（迁移 `0135_usage_source_plugin.sql`，只改目录、不重写表），记调用插件（如 `modelcheck`）；记录没有用户、Key、分组，`billing_status` 为 `free`、费用 0，不扣余额、不占 Key 额度、不计入账号与统计里的费用，也不发 `usage.recorded`；按全局价格算出的成本只作参考写进 `billing_detail.reference_cost`。管理员的使用记录在“用户”处显示来源（“模型检测”），“更多筛选”里可按来源（网关请求 / 插件请求）筛选，接口另有 `source_plugin=<key>`；计费详情显示“参考费用（不计费）”。运营方的概览（总量与今日活跃用户）、汇总（`/usage/summary` 的所有维度，含总量 `group_by=none`、按分组、按 Key、按用户）和实时指标（`/usage/realtime` 的 RPM、TPM、近一分钟失败数）默认不含探测记录（讨论串 #69 统一口径，CONTRACTS §66.7、§163；之前按分组的排行会多出一个“0”分组、实时失败数会被检测拉高），显式传 `source=plugin`（只看探测）或 `source=all`（都算）时照样查得到；按用户的汇总始终不含。导出的“用户”列写来源名称；账号侧的统计和账号用量仍计入探测的请求数和 token（账号真实服务的用量，费用为 0）。账号控制台的“测试”仍不写使用记录。
-- **升级与回退**：改库，按 primary-first-v1 发布，升级前备份；托管部署回退只能用备份恢复（见上）。步骤见 `next/deploy/gateway/ovh/README.md`“待上线”一节。
+- **每条探测写一条使用记录，不计费**：`usage_logs` 新增 `source_plugin`（迁移 `0135_usage_source_plugin.sql`，只改目录、不重写表），记调用插件（如 `modelcheck`）；记录没有用户、Key、分组，`billing_status` 为 `free`、费用 0，不扣余额、不占 Key 额度、不计入账号与统计里的费用，也不发 `usage.recorded`；按全局价格算出的成本只作参考写进 `billing_detail.reference_cost`。管理员的使用记录在“用户”处显示来源（“模型检测”），“更多筛选”里可按来源（网关请求 / 插件请求）筛选，接口另有 `source_plugin=<key>`；计费详情显示“参考费用（不计费）”。运营方的概览（总量与今日活跃用户）、汇总（`/usage/summary` 的所有维度，含总量 `group_by=none`、按分组、按 Key、按用户）和实时指标（`/usage/realtime` 的 RPM、TPM、近一分钟失败数）默认不含探测记录（统一口径，CONTRACTS §66.7、§163；之前按分组的排行会多出一个“0”分组、实时失败数会被检测拉高），显式传 `source=plugin`（只看探测）或 `source=all`（都算）时照样查得到；按用户的汇总始终不含。导出的“用户”列写来源名称；账号侧的统计和账号用量仍计入探测的请求数和 token（账号真实服务的用量，费用为 0）。账号控制台的“测试”仍不写使用记录。
+- **升级与回退**：改库，按 primary-first-v1 发布，升级前备份；托管部署回退只能用备份恢复（见上）。步骤见内部部署记录。
 
-### modelcheck 0.3.0（讨论串 #67）：官网口径的 75% 阈值与各轮计票、检测明细、参考库随插件内置（插件迁移 `0003_votes_history.sql`、`0004_mismatch_model.sql`，核心无迁移，可滚动）
+### modelcheck 0.3.0：官网口径的 75% 阈值与各轮计票、检测明细、参考库随插件内置（插件迁移 `0003_votes_history.sql`、`0004_mismatch_model.sql`，核心无迁移，可滚动）
 
 - **判定改用官网口径**（CONTRACTS §164.10）：每轮第一名置信度不低于 75% 才算“相符”或“不符”，多数轮相符才相符、多数轮不符才不符，否则记为新状态“置信度不足”。置信度不足和样本不足一样不触发自动停用、也不解除。界面显示各轮计票（如“相符 2/3”）和参考库版本，平均概率只作参考。
 - **回答是否有效跟 SDK 走**：不再照抄 SDK 的数字门槛，改用 SDK 对每条回答的诊断决定是否补发。
@@ -494,112 +386,55 @@
 - **检测被打断时保留已跑完的轮**：明细照记（状态“失败”），结果保持“检测中”，由续跑重新检测，不记成失败。
 - **账号删除后清理**：订阅 `account.deleted`，删掉该账号的检测结果和明细。新增宿主权限 `events`（只订阅这一个事件），升级时需要管理员重新确认授权。
 - **参考数据的来源与许可**：SDK fork 记下上游 commit（`third_party/lmfpd/SUB2API.md`：tag `sdk/go/v0.2.2`，`f5eab0c4`）；参考库的来源 `https://lm.ikale.io/data/`、获取时间、大小和摘要写在 `internal/verifier/ikale/refdata/README.md`；数据按 MIT 许可，已获作者授权随插件再分发，版权方与 `third_party/lmfpd/LICENSE` 一致。
-- **升级说明**（步骤见 `next/deploy/gateway/ovh/README.md`“待上线”一节）：
-  - 新增 `events` 权限（中风险）。作为内置包随核心升级时，核心启动时的系统同意（`ensureBuiltin`，CONTRACTS §5.7 内置插件约定）会按清单授予全部宿主权限，0.3.0 直接被批准，已启用的部署随即切到 0.3.0 并执行插件迁移 0003、0004，不会停在 `awaiting_consent`（0.3.15 在 server 上实测如此）。只有从商店或手动上传升级时，才要管理员在控制台确认授权。去掉 `net` 是收窄。
+- **升级说明**（步骤见内部部署记录）：
+  - 新增 `events` 权限（中风险）。作为内置包随核心升级时，核心启动时的系统同意（`ensureBuiltin`，CONTRACTS §5.7 内置插件约定）会按清单授予全部宿主权限，0.3.0 直接被批准，已启用的部署随即切到 0.3.0 并执行插件迁移 0003、0004，不会停在 `awaiting_consent`。只有从商店或手动上传升级时，才要管理员在控制台确认授权。去掉 `net` 是收窄。
   - 事件订阅从建立时的最新事件开始，不回放历史：0.3.0 启用前已删除账号的结果和明细不会被清理。启用后用数据库超级用户执行一次：`DELETE FROM plg_modelcheck__results r WHERE NOT EXISTS (SELECT 1 FROM accounts a WHERE a.id = r.account_id AND a.deleted_at IS NULL);`，对 `plg_modelcheck__runs` 执行同样的语句。
-  - 回退到 0.2.1 时，0.2.1 不认识新状态 `low_confidence`，这些结果不会被正确显示和计数；回退前先删掉它们（`DELETE FROM plg_modelcheck__results WHERE state = 'low_confidence';`），由 0.2.1 重新检测。
 
 ## 2026-12-16
 
-### 核心 0.3.14（2026-12-16，仅 server 集群；ec2pool 仍 0.3.13）：codex 0.7.7 跨节点共享状态、modelcheck 0.2.1、请求热路径三项缓存（`e4d0c2b5e`；核心无迁移，modelcheck 插件迁移 0002；server 双节点 rolling-v1 零中断；网关仍 0.1.141）
+### 核心 0.3.14（2026-12-16，仅双节点集群；单节点环境仍 0.3.13）：codex 0.7.7 跨节点共享状态、modelcheck 0.2.1、请求热路径三项缓存（`e4d0c2b5e`；核心无迁移，modelcheck 插件迁移 0002；双节点集群 rolling-v1 零中断；网关仍 0.1.141）
 
-- **部署前**：备份 `~/sup2api-managed/backups/core-0.3.14-pre/before-0.3.14-20261216T145008Z.dump`（715,348,983 字节，`pg_restore --list` 918 条，sha256 `b2740b18…af8332`；modelcheck 迁移 0002 带不可逆的数据 UPDATE，所以备份）。只读导出失败策略、审核配置、codex 设置、计费设置、modelcheck 配置与结果、`sticky_rules`（只有两条内置 `failover` 规则，没有 `on_failure=stick`）、#134–#149 状态、`pg_stat_user_tables` 与流量基线（共享目录 `thread66/server-pre/`，不含密钥）。
-- **上线**（北京时间 22:52–22:57）：预检 rolling-v1、blockers 为空（expected_revision 633）；计划 `5573752c6f165b6425e46b8271760f86` 22:55:38–22:56:41，先 ccp 后 sup2api-1。3130、`api.prophey.ai`、ccp 本机 3140 的 `/readyz` 每秒探测全程 200，**中断 0 秒**。22:57:00 内置升级把 codex 切到 0.7.7（rollout #349），22:57:15 modelcheck 切到 0.2.1（rollout #350，迁移 `0002_insufficient.sql` 于 22:57:08 执行，14 行 mismatched/uncalibrated 改为 insufficient），全集群统一生效。23:07:52 按用户同意经管理接口重新启用 #134–#149（16 个，原为 12-15 管理员停用）。
-- **核验**：
-  - 两节点核心 0.3.14，9 个启用插件 active、restarts 0（codex 0.7.7、modelcheck 0.2.1，其余不变）；日志 ERROR 0、panic 0。失败策略、codex 设置、计费设置、名单、modelcheck 配置与升级前一致（moderation 设置在 23:15 由管理员在控制台自行修改，与本次发布无关）。
-  - **跨节点共享**：同一 `prompt_cache_key` 先后打两个节点，第二轮 `sticky_hit=true` 命中同一账号，反方向同样通过。
-  - Redis 不可用时（按代码，没有实测停 Redis）：请求不发上游，换号、不冷却、不停号；Redis 整体不可用时核心自身先以 `503 sticky store unavailable` / `account limits unavailable` 失败。
-  - modelcheck 分组 22 手动检测（17 个号约 6 分钟）：结果带 `valid_samples`；matched 1、mismatched 10（均为校准概率，检出 gpt-5.6-luna）、insufficient 6（valid_samples 2/3，显示“置信度不可用”），库里不再有 mismatched + uncalibrated，“未校准 2.4%”不再出现。
-  - 调度（共享目录 `thread66/codex-dispatch-review.md` 的 C-0～C-8）：时钟同步；粘性跨节点一致；没有新增冷却或自动停用，冷却没有串号；529 仍按失败策略 revision 10 同号重试一次后换号（与升级前一致）；`local state`、`local capacity` 0 次。
-  - 延迟：ccp 上 #150 单次尝试的 codex 请求升级前 p50 2333ms、升级后 2157ms，看不出共享状态 KV 的额外开销。
-- **观察**（北京时间 23:22–23:42）：21 次请求全部成功，5xx、429、overloaded、401、499 都是 0，计费 pending/failed 0，无自动停用，`local state` 0 次，日志 ERROR 0。升级前 1 小时 116 次、65.52%，失败全是 Gemini 400（客户端 maxOutputTokens 超限）。api_key 118（new-api 渠道 392）两个窗口都没有流量。
 - **已知事项**：
-  - 授权表后台重读的速率没有下降：`plugin_permission_grants` idx_scan 升级前后都是约 17.3 次/秒（`plugin_staged_grants` seq_scan 约 34.6 次/秒）。Host 调用已经不再查 PG，剩下的来自 rollout reconcile 每 5 秒（及每次广播）给每个实例重读授权快照，0.3.13 起就有；另开讨论串处理。API Key 缓存、配置快照因夜间流量太低，表级计数看不出效果。
+  - 授权表后台重读的速率没有下降：`plugin_permission_grants` idx_scan 升级前后都是约 17.3 次/秒（`plugin_staged_grants` seq_scan 约 34.6 次/秒）。Host 调用已经不再查 PG，剩下的来自 rollout reconcile 每 5 秒（及每次广播）给每个实例重读授权快照，0.3.13 起就有；另行处理。API Key 缓存、配置快照因夜间流量太低，表级计数看不出效果。
   - modelcheck 的“gpt-6-astra 与 gpt-6.1-sol 视为同一模型”“跳过停用账号”两项代码已上线，但这次检测没有号检出这两个模型、分组 22 也没有停用号，线上暂时没有条件观察到。
-  - #134–#149 已重新启用。这些号上游较慢（单次 7–14 秒）且常遇 529 同号重试，ccp 上 codex 整体延迟 p50 由约 2.3 秒升到约 8 秒；modelcheck 有 10 个被校准判为 gpt-5.6-luna。
-- **回退**：codex 0.7.7 生效后，0.3.13 的反向计划会被预检拦下（`plugin codex@0.7.7 is incompatible with core 0.3.13`）。先 `POST /api/v1/plugins/codex/upgrade {"version":"0.7.6"}`（未实测，超管需 step-up），两节点确认 0.7.6 active 后立即用 0.3.13 清单 `201a10d9d77e51689fbec1218863cab01ac5fefb283b63f4c3b8daec02f187e7` 建 `rolling-v1` 反向计划（先只读预检）；中间若有 0.3.14 节点重启，内置升级会把 codex 升回 0.7.7。modelcheck 0.2.1 可以留在 0.3.13 上；迁移 0002 改成 insufficient 的行回不去，需要时从备份取 `plg_modelcheck__results`。Redis 里的 `plugin:kv:codex:hs:*` 键 0.7.6 不用，大多带 TTL 自然过期。
-- 现场文件：server `~/rel0314/`、`~/sup2api-managed/stage/own-0.3.14/`；dmit `/root/rel0314/`；部署记录见共享目录 `thread66/deploy-server.md`。
 
 本次发布包含的改动：
 
-### 核心：请求热路径的三项缓存（讨论串 #66；无迁移，可滚动；插件协议 4、Host API 11 不变）
+### 核心：请求热路径的三项缓存（无迁移，可滚动；插件协议 4、Host API 11 不变）
 
 - **插件授权改为内存快照，撤权加 fence**（CONTRACTS §5.7“授权快照与撤权 fence”）：`HostService` 调用只按插件实例内存里的授权快照判定，不再每次在 PG 里跑一条 `grants.Holds`。授权写入提交后本节点立即刷新快照，同时在 `plugin:events` 上广播，其他节点收到后立即刷新；广播丢失时靠 rollout 每 5 秒的 reconcile 收敛，最坏 5 秒。快照里每条授权带 fence：撤销或改了 scope 的刷新会取消在这条授权下正在执行的 Host 调用（`PERMISSION_DENIED`）。
 - **API Key 鉴权本地缓存**（CONTRACTS §168）：鉴权 SQL 的结果进各节点的进程内 LRU，普通 Key 30 秒、设了额度上限的 Key 2 秒，不存在的 Key 负缓存 5 秒；额度用尽时结算按主键读一次 Key 并立即失效；新建、修改、轮换、删除 Key 和修改用户后在本节点删掉条目并广播 `apikey:changed`，其他节点立即失效。缓存的是行，过期、IP 白名单、分组状态、`gateway:use` 每个请求照旧判断；带代次防回填，同一哈希的并发未命中单飞。
 - **配置快照 stale-while-revalidate，`account:changed` 按 id 失效**（CONTRACTS §167）：网关设置（五行合并为一条查询）、粘性规则、计费设置、价格、代理、账号候选与详情等缓存过期后先返回旧值、后台单飞刷新，请求不再等 PG（节点冷启动后第一次读除外）；载入失败保留旧值。`account:changed` 带 `account_id` / `group_ids`，只失效相关账号和分组的快照，不再清空本节点全部账号快照。
 
-### modelcheck 0.2.1（讨论串 #65，PR #50）：过载时补发凑满样本，样本不足不再判不符（插件迁移 `0002_insufficient.sql`，核心无迁移，可滚动）
+### modelcheck 0.2.1（PR #50）：过载时补发凑满样本，样本不足不再判不符（插件迁移 `0002_insufficient.sql`，核心无迁移，可滚动）
 
 - **补发凑满 3 条有效回答**（CONTRACTS §164.9）：探测遇到上游过载、限流、5xx 或回答流截断，或者回答的数字不够时，这道题等约 2 s、5 s 后再发，每题最多发 3 次。同一账号的补发逐题进行，不并发。一次检测开始 4 分钟后不再补发。鉴权失败、模型不支持等 4xx 不补发。
 - **样本不足**：每轮都凑不满 3 条有效回答、拿不到校准概率时，结论记为“样本不足”。界面显示“置信度不可用 · 基于 n/3 条有效样本”，不再把约 2.4% 的投票份额当概率显示。样本不足不算不符，不触发自动停用，也不触发解除。迁移把 0.2.0 留下的这类“指纹不符”改为“样本不足”。
 - **gpt-6-astra 与 gpt-6.1-sol 视为同一模型**：指纹区分不了这两个模型，声明其中一个、检出另一个算相符。
 - **跳过停用账号**：手动停用或出错的账号不再入队检测；检测进行中被停用的账号不再发探测。
 
-### 核心：插件 KV 条件写 `KVCompareAndSwap`（讨论串 #63 块 A，PR #51；无迁移，可滚动；插件协议 4、Host API 11 不变）
+### 核心：插件 KV 条件写 `KVCompareAndSwap`（PR #51；无迁移，可滚动；插件协议 4、Host API 11 不变）
 
-- **`HostService.KVCompareAndSwap`**（CONTRACTS §166）：插件对自己的一个 KV 键做原子的比较后写入或删除，期望“不存在”时就是 SETNX；不成立时回答里带着现值，重试不用再读。核心用自己的 Lua 脚本在 Redis 里一步完成（一次授权复核、一条 `EVALSHA`），授权仍是 `kv`，键、值、TTL 的规则与 `KVSet` 相同，不需要管理员重新同意。用于 codex 跨节点共享会话池、轮次池等状态（#63）。
+- **`HostService.KVCompareAndSwap`**（CONTRACTS §166）：插件对自己的一个 KV 键做原子的比较后写入或删除，期望“不存在”时就是 SETNX；不成立时回答里带着现值，重试不用再读。核心用自己的 Lua 脚本在 Redis 里一步完成（一次授权复核、一条 `EVALSHA`），授权仍是 `kv`，键、值、TTL 的规则与 `KVSet` 相同，不需要管理员重新同意。用于 codex 跨节点共享会话池、轮次池等状态。
 - SDK `pluginsdk.KVCompareAndSwap(ctx, host.KV(), ns, key, pluginsdk.KVCASRequest{...})`，TTL 按整秒向上取整；没有这个调用的旧核心回 gRPC `Unimplemented`，SDK 把它变成 `pluginsdk.ErrKVCASUnsupported`，没有非原子的回退。`pluginsdktest.FakeHost` 原子实现。
 - 只新增 RPC，不升 Host API（沿用 CONTRACTS §93.7），可以滚动上线，不用换网关。用到它的插件把 `hostCompat` 下限提到第一个带它的核心版本。
 
-### 核心 0.3.13 上 server 集群与 ec2pool：modelcheck 0.2.0 检测不再全集群串行、内置 codex 换成线上 0.7.6 原包（`f55c5de80`；无迁移；server 双节点 rolling-v1 零中断，ec2pool 单节点 primary-first 约 4 秒；网关仍 0.1.141）
-
-- **server 集群**（北京时间 02:34–02:57）：
-  - 备份 `~/sup2api-managed/backups/core-0.3.13-pre/before-0.3.13-20261215T181144Z.dump`（766,424,379 字节，`pg_restore --list` 918 条，sha256 `580a4a4e…83969c93`）；另导出失败策略、codex 设置、计费设置、审核器全量 GET、modelcheck 配置（分组 22、每 6 小时）。
-  - 预检 rolling-v1、blockers 为空（expected_revision 631）；计划 `eeb8d978c4aa3311e1de8f7dd28a557e` 02:34:05–02:35:05 先 ccp 后 sup2api-1，3130 与 `api.prophey.ai` 的 `/readyz` 全程 200，**中断 0 秒**。02:35:22 内置同步把 modelcheck 升到 0.2.0，02:35:28 两节点新实例启动（无插件迁移）。
-  - 核验：两节点核心 0.3.13，9 个启用插件 active、restarts 0（modelcheck 0.2.0 仍为启用，codex 0.7.6，moderation 0.16.1）；日志 ERROR 0、panic 0；失败策略、codex 设置、计费设置、审核配置、modelcheck 配置与升级前一致。
-  - 其他冒烟（临时密钥已删）：分组 9 Claude、分组 19 Gemini 经两节点 7/8 返回 200 且已计费（1 个 Gemini 上游 502）；余额变化等于冒烟费用，无预扣，`503 billing busy` 0。
-  - 观察 02:35–02:57：34 次请求，失败只有 codex 号停用导致的 503 no_account 12 次（升级前 1 小时 27 次）和 Gemini 上游 502 2 次，计费 pending/failed 0，无自动停用；`/readyz` 203 次探测全 200。api_key 118（new-api 渠道 392）升级前后都没有流量，无法对比。
-  - **modelcheck 提速**：分组 22（16 个号、gpt-6.3-astra）一批，0.1.0 定时批（02:00:01–02:33:53）**33.9 分钟** → 0.2.0 手动批（02:36:07–02:39:49）**3.7 分钟**。探测各 144 次，overloaded 比例 59.7% → 50.0%，并发没有让上游过载变多；这些号已停用、没有真实流量，对正常流量无影响。两批结论几乎都是 mismatched（与 #58 已知的判定问题一致）。停用的号仍会被巡检。
-- **ec2pool**（北京时间 10:43–11:17）：
-  - 没有用 server 的清单：ec2pool 的内置包和 builtin/trust.pub 用本机密钥 `sup2api-ec2pool-2026`，换成 server 的 `sup2api-plugins-2026` 会让已装插件验签失败。改为本机用同一提交 `f55c5de80` 构建（`/opt/sup2api-gw/stage/own-0.3.13/`），清单 **`f5c6058002510f7d4cb2b54efba7f8ce4eaa0eb54a8af571a16bde246c9b8ce3`**（与 server 不同）；`bin/sub2api` `d823cef2…1f02` 与 server 逐字节一致。没变的内置包复用 ec2pool 自己的原包（moderation-0.16.1 `f086e9c1…`、codex-0.7.6 `a5b627aa…` 均与线上一致），只有 modelcheck-0.2.0（`1592594f…`）用 ec2pool 密钥新签；与 0.3.12 bundle 比对只有这三处变化，trust.pub 不变，17 个包离线校验通过。
-  - 备份 `/opt/sup2api-gw/backups/sup2api-pre-0.3.13-20261216T025557Z.dump`（208,636,226 字节，112 个 TABLE DATA 条目，sha256 `a2318a9b…a030d3c5`）；另导出失败策略、codex 设置、审核配置、账号协议、modelcheck 状态与 #37 PG 内存参数。
-  - 预检 primary-first-v1、blockers 为空（expected_revision 66）；计划 `43d3a5c11da5b0c888772c15870a1619`，`/readyz` 本机 10:56:38.2–10:56:42.2 **中断约 4.0 秒**，公网 sslip 约 4.2 秒；revision 66 → 68。
-  - 核验：核心 0.3.13、迁移 134，6 个启用插件 active、restarts 0；modelcheck 存入 0.2.0 包，仍为预装未启用；日志 ERROR 0、panic 0；失败策略、#37 PG 内存参数（8g / 2GB / 6GB）、codex 设置、审核配置（未配审核器）、账号协议与升级前一致，codex 包与 helper 哈希不变。
-  - 观察 10:56–11:17：1559 次请求，成功率 98.97%（升级前 1 小时 2885 次，99.34%），5xx 1（上游连接失败）、429 / overloaded / 401 都是 0，只有 15 个 499，无自动停用；`/readyz` 215 次探测全 200。日志里换号前的上游 `server_is_overloaded` 次数与升级前几个半小时相当（49–53 次/半小时），属上游波动。
-  - 回退：无迁移，可用 0.3.12 清单 `791d897f…5a4b` 先只读预检，再建 primary-first-v1 反向计划（约 4 秒中断）；插件只升不降。
-- **回退（server）**：无迁移，可用 0.3.12 清单 `6d1a4f2f…b280` 建 rolling-v1 反向计划（先只读预检）；插件只升不降，核心回退后 modelcheck 仍是 0.2.0。modelcheck 需要回到 0.1.0 时先停用插件或在配置里关掉 `enabled`，或手工 `POST /api/v1/plugins/modelcheck/upgrade {"version":"0.1.0"}`（表结构相同，未实测）。
-- 现场文件：server `~/rel0313/`、`~/sup2api-managed/stage/own-0.3.13/`；ec2pool `/opt/sup2api-gw/rel0313/`、`/opt/sup2api-gw/stage/own-0.3.13/`、worktree `/opt/sup2api-gw/src0313`；部署记录见共享目录 `thread61/deploy.md`。
+### 核心 0.3.13 上双节点集群与单节点环境：modelcheck 0.2.0 检测不再全集群串行、内置 codex 换成线上 0.7.6 原包（`f55c5de80`；无迁移；双节点集群 rolling-v1 零中断，单节点环境 primary-first 约 4 秒；网关仍 0.1.141）
 
 本次发布包含的改动：
 
-### modelcheck 0.2.0（讨论串 #58，PR #48）：检测不再全集群串行（只改插件；无迁移，核心、插件协议、Host API 不变）
+### modelcheck 0.2.0（PR #48）：检测不再全集群串行（只改插件；无迁移，核心、插件协议、Host API 不变）
 
 - **一次运行检测一批**（CONTRACTS §164.4）：“立即检测”、新纳入首检和定时巡检都只把对象标为“检测中”并入队一个 `manual_verify` 批任务；运行内所有账号同时检测（每个账号一个 goroutine，不限并发度），同一账号的模型逐个检测，每轮只取一次账号目录。原来每个“账号×模型”一个任务，受核心按任务名的租约限制全集群同一时刻只能跑一个（线上 16 个账号一批约 32–37 分钟）；现在一批的耗时约等于最慢那个账号的检测时间（每号 1 个模型时约 1–2 分钟），与账号数无关。
 - 单个对象上游失败只记这一个为失败；结论写库失败时只重试没完成的对象；接近 30 分钟超时时停止开始新检测并自动续跑剩余对象。运行中再点“立即检测”会并入当前批的下一轮。
 
 ## 2026-12-15
 
-### 核心 0.3.12 上 server 集群与 ec2pool：moderation 0.16.1（`635bd1757`；核心无迁移，插件迁移 0016 删除相似度表和列；server 双节点 rolling-v1 零中断，ec2pool 单节点 primary-first 约 4 秒；网关仍 0.1.141）
-
-- **发布方式**：沿用 0.3.6 发布 moderation 0.16.0 的做法，发核心 0.3.12 = 0.3.11（develop `9f6efbfb1`）+ moderation 0.16.1，内置同步在新核心起来后把 moderation 从 0.16.0 升到 0.16.1（插件 rollout：协调者执行迁移 0016 → 各节点备好新实例 → 切换）。没有用"上传插件包热升级"：server 管理员开了 2FA，上传后的批准要过 step-up；而核心包里的内置插件由核心自动批准，且下一次核心发布本来就会带上 0.16.1。核心二进制只有版本号变化，两台的 `bin/sub2api` 均为 `f5478e40…027832e`、`bin/sub2api-plugin` 均为 `e86e4971…409c726f`（逐字节一致）。
-- **构建**：两台各自本机构建（`thread/56-moderation-0-16-1-04-00-oom` `635bd1757`，GitHub CI / next CI / Security Scan 全部通过；本地全量门禁通过）。与 0.3.11 bundle 逐文件比对只有 `bin/sub2api`、`bin/sub2api-plugin` 和 moderation 包变化，其余 11 个内置包复用 0.3.11 已签名原包；Rust 桥复用 0.3.11 的构建产物。schema 不变（`ff74a74e…6944ee4`），清单 strategy rolling。17 个第一方包 + 线上 codex 0.7.6 离线生产模式校验通过。
-  - server：插件密钥 `sup2api-plugins-2026`，清单 `6d1a4f2f407ad27c29cc70649e046e1bc152d8c0a3d314e0460f289fc666b280`，bundle `48a881683e6908bc69fb8c16b11873bdb9d751627b29bfe76af9a357b3fd3f07`，`moderation-0.16.1.s2plugin` `7d3d2422…`。
-  - ec2pool：插件密钥 `sup2api-ec2pool-2026`，清单 `791d897f4fb5b7192484d2ad18c2faf49ba03be9097421b4386aa4ad89865a4b`，bundle `29c9db842e52285d68185d8ec2fe3b8ea294e01d7a0792dc310b59cc64269a4d`，`moderation-0.16.1.s2plugin` `f086e9c1…`。
-- **server 集群**（北京时间 19:01–19:20）：
-  - 备份 `~/sup2api-managed/backups/core-0.3.12-pre/before-0.3.12-20261215T105648Z.dump`（755,457,028 字节，`pg_restore --list` 944 条，sha256 `cabb1b5b…23492124`）。
-  - 预检 rolling-v1、blockers 为空（expected_revision 629）；计划 `ffbd88aa50c21eb84d9c7bdf404ca723` 19:01:05–19:02:04 先 ccp 后 sup2api-1。`127.0.0.1:3130` 与 `api.prophey.ai` 的 `/readyz` 每 0.25 秒探测，全程 200，**中断 0 秒**。
-  - 19:02:28.98 ccp 内置同步发起 moderation 0.16.0 → 0.16.1；19:02:32.35 迁移 `0016_drop_sim.sql` 执行；19:02:33 两节点 0.16.1 实例启动。升级窗口内 ccp 上仍在排空的 0.16.0 进程有 1 次写记录、2 次写小时统计因列已删除失败（19:02:33.35–19:02:40.93，约 7.6 秒，符合预期），放行/拒绝不受影响，之后再无此类日志。
-  - 核验：两节点核心 0.3.12，9 个启用插件 active（moderation 0.16.1，codex 按只升不降仍 0.7.6；modelcheck 0.1.0 在本次升级前已是启用状态，未改动），restarts 0；日志 ERROR 0、panic 0。sim 三张表、`events.sim_hit/sim_conflict`、`stats_hourly.sim_*` 四列及相关 12 个索引都已不存在。审核设置、流程、审核器、渠道、失败策略、codex 设置、计费设置前后一致；绑定只少了 `sim_mode` 字段（预期）。两节点状态接口 config_version 42、enabled、errors 0。
-  - 审核功能：升级后 18 分钟写入 53 条审核记录，`stats_hourly` 正常累加（11 点小时已审 900 次）。
-  - cleanup：手动触发 `POST /plugins/moderation/jobs/cleanup/run`，在 sup2api-1 上 0.53 秒完成（"deleted 754 events and 0 expired watch entries"，不再重建停用集）；插件进程 VmHWM 36.7 MB → 37.2 MB（升级前 0.16.0 进程 VmHWM 6.8 GB）。
-  - 冒烟（临时密钥 186、187 已删除）：分组 9 `/v1/messages` 非流式与流式、分组 19 Gemini，经公网（ccp）和 3130（sup2api-1）各发一次，7/8 返回 200 且已计费；1 个 Gemini 非流式返回 503 no_available_account（上游账号临时不可用，属既有噪声，同组流式和 3130 均成功）。
-  - 流量（19:02–19:20 观察）：150 次请求，网关侧 5xx 0；失败为上游 400 内容过滤 12、流内 overloaded 1、no_account 1，无自动停用。升级前 1 小时成功率 77.94%（主要是上游 400 "Penalty is not enabled"），观察窗口 90.67%。api_key 118（new-api 渠道 392）两个窗口都没有流量。
-- **ec2pool**（北京时间 19:20–19:38）：
-  - 备份 `/opt/sup2api-gw/backups/sup2api-pre-0.3.12-20261215T112028Z.dump`（201,697,730 字节，115 个 TABLE DATA 条目，sha256 `a7c31c2f…f653f91bf0`）。
-  - 预检 primary-first-v1、blockers 为空（expected_revision 64）；计划 `671bb1bafe23fcdb7191ff8d4dd23244`，`/readyz` 在 19:21:03.7 变 503、19:21:07.9 恢复，**中断约 4.0–4.2 秒**（本机与公网一致）。19:21:16.6 内置同步升 moderation，19:21:17.0 迁移 0016 执行，19:21:17.3 0.16.1 启动。
-  - 核验：核心 0.3.12，迁移 134，6 个启用插件 active、restarts 0，日志 ERROR 0、panic 0；sim 表、列、索引都已删除；#37 PG 内存参数（8g / 2GB / 6GB）、失败策略、codex 设置、审核配置（这台未配审核器，记录为 0）、账号协议设置前后一致。
-  - cleanup：手动触发 33 毫秒完成，插件进程 VmRSS 约 41 MB。
-  - 冒烟（临时密钥已删除）：`/v1/responses`、`/v1/chat/completions`、`/v1/messages` 非流式与流式 6 项 200 且已计费，原生 WS 两轮 `WS-SMOKE OK`；零预扣、零 503 billing busy，扣费流水链式闭合。
-  - 流量（19:21–19:38 观察，含冒烟）：671 次请求，成功率 99.55%（升级前 1 小时 98.24%），5xx、429、overloaded、401 都是 0，只有 3 个 499 客户端取消；无自动停用。观察结束时插件进程 VmHWM 约 106 MB。
-- **回退**：
-  - 核心可只读预检回退到 0.3.11（无核心迁移），但插件只升不降，回退核心后 moderation 仍是 0.16.1。
-  - moderation 回到 0.16.0 需要先手工补回迁移 0016 删掉的表和列（按 0015/0014 的定义），再 `POST /api/v1/plugins/moderation/upgrade {"version":"0.16.0"}`（未实测），否则 0.16.0 写记录和统计会失败；相似度数据已删除，不可恢复，只能整库恢复上面的备份（丢失备份后的新写入）。
-  - 首选修复前进。
-- 现场文件：server `~/rel0312/`、`~/sup2api-managed/stage/own-0.3.12/`、worktree `~/sup2api/release-0.3.12`；ec2pool `/opt/sup2api-gw/rel0312/`、`/opt/sup2api-gw/stage/own-0.3.12/`、worktree `/opt/sup2api-gw/src0312`。部署记录见共享目录 `thread56/deploy.md`。
+### 核心 0.3.12 上双节点集群与单节点环境：moderation 0.16.1（`635bd1757`；核心无迁移，插件迁移 0016 删除相似度表和列；双节点集群 rolling-v1 零中断，单节点环境 primary-first 约 4 秒；网关仍 0.1.141）
 
 本次发布包含的改动：
 
-### moderation 0.16.1（讨论串 #56）：移除相似度拦截（含每天 04:00 cleanup 停用集重建导致的 OOM），迁移 0016 删除相似度表和列，精确缓存不变
+### moderation 0.16.1：移除相似度拦截（含每天 04:00 cleanup 停用集重建导致的 OOM），迁移 0016 删除相似度表和列，精确缓存不变
 
 - **删除相似拦截 / 相似缓存整个功能**（CONTRACTS §72.19）：`internal/moderation/sim` 包、`simblock.go`、请求路径上的相似匹配、条目写入、`sim.changed` 广播、复审纠正；**`cleanup` 任务不再重建停用 shingle 集**——0.16.0 每天把近 3 天最多 2 万条通过记录全文读进内存切 shingle，峰值 6–7 GB，导致 8 GB 生产机 OOM。`cleanup` 其余步骤（回填、观察名单到期、保留期清理）照旧，每一步和每个循环在任务超时（ctx 结束）时停止。
 - **迁移 0016 删除相似度对象**（`0016_drop_sim.sql`，`IF EXISTS` 可重复执行，`lock_timeout = 10s`）：删表 `sim_entries`、`sim_negatives`、`sim_stop_shingles`；先删索引 `events_sim_hit_idx`、`events_sim_conflict_idx`，再删列 `events.sim_hit`/`sim_conflict`、`stats_hourly.sim_block`/`sim_review`/`sim_shadow`/`sim_conflict`。精确缓存相关的 `events.replayed`/`cached`、`config_state.cache_epoch`、`stats_hourly.replayed`/`cache_skipped` 以及绑定的 `sim_mode`（只写默认值）保留。
@@ -610,34 +445,11 @@
 
 ## 2026-12-14
 
-### 核心 0.3.11 上 server 集群与 ec2pool：计费去热点（取消预扣、单语句记账、透支上限）与新增内置插件 modelcheck 0.1.0（`9f6efbfb1`；迁移 0134，改库，两边均按 primary-first-v1 发布；网关仍 0.1.141）
-
-- **提交**：`9f6efbfb1`（完整 SHA `9f6efbfb103906d63e2cb29d92a9f92180720282`，`develop`，含 PR #43（讨论串 #49）与 PR #44（讨论串 #50）），GitHub Actions 12 项 CI 与本地全量门禁全部通过。讨论串 #51 发布。
-- **二进制与插件包**：两台机器各自在本地从 `9f6efbfb1` 构建，`bin/sub2api` 的 sha256 都是 `9f5aee704b9a78f576cc5ff4749c004684100247e1a619d84c43e34c12358f02`，`bin/sub2api-plugin` 的 sha256 都是 `88a05c4927d075e90e329443caa02e02a616f665340218fa9001a808995397e0`，逐字节相同。schema-contract 由 `f47a2800a2f0cdf5840e08a03cd6835c6df4690aa3ee712bc4aa766268db2224`（0133）变为 `ff74a74e2ee90a607c881302f9d94298ee2548b05fbf37500a7956a6d6944ee4`（0134）。
-  - 10 个版本未变的内置插件（`anthropic 0.6.1`、`dynweight 0.9.0`、`gemini 0.6.1`、`grok_build 0.3.2`、`mailer 0.3.0`、`moderation 0.16.0`、`newapi 0.3.0`、`openai 0.7.2`、`sub2api 0.3.0`、`typesafe 0.3.0`）逐字节复用已签名原包。
-  - 新构建 `modelcheck-0.1.0.s2plugin`（列入 `install-only.txt`，预装并自动批准宿主权限但保持未启用）与 `codex-0.7.4.s2plugin`（两台机器线上此前已于 12-12 启用 `codex 0.7.6`，按内置插件只升不降规则保持 `0.7.6` active 不变）。
-  - 17 个第一方包及线上 `codex 0.7.6` 离线生产模式校验全部 `HOST-VALIDATE-OK`。
-- **server 集群**（`sup2api-1` + `sup2api-ccp`，北京时间 03:17–03:48）：
-  - 升级前：两节点运行核心 `0.3.10`（revision 627）。
-  - 备份：`~/sup2api-managed/backups/core-0.3.11-pre/before-0.3.11-20261213T191752Z.dump`（496,725,515 字节，`pg_restore --list` 934 条，sha256 `9dcb291f10830706f430ae668c679200453cd0b2f0eec75fb8c22b3709b74db5`）。
-  - 清单 `b00238e1edc0fa4b55806b5a3f09b43710093623842c0c4d5e8ea8c895b0500f`（bundle `9ea8f58af661e0c71e8eabc2a052f6bc2217ef89e191ee5461a293491e0fdbb3`）。因含核心迁移 `0134_user_overdraft_limit.sql`，走 `primary-first-v1`（计划 `9a7563b35e2012d75731e38809cb0f67`，revision 627 → 629），本机 `3130` `/readyz` 中断 **8.5 秒**（03:25:30.9 → 03:25:39.4），公网 `api.prophey.ai` 中断 **8.6 秒**（03:25:33.6 → 03:25:42.2），停服时在途请求 0，计划窗口内无请求受损。
-  - 核验：两节点均为核心 `0.3.11`，迁移 134 条（`users.overdraft_limit` 列与 `users_overdraft_limit_check` 已生效）；8 个启用插件全部 `active`（`restarts: 0`），`modelcheck 0.1.0` 为 `installed`（未启用，`approved`）；新核心启动后双节点日志均 `ERROR: 0`、`panic: 0`。失败策略（revision 10）、codex 设置（`native_websocket = true`）、计费设置、审核的设置、流程、审核器、渠道、绑定和名单前后一致，审核 `/test` 无害 pass、违规命中 high。
-  - 冒烟：双节点 8 项流式/非流式冒烟全部 `200 billed`（临时密钥 183、184 已删，残留 0）。
-  - 观察 21.5 分钟（03:26:18–03:47:50，排除冒烟）：真实请求 **456 次全部成功（100.00%）**，`5xx`、`503 billing busy`、`429`、`401`、`pending-failed`、自动禁用均为 `0`；升级后 `request_precharges` 零新增、零 `precharge:` 流水，469 条 `balance_ledger` 单语句扣费流水 100% 链式闭合且与 `user_balances.balance` 一致。
-- **ec2pool**（单节点 `sup2api-gw-a`，北京时间 03:49–03:57）：
-  - 升级前：核心 `0.3.8`（revision 62）。
-  - 备份：`/opt/sup2api-gw/backups/sup2api-pre-0.3.11-20261213T195502Z.dump`（190,120,496 字节，115 个 TABLE DATA 条目，sha256 `e195a70044a2227af9666db373567dbf0d8b622e662d56999498fae2345e906b`）。
-  - 清单 `7405d9cb2b09507bb995ce932baad2346fc83f0c615839492d7bfe31b31e8f31`（bundle `79a177c237b9390f2a70d2ee2ead04eda141276610fa7d473ed9480eae3efa3c`）。单节点策略 `primary-first-v1`（计划 `38ea517778991a3099b78b97e9ba3ca9`，revision 62 → 64），本机 `18080` `/readyz` 中断 **4.2 秒**（03:55:47.3 → 03:55:51.5），公网 `sslip` 中断 **4.4 秒**（03:55:47.1 → 03:55:51.5）。
-  - 核验：核心 `0.3.11`，迁移到 134；6 个启用插件全部 `active`（`codex 0.7.6`、`openai 0.7.2` 等，`restarts: 0`），`modelcheck 0.1.0` 为 `installed`（未启用，`approved`）；自升级起 `ERROR: 0`、`panic: 0`。失败策略（revision 7）、codex 设置、审核设置、账号协议设置前后逐字节一致。PG 内存参数（#37：`/opt/sup2api/compose.override.yml` `8g`、`shared_buffers=2GB`、`effective_cache_size=6GB`，cgroup `memory.max=8589934592`、`memory.events max=0`）完好未变，`sup2api-pg-1` 未重建。
-  - 冒烟：HTTP 6 项（`/v1/responses`、`/v1/chat/completions`、`/v1/messages` 非流式与流式）及原生 WebSocket `/v1/responses` 双轮连续对话（`WS-SMOKE OK`）全部 `200 billed`（`codex@0.7.6`），临时密钥均已删除（残留 0）；升级后零预扣、零 `503 billing is busy`，13 条新流水 100% 链式闭合且与实时余额一致。
-- **回退**：迁移 0134 执行后，两台机器的只读回退预检均按设计拒绝直接回退到旧核心（blocker "target migration must start at the approved baseline schema"）。可选做法：
-  1. 首选：修复前进，发 `0.3.12`。
-  2. 停服，手工撤销迁移 0134（`ALTER TABLE users DROP COLUMN overdraft_limit; DELETE FROM schema_migrations WHERE id='0134_user_overdraft_limit.sql';`），再 `redeploy` 回旧清单（没有演练过，仅应急）。
-  3. 停服后用上述部署前的 `pg_dump` 整库恢复，再回退旧清单（会丢失备份后写入的数据，仅作最后手段）。
+### 核心 0.3.11 上双节点集群与单节点环境：计费去热点（取消预扣、单语句记账、透支上限）与新增内置插件 modelcheck 0.1.0（`9f6efbfb1`；迁移 0134，改库，两边均按 primary-first-v1 发布；网关仍 0.1.141）
 
 本次发布包含的改动：
 
-### 核心 0.3.11（讨论串 #50，PR #44）：计费去热点，取消预扣，缓存余额准入加透支上限，每个请求一条自动提交的记账语句（迁移 0134，改库，按 primary-first 发布；插件协议 4、Host API 11 不变）
+### 核心 0.3.11（PR #44）：计费去热点，取消预扣，缓存余额准入加透支上限，每个请求一条自动提交的记账语句（迁移 0134，改库，按 primary-first 发布；插件协议 4、Host API 11 不变）
 
 - **不再预扣**（CONTRACTS §63.7、§165）：准入只读 Valkey 缓存的余额（未命中时 singleflight 读 PostgreSQL），条件 `余额 − 估算 > min_balance − 透支上限`；不写 `request_precharges` 和 `precharge:` 流水。用量行以 `pending` 写入后，由记账 worker 池每条执行一条自动提交的语句扣余额、写流水和事件；兜底 RetryPending 每个节点启动时一次，另由 River 集群任务每分钟一次。线上 user 1 的 503 "billing is busy" 不再出现，余额不足仍是 402。
 - **透支上限**（CONTRACTS §25.8）：计费设置的 `max_overdraft_per_user`（默认 0，原来存在但没有生效）开始生效，控制台「系统设置 → 计费」可编辑“默认透支上限”；用户可单独设置 `overdraft_limit`（用户编辑弹窗“透支上限”，留空跟随全局）。准入读缓存，并发请求可能一起通过，余额最多被扣到 `min_balance − 透支上限 − 在途请求数 × 单次费用`。
@@ -646,58 +458,35 @@
 - **上线前**：只读核对线上计费设置里是否存了 `max_overdraft_per_user`（如果是 5，上线后就会按 5 美元透支生效）。滚动期间旧核心留下的预扣过期后自动退回（最多 24 小时），下个版本删表。
 - **压测**：`next/deploy/loadtest/`（pgbench 单行热点、k6 端到端、toxiproxy 注入 PG 延迟），方法与通过标准见其 README。
 
-### 核心 0.3.11（讨论串 #49 块 A，PR #43）：账号探测宿主接口 `accounts.probe`（无迁移，可滚动；插件协议 4、Host API 11 不变）
+### 核心 0.3.11（PR #43）：账号探测宿主接口 `accounts.probe`（无迁移，可滚动；插件协议 4、Host API 11 不变）
 
 - **高风险宿主权限 `accounts.probe`**（CONTRACTS §163，不带 scope）与三个宿主调用，供“模型检测”插件使用：`ListInspectableAccounts` 列出全部分组和账号及其原生对话协议（`openai.responses`、`openai.chat`、`anthropic.messages`、`gemini.generate`，经 `extra_protocols` 转换的不算）和不能探测的模型，不含凭证、设置、代理；`ProbeAccountModel` 只用账号原生声明并开放的对话协议、按网关的整条转发链路（模型映射、请求头与参数覆盖、环境变量、插件 `Execute` / `ExecuteStream`、账号代理、SSRF 守卫、`sub2api-codex-cli` 等传输桥）发一段诊断提示词并解码回答文本，不计费、不写使用记录、不改账号的上次测试和最近使用、不触发冷却；`SetInspectedAccountAutoState` 以 `"<插件 key>: "` 为原因前缀自动停用账号（遵守账号与全局的自动停用开关，不覆盖手动停用），清除时只解除这个前缀的自动停用。SDK `pluginsdk.ListInspectableAccounts` / `ProbeAccountModel` / `SetInspectedAccountAutoState`，控制台插件权限目录同步风险与中英文文案。
 
-### modelcheck 0.1.0（讨论串 #49 块 B、C，PR #43）：新内置插件“模型检测”（需要核心的 `accounts.probe`；插件自己的迁移 `0001_init.sql`，核心无迁移，可滚动）
+### modelcheck 0.1.0（PR #43）：新内置插件“模型检测”（需要核心的 `accounts.probe`；插件自己的迁移 `0001_init.sql`，核心无迁移，可滚动）
 
 - **核对账号是否真是它声称的模型**（CONTRACTS §164）：只检测原生声明并开放 `openai.responses`、`openai.chat`、`anthropic.messages`、`gemini.generate` 的账号，经账号自己的整条转发链路（§163 `ProbeAccountModel`，不走转换协议）发挑战题；验证组件可插拔，首个是 Ikale 数字指纹（Dubias，本地计算），给出比例最高的模型、概率与 Top-3 候选，判定“指纹相符 / 指纹不符”。
 - **三级规则**：单账号覆盖（自定义模型或豁免）优先，其次是分组规则（分组全部原生可用渠道，或勾选的特定渠道），多条分组规则的模型取并集，再与账号可检测的模型取交集。
 - **平台内置定时器巡检**：关闭、每 6 / 12 / 24 小时、每 7 天或自定义 UTC Cron，注册为运行时集群任务 `plugin.modelcheck.periodic_verify`（“系统 → 定时任务”可见）；“立即检测”入队单次任务 `manual_verify`，按账号与模型去重，接口立即返回。可选“新纳入规则时自动首检一次”。
 - **控制台**：侧栏“网关 → 模型检测”页（检测结果、检测配置两个标签页）；账号列表工具栏“指纹不符 N”筛选芯片、额度列 `✓ 指纹 3/3` / `✗ 指纹 2/4` / `? 指纹 0/3` 徽章（悬停看每个模型的最高概率模型与概率，同一页的行合并成一次请求）、行菜单与批量栏“立即检测模型”、账号详情“模型检测”标签页（单独配置本账号模型、立即检测本账号、单行重测）。控制台 mock 同步（`web/mock/modelcheck.ts`）。
 
-### codex 0.7.4、openai 0.7.2（讨论串 #46）：默认模型加 gpt-6.3-astra（只改插件，无迁移，可滚动）
+### codex 0.7.4、openai 0.7.2：默认模型加 gpt-6.3-astra（只改插件，无迁移，可滚动）
 
-- ec2pool 已于 2026-12-12 手工配好 `gpt-6.3-astra` 的价格（OpenAI 官方价，标准档输入 $8、输出 $40、缓存读 $0.40、缓存写 $10，输入超过 272K 时 $16 / $60 / $0.80 / $20；`service_tier` 为 priority 或 fast 时 ×2），74 个在用 codex 账号的模型列表也已加上这个模型；server 未改。
-- 上线：`openai 0.7.2` 已随本次 0.3.11 内置包在两台机器 active；`codex-0.7.4.s2plugin` 随 0.3.11 打包，但两台机器线上 12-12 已启用 `codex 0.7.6`，按只升不降保持 0.7.6。
+改动见标题，上线过程见内部部署记录。
 
 ## 2026-12-12
 
-### codex 0.7.6、openai 0.7.2 上 ec2pool（零停机热升级）与核心 0.3.10 上 server 集群：修复原生 WebSocket 多轮续接，补齐 `gpt-6.3-astra`（`456670a29`；无迁移；两边均零中断；网关仍 0.1.141）
+### codex 0.7.6、openai 0.7.2 上单节点环境（零停机热升级）与核心 0.3.10 上双节点集群：修复原生 WebSocket 多轮续接，补齐 `gpt-6.3-astra`（`456670a29`；无迁移；两边均零中断；网关仍 0.1.141）
 
-- **ec2pool**（北京时间 19:57–20:02，零停机双插件热升级）：
-  - 构建与验证（`stage/codex-0.7.6/`）：测试全部通过；`codex-0.7.6.s2plugin`（`a5b627aabf7eb32f6c2851bdf64e61116096aebba18a76a90ec9b3eedb8ac30b`）与 `openai-0.7.2.s2plugin`（`7dcd0afd157963cf7c8b5541f40465a31430a341cc2fe0424c313b618d2eec86`）由 `sup2api-ec2pool-2026` 签名并通过线上 `trust.pub` 校验。
-  - 热升级与模型核验：上传并发起 `codex 0.7.5 → 0.7.6`（rollout 68）与 `openai 0.7.1 → 0.7.2`（rollout 69），核心 `0.3.8` **中断 0 秒**，两个插件均为 `active`/`ready`、`restarts: 0`；`/account-types` 中 `codex_device`、`codex_oauth` 与 `openai` `apikey` 默认模型首位均为 `gpt-6.3-astra`（75/75 个存量 codex 账号与 `model_prices` 均已包含 `gpt-6.3-astra`）；`gpt-6.3-astra` HTTP `/v1/responses` 与原生 WebSocket `/v1/responses` 双轮连续对话（`previous_response_id`）实测全部 `200 completed`（临时密钥已删，`ERROR: 0`）。
-- **server 集群**（北京时间 19:58–20:01，`rolling-v1` 零中断滚动升级）：
-  - 构建（`stage/own-0.3.10/`）：`bin/sub2api` sha256 `49b71d603f1dd563bdaa747b83e1c81e8eb9967ea754d7e79ccfd85783f7a596`，10 个未变内置包（含 `openai-0.7.2`）逐字节复用 0.3.9 原包，新编 `codex-0.7.6.s2plugin`（`05038a72…f3293`），16 个第一方包生产模式离线校验全部 `HOST-VALIDATE-OK`。清单 `c534ace326866b81882da17b5524cea3df91245d0cfce46d32ff052ce90ffe8c`（bundle `2f412d33bcae5952249aa1e9a1064321d455543b51760dc74f2dd03804adb146`）。
-  - 上线与核验（`~/rel0310/`）：预检 `rolling-v1` 无阻断（`expected_revision: 625`），计划 `ad9b6b04adec54e35f9fc4b304a00e3a`（19:58:34 → 20:00:14，先 `sup2api-ccp` 后 `sup2api-1`，revision 625 → 627），本机 `3130` 与公网 `api.prophey.ai` `/readyz` 全程 200 **中断 0 秒**。两节点核心 `0.3.10`、8 个启用插件全部 `active`（`codex 0.7.6`、`openai 0.7.2` 均含 `gpt-6.3-astra` 默认模型，`model_prices` 已配好 `gpt-6.3-astra`，`restarts: 0`），双节点冒烟 `200 billed`，临时密钥已删（`ERROR: 0`、`panic: 0`）。
+改动见标题，上线过程见内部部署记录。
 
-### codex 0.7.5 上 ec2pool（零停机热升级）与核心 0.3.9 上 server 集群、默认模型加 `gpt-6.3-astra`（无迁移；两边均零中断；网关仍 0.1.141）
+### codex 0.7.5 上单节点环境（零停机热升级）与核心 0.3.9 上双节点集群、默认模型加 `gpt-6.3-astra`（无迁移；两边均零中断；网关仍 0.1.141）
 
 - **改动汇总**（`ee6d40074`，基于 `main` `89298aab6`）：
-  - **核心 0.3.9**（server 集群）：工具链升级至 Go 1.27.5（当时 `golang.org/x/net` 仍是 v0.60.0；v0.64.0 修复 GO-2026-7051，见“未发布”），无数据库迁移（schema 仍为 `f47a2800…2224`）。
-- **ec2pool**（北京时间 19:20–19:27，零停机插件热升级 + 全局 User-Agent 更新 + 按快照恢复账号）：
-  - 构建与验证（`stage/codex-0.7.5/`）：`codex-0.7.5.s2plugin`（`2febfe7113a2da980180193ec8f1cc6ed54ff1bf6ced85212229e3e44fc686d1`，由 `sup2api-ec2pool-2026` 签名并通过线上 `trust.pub` 校验），`released-check` 与测试全部通过。
-  - 热升级：经管理 API 上传并发起 `POST /api/v1/plugins/codex/upgrade {"version":"0.7.5"}`（rollout 67），核心 `0.3.8` 不重启、**中断 0 秒**，`codex` 平滑切换至 `0.7.5`（`ready`、`restarts: 0`）。
-- **server 集群**（北京时间 19:28–19:30，`rolling-v1` 零中断滚动升级）：
-  - 构建（`stage/own-0.3.9/`，worktree `~/sup2api/release-codex-0.7.5`）：`bin/sub2api` sha256 `419d5b61fd574d89711305da0f0c4bfcbb4d03e3c03a21f6fb4ab0c285a935fe`，9 个未变内置包逐字节复用 0.3.8 原包，新编 `codex-0.7.5.s2plugin` 与 `openai-0.7.2.s2plugin`，16 个第一方包生产模式离线校验全部 `HOST-VALIDATE-OK`。清单 `3a4d281b646531c9d7c5ae6b4a6f66b2c1c54fe3b3f35e094619eec8d544be94`（bundle `c43a599d…f7042b`）。
-  - 上线与核验（`~/rel039/`）：预检 `rolling-v1` 无阻断（`expected_revision: 623`），计划 `5b73b933d6ec368878ab650dc8b9ba5c`（19:28:24 → 19:29:17，先 `sup2api-ccp` 后 `sup2api-1`，revision 623 → 625），`ovh 3130` 与 `api.prophey.ai` `/readyz` 全程 200 **中断 0 秒**。两节点核心 `0.3.9`、全部 8 个启用插件 `active`（`codex 0.7.5`、`openai 0.7.2` 自动热切换，`restarts: 0`），两节点日志均 `ERROR: 0`、`panic: 0`；失败策略、codex 设置前后逐字节一致，Gemini 双节点冒烟 `200 billed`，临时密钥已删。
+  - **核心 0.3.9**（双节点集群）：工具链升级至 Go 1.27.5（当时 `golang.org/x/net` 仍是 v0.60.0；v0.64.0 修复 GO-2026-7051，见“未发布”），无数据库迁移（schema 仍为 `f47a2800…2224`）。
 
 ## 2026-12-10
 
-### 核心 0.3.8 上 ec2pool 与 server 集群（无迁移；ec2pool 单节点 primary-first、server 双节点零停机 rolling-v1；网关仍 0.1.141）
-
-- **提交**：`1b3b88966`（`main`），GitHub Actions 12 项 CI 全部通过，`plugin-codex-v0.7.3` 已由发布工作流打包发布。两台机器各自构建，`bin/sub2api` 的 sha256 都是 `f76eb5f91ea98772adb197a9c874de9fcb0d3c4ea2b446cfdeb0067928b4fd2d`，`bin/sub2api-plugin` 的 sha256 都是 `2d55090f0efaa89a4b7365bfdfbf504c12554ced03e161cfba78c2285419076d`，逐字节相同。比对结果：只有核心两个二进制和 codex 0.7.2 → 0.7.3 有变化，其余 10 个内置插件逐字节复用 0.3.7 已签名原包；16 个第一方包生产模式离线校验全部 `HOST-VALIDATE-OK`。
-- **ec2pool**（北京时间 13:17–13:39）：
-  - 备份：`/opt/sup2api-gw/backups/sup2api-pre-0.3.8-20261210T052345Z.dump`（159,305,535 字节，sha256 `828aaa0c…0f388`）。
-  - 清单 `8f84e60ca7ca32c2f4cb87a44322f3a8452bc1127f4f970bf5f8d9226e40e445`（bundle `a4d09ada…ad60a`）。单节点策略 `primary-first-v1`（计划 `d9b62b33bd5a984fb065aa6739d7c922`，revision 60 → 62），`/readyz` 中断 **4.0 秒**（13:25:22.8 → 13:25:26.8）。
-  - 核验：迁移仍 133；6 个启用插件 active（`codex` 已自动热切换至 `0.7.3`），`restarts: 0`；自升级起 `ERROR: 0`、`panic: 0`。失败策略、审核设置、codex 设置（`native_websocket = true`）、账号协议设置前后逐字节一致。
-  - 冒烟：HTTP 4 项（`/v1/responses` 与 `/v1/chat/completions` 非流式/流式）全部 `200 billed`（`codex@0.7.3`）；原生 WebSocket `/v1/responses` 双轮连续对话（`WS-SMOKE OK`，2 个 turn 均 `response.completed` 并以 `codex@0.7.3` 计费），临时密钥均已删除（残留 0）。
-- **server 集群**（北京时间 13:17–13:39）：
-  - 备份：`~/sup2api-managed/backups/core-0.3.8-pre/before-0.3.8-20261210T052528Z.dump`（336,626,683 字节，sha256 `86807f72…2ab8`）。
-  - 清单 `6a6ead3d59f1727b132363288c64ec436d9cf63965862f9f3b7de3be11a517b8`（bundle `666c8a62…7ae84`）。无迁移走 `rolling-v1`（计划 `fa046f4b6607ff3bdfa02e9cfbd850ff`，revision 621 → 623，先 `sup2api-ccp` 后 `sup2api-1`），本机 `3130` 与公网 `api.prophey.ai` `/readyz` **全程 200 零中断**。
-  - 核验：`sup2api-1` 与 `sup2api-ccp` 均为核心 `0.3.8`，8 个启用插件全部 active（`codex` 自动热切换为 `0.7.3`），`restarts: 0`；两节点日志均 `ERROR: 0`、`panic: 0`。失败策略（revision 9）、codex 设置、审核的设置、流程、审核器、渠道、绑定和名单前后一致，审核 `/test` 无害 pass、违规命中 high。双节点冒烟计费正常，临时密钥已删（残留 0）。
+### 核心 0.3.8 上单节点环境与双节点集群（无迁移；单节点环境 primary-first、双节点集群零停机 rolling-v1；网关仍 0.1.141）
 
 本次发布包含的改动：
 
@@ -707,35 +496,15 @@
 
 ## 2026-12-09
 
-### 核心 0.3.7 上 ec2pool 与 server 集群：codex 0.7.2、安全低危修复、统计超时修复（`e17c7e005`；迁移 0133，只加 `NOT VALID` 约束；两边都是 primary-first；网关仍 0.1.141）
-
-- **提交**：`e17c7e005`，分支 t42-int，由 develop `986a4d1a8`（PR #38）加上 PR #36、PR #37 合成，CI 全部通过。两台机器各自构建，`bin/sub2api` 的 sha256 都是 `524348348034dc571daecd803caa0ec6c361d1d90a99693903bd81d3ad03b47a`，逐字节相同。比对结果：只有核心两个二进制和 codex 0.7.1 → 0.7.2 有变化，其余内置插件复用 0.3.6 的已签名原包。核心升级完成后，codex 0.7.2 直接就是 active。
-- **ec2pool**（北京时间 18:05–21:11）：
-  - 备份：`/opt/sup2api-gw/backups/sup2api-pre-0.3.7-20261209T100532Z.dump`，sha256 `c2d8ff58…d5ea`。
-  - 清单 `2aa16ebd91ea9bd91fd92eee060834d4130502032290d7c68304a3e633ef9a10`。策略 primary-first-v1，`/readyz` 中断约 **4.1 秒**。
-  - 核验：迁移到 133；6 个插件 active，restarts 0；ERROR 0、panic 0。失败策略、审核设置、codex 设置、账号协议设置前后逐字节一致。PG 内存参数（2GB / 6GB / 8g）还在，pg 容器没有重建。
-  - 冒烟：HTTP 4 项都是 200，计费正常。原生 WS 5 轮中 2 轮全部完成，其余轮次有个别 turn 被上游返回 overloaded。
-  - 观察约 3 小时（排除冒烟）：4584 次请求，成功率 98.71%（升级前 1 小时为 98.37%）。没有 401、429，没有自动禁用。
-- **server 集群**（北京时间 21:14–21:40）：
-  - 备份：`~/sup2api-managed/backups/core-0.3.7-pre/before-0.3.7-20261209T131405Z.dump`，sha256 `b69a7d0c…5a2d`。
-  - 清单 `78014b7825f990878d20c72ac2d953628873f1fd8c94913dee54c33ef506eb6f`。因为有迁移，服务端不提供 rolling，改走 primary-first-v1（revision 619 → 621），`/readyz` 中断约 **8.7 秒**（公网 7.7 秒），停服时在途请求为 0。
-  - 核验：两节点都是 0.3.7；8 个插件 active，restarts 0。失败策略（revision 9）、codex 设置、审核的设置、流程、审核器、渠道、绑定（账号 129 mode=pre）和名单前后一致。审核 `/test` 结果符合预期：无害文本 pass，违规文本命中 high。
-  - 日志：sup2api-1 在计划停旧核心时有 1 条一次性 ERROR（PeriodicJobEnqueuer context canceled）；新核心启动后 ERROR 0、panic 0。
-  - 冒烟 8 个请求全部 200 并已计费。观察约 20 分钟，流量很少，只有 1 个上游 Google TPM 配额 429，与升级无关。
-- **回退**：迁移 133 执行后，updater 拒绝直接回退到 0.3.6（"target migration must start at the approved baseline schema"）。可选做法：
-  1. 首选：修复后发更高的版本。
-  2. 停服，删掉约束 `redeem_codes_value_positive` 和 schema_migrations 里的 0133 行，再回到 0.3.6（没有演练过）。
-  3. 停服后用部署前的备份整库恢复，会丢失升级后的数据。
-- 记录见共享目录 `thread42/deploy-ec2pool-0.3.7.md`、`thread42/deploy-server-0.3.7.md`。
+### 核心 0.3.7 上单节点环境与双节点集群：codex 0.7.2、安全低危修复、统计超时修复（`e17c7e005`；迁移 0133，只加 `NOT VALID` 约束；两边都是 primary-first；网关仍 0.1.141）
 
 本次发布包含的改动：
 
-### 核心 0.3.7（控制台）与 codex 0.7.2（讨论串 #41，PR #38）：用了重置次数后自动关闭详情、刷新账号行（无迁移，可滚动；插件协议 4、Host API 11、界面包 4.3.0 不变）
+### 核心 0.3.7（控制台）与 codex 0.7.2（PR #38）：用了重置次数后自动关闭详情、刷新账号行（无迁移，可滚动；插件协议 4、Host API 11、界面包 4.3.0 不变）
 
 - **控制台：插件详情标签页可以通知账号已变**（CONTRACTS §160.1、§91b.2）：`account.detail.tabs` 的组件 emit `changed` 后，控制台关闭账号详情并重新加载账号列表，行上的状态与用量马上更新，不用再刷新整页。老控制台忽略这个事件。核心的版本号在发布时确定（随下一个核心发布生效）。
-- 部署：codex 0.7.2 可单独升级（再读用量在旧核心上同样生效）；关闭详情、刷新行要等带这次控制台改动的核心。
 
-### 核心 0.3.7（讨论串 #36，PR #37）：安全审计低危项 L-2、L-3、L-4、L-5、L-7、L-9 修复（迁移 0133，只加 `NOT VALID` 约束；改库，走 primary-first；插件协议 4、Host API 11 不变）
+### 核心 0.3.7（PR #37）：安全审计低危项 L-2、L-3、L-4、L-5、L-7、L-9 修复（迁移 0133，只加 `NOT VALID` 约束；改库，走 primary-first；插件协议 4、Host API 11 不变）
 
 - **使用记录退款校验对象**（CONTRACTS §161.1）：`POST /usage/:id/refund` 要求调用者能调该记录所属用户的余额（与调余额同一规则），admin 不能再给自己名下的记录退款；每次退款写审计 `usage.refund`。
 - **管理员调余额**（CONTRACTS §161.2）：备注必填（≤ 200 字符），必须带 `Idempotency-Key`（≤ 64 字符，不带回 400）；扣款不能扣成负数（在余额行锁内判断，恰好扣到 0 允许），加款单笔 ≤ 100000，结果超出 numeric(20,8) 时回 400 而不是 500；同一事务写审计 `balance.adjust`（操作人、目标、金额、方向、备注、IP）。控制台“调整余额”弹窗的备注改为必填。直接调用这个接口的脚本要补上备注和 `Idempotency-Key`。
@@ -743,65 +512,27 @@
 - **兑换码面值**（CONTRACTS §161.4）：面值不在 (0, 100000] 内的码（只可能是 0126 从 payment 插件复制来的旧码）兑换时按无效码处理，码保持未使用，记 WARN 日志（含码 id）。迁移 0133 给 `redeem_codes` 加 `CHECK (value > 0) NOT VALID`，历史数据不会让升级失败；升级前后可用 `SELECT id, value FROM redeem_codes WHERE value <= 0 OR value > 100000` 只读核对。
 - **控制台请求体上限**（CONTRACTS §161.5）：`BindJSON` / `BindStrictJSON` 最多读 1 MiB，超出回 413 `payload_too_large`；`/me/redeem` 超过 128 字节的输入先限流、再按无效码处理并计入失败，不再规范化。
 
-### 核心 0.3.7（讨论串 #37，PR #36）：控制台统计查询超时放宽；单机部署的 PG 内存参数可配（无迁移）
+### 核心 0.3.7（PR #36）：控制台统计查询超时放宽；单机部署的 PG 内存参数可配（无迁移）
 
 - `usage/stats.go`：控制台的直接统计查询（自己的概览和汇总，不缓存）超时从 5 秒放宽到 15 秒，避免冷缓存时整页统计一起超时；实时数字每隔几秒轮询一次，仍保持 5 秒。
-- `next/deploy/single/compose.yml`：PG 的 `mem_limit` 默认值从 1g 改为 2g，`shared_buffers` 默认 512MB，`effective_cache_size` 默认 1536MB，三项都可以在 `.env` 里用 `PG_MEM_LIMIT`、`PG_SHARED_BUFFERS`、`PG_EFFECTIVE_CACHE_SIZE` 调整。线上 ec2pool 用的是 `compose.override.yml` 里的 pg 段（#37 调整），这次部署没有改动它。
+- `next/deploy/single/compose.yml`：PG 的 `mem_limit` 默认值从 1g 改为 2g，`shared_buffers` 默认 512MB，`effective_cache_size` 默认 1536MB，三项都可以在 `.env` 里用 `PG_MEM_LIMIT`、`PG_SHARED_BUFFERS`、`PG_EFFECTIVE_CACHE_SIZE` 调整。线上单节点环境用的是 `compose.override.yml` 里的 pg 段（已调整），不受这次改动影响。
 
 ## 2026-12-08
 
-### 核心 0.3.6 上 server 集群：moderation 0.16.0（`f30b57a28`；核心无迁移，插件迁移 0014、0015 只加不删；rolling-v1，零中断；网关仍 0.1.141）
+### 核心 0.3.6 上双节点集群：moderation 0.16.0（`f30b57a28`；核心无迁移，插件迁移 0014、0015 只加不删；rolling-v1，零中断；网关仍 0.1.141）
 
-- **构建**：在 server 本机 `~/sup2api-managed/stage/own-0.3.6/` 构建（worktree `~/sup2api/release-0.3.6`，HEAD `f30b57a28`，PR #34 的 CI 全部通过），插件密钥 `sup2api-plugins-2026`。BUILD-OK 用时 135 秒，schema 前后都是 `b22857ce…`。
-  - 清单 `d6a7b64c1f198aa1c25c18388b8a352977e626e2be10adf74ef4582be9fa5f38`：release_id core-v0.3.6，strategy rolling，Host API 11，只打 linux/amd64。bundle 为 `bbcc5e6f3a2968b926936b6387dae6706978103e5627892069fdb8a69717a655`。
-  - 核心 `sub2api` `a11e5dbec857dae126dc88238eea03635e24e9fc870876440f58763f5499410b`，与 ec2pool 的构建逐字节相同。
-  - `moderation-0.16.0.s2plugin` `91b9fb0fe48e5283dc8f20547dd5e307932f51c22d0b32cfd04361480d29d4a8`。其余 10 个内置包（含 codex 0.7.1、grok_build 0.3.2）换成 0.3.5 bundle 里的已签名原包。逐文件比对：只有核心两个二进制和 moderation 有变化。连同 5 个商店包共 16 个包，离线生产模式校验全部通过。
-- **备份**：`~/sup2api-managed/backups/core-0.3.6-pre/before-0.3.6-20261207T171906Z.dump`，343MB，sha256 `f7928196…322a`。
-- **窗口**（北京时间）：
-  - 01:22:46 import，预检 rolling-v1，blockers 为空，expected_revision 617。
-  - 01:22:53 创建计划：sup2api-ccp 在 01:23:08–01:23:41 完成 yield → stop → start → admit → resume；sup2api-1 在 01:23:42–01:23:50 完成；01:23:51.7 completed。
-  - `127.0.0.1:3130` 和 `api.prophey.ai` 的 `/readyz` 每 0.25 秒探测一次，全程 200，**中断 0 秒**。revision 617 → 619。
-  - 01:24:04–01:24:07 内置升级把 moderation 从 0.15.0 升到 0.16.0，执行插件迁移 0014_binding_mode、0015_sim_index，并完成一次性转换。
 - **审核核验**：
   - 旧 mode=enforce，按设计推出有效总开关 enabled=true；存储的设置没有被改写。
   - 唯一的绑定（流程 #2 → 账号 129）变为 mode=pre、sim_mode=off、sample_rate=100。`binding_mode_converted`、`jev_defaults_copied` 已写入，config_version 41 → 42，两节点快照一致。
   - 全局 `sim_enabled` 保持关闭，没有开影子。审核器和渠道配置前后相同。
   - `POST /test`（流程 #2，不落库）：无害文本 pass；明显违规文本 hit / high，refused。第 2 级 Haiku 审核器对极端文本不给判定（no_verdict），这是原有行为，由第 1 级 Jev 定案。
   - 绑定账号 129 已停用，升级后没有真实审核流量。
-- **核验**：两节点核心 0.3.6，8 个启用插件 active，restarts 0。日志 ERROR 0、panic 0。“失败策略”升级前、升级后、观察结束时三次导出逐字节一致。
-  - ccp 有 1 条一次性 WARN：迁移改表后，`config.changed` 广播遇到 “cached plan must not change result type”，之后已自愈。
-  - 两节点各有 1 条退役设置键提示，属预期。
-- **冒烟**（临时 key 已删除）：分组 9 `/v1/messages` 非流式与流式、分组 19 `generateContent` 与 `streamGenerateContent`，经公网（落到 ccp）和本机 3130（落到 sup2api-1）各发一次。8 个请求都返回 200 并已计费。
-- **流量**（01:23:52–01:45:40 观察）：13 次请求（含 8 次冒烟），5xx、429、overloaded、401、499 都是 0，没有自动禁用。唯一的失败是 1 个上游 400 “Invalid thought signature.”。
-- **回退**：
-  - 只读预检回退到 0.3.5（清单 `2618475525cf0c875253b7badf5fefa5c69793c6272eb140c8bc5519e2c8eed4`）：rolling-v1，blockers 为空，因为 moderation 0.16.0 的 `hostCompat` 也允许 0.3.5。
-  - 插件只升不降。需要时先手动降级：`POST /api/v1/plugins/moderation/upgrade {"version":"0.15.0"}`（没有实测）。0014、0015 只加不删，0.15.0 会忽略新列和新表；降级后封禁钩子会恢复，绑定上的工作方式不再生效。
-- 现场文件在 server `~/rel036/`，副本在共享目录 `thread33/server-036/`，记录见 `thread33/deploy-server-0.3.6.md`。
 
-### 核心 0.3.6 上 ec2pool：moderation 0.16.0（`f30b57a28`；核心无迁移，插件迁移 0014、0015 只加不删；primary-first；网关仍 0.1.141）
+### 核心 0.3.6 上单节点环境：moderation 0.16.0（`f30b57a28`；核心无迁移，插件迁移 0014、0015 只加不删；primary-first；网关仍 0.1.141）
 
-- **构建**：在 ec2pool 本机 `stage/own-0.3.6/` 构建（worktree `src036`，HEAD `f30b57a28`），插件密钥 `sup2api-ec2pool-2026`。BUILD-OK 用时 182 秒，schema 不变。
-  - 清单 `3a12dcd5ca729c56dab76202716605fe5babb4570f22820f8b490e221fb793b7`：release_id core-v0.3.6，strategy rolling，Host API 11。只有 amd64 bundle，为 `870042228025c908d01eaaf6d7b2a41694f3b806663558ce807730840a85780c`。
-  - 核心 `sub2api` `a11e5dbe…`，与 server 相同。
-  - `moderation-0.16.0.s2plugin` `f320309e291a98d1c5cfe5473bce670ba0acdd11ec69e4aeaef98994c83aa1a2`，用本机密钥签名。其余 10 个内置包与 0.3.5 逐个相同；16 个包离线生产模式校验全部通过。
-- **窗口**（北京时间）：
-  - server 观察结束后，01:45:50 做 pg_dump：`/opt/sup2api-gw/backups/sup2api-pre-0.3.6-20261207T174550Z.dump`，137MB，sha256 `16c4fd6d…df3c`。
-  - 01:46:12 import，预检 primary-first-v1，blockers 为空，expected_revision 56。
-  - 01:46:18.8 创建计划。`/readyz` 在 01:46:24.3 变成 503，01:46:28.3 恢复，**中断约 4.0 秒**（本机和公网一致）。
-  - 01:46:36 moderation 0.15.0 → 0.16.0，插件迁移 0014、0015 已执行。
-- **核验**：核心 0.3.6，迁移 132 条，6 个启用插件 active，restarts 0。日志 ERROR 0、panic 0。失败策略、codex 设置（`native_websocket` 仍为 true）、74 个账号的协议设置，前后逐字节一致。
-  - 这台没有配置审核：设置为空，没有流程和绑定。升级后 enabled=false、sim_enabled=false，两个转换标记已写入，新列和新表都在。
-- **冒烟**（临时 key 已删除）：`/v1/responses` 和 `/v1/chat/completions` 的非流式与流式都返回 200 并已计费（codex@0.7.1）；`/v1/messages` 返回 404 no_account，与以前相同。
-  - 原生 WS 4 轮，握手都是 101，protocol 和 upstream_protocol 都是 `openai.responses_ws`。第 3、4 轮全部完成。第 1、2 轮各有 1 个 turn 是上游对账号 56、60 返回 “Our servers are currently overloaded”（502，不计费），是上游的回答，codex 包没有变化。
-- **回退**：
-  - 只读预检回退到 0.3.5（清单 `95bdd587…`）：primary-first-v1，blockers 为空。
-  - moderation 只升不降，需要时手动降到 0.15.0（同上）。
-  - 数据库不用回退；需要整库恢复时用上面的 pg_dump。
-- 现场文件在 ec2pool `/opt/sup2api-gw/rel036/`，副本在共享目录 `thread33/ec2pool-036/`，记录见 `thread33/deploy-ec2pool-0.3.6.md`。
+本次发布包含的改动（PR #34）：
 
-本次发布包含的改动（讨论串 #33，PR #34）：
-
-### moderation 0.16.0（讨论串 #33）：审核方案决定前置拦截或后置观察，去掉封禁，相似拦截（迁移 0014、0015，只加不删，可滚动；核心不变，`hostCompat` 仍 `>=0.3.0 <0.4.0`）
+### moderation 0.16.0：审核方案决定前置拦截或后置观察，去掉封禁，相似拦截（迁移 0014、0015，只加不删，可滚动；核心不变，`hostCompat` 仍 `>=0.3.0 <0.4.0`）
 
 - **两种工作方式由绑定决定**（CONTRACTS §72.18.1）：绑定（审核方案）新增 `mode`（`pre` 前置拦截 / `post` 后置观察）、`sim_mode`（相似拦截档位，本版只存取）、`sample_rate`（后置抽样比例，从流程移来）。全局 `mode` 由总开关 `enabled` 取代。新版本启动时一次性转换：旧 `mode = enforce` 的部署把所有绑定改为 `pre`；流程 spec 里的抽样比例回填到绑定；设置里的 Jev 默认题集写进没有题集的 Jev / llm_questions 审核器。
 - **去掉封禁、锁定名单和观察级别**（§72.18.2）：删除 `ban` 钩子、自动封禁、升级、allowlist / blocklist 与观察级别；观察名单只记录。表保留，`block_subjects` 继续作按用户的行锁。
@@ -813,87 +544,44 @@
 
 ## 2026-12-07
 
-### 核心 0.3.5 上 server 集群与 ec2pool：codex 0.7.1、grok_build 0.3.2（讨论串分支 `thread/32-codex-100` 的 `1eacdd1c0`，之后经 PR #32 合进 develop（`01642b108`）；无迁移；server 双节点 rolling-v1 零中断，ec2pool 单节点 primary-first 约 4.1 秒；网关仍 0.1.141）
+### 核心 0.3.5 上双节点集群与单节点环境：codex 0.7.1、grok_build 0.3.2（`1eacdd1c0`，之后经 PR #32 合进 develop（`01642b108`）；无迁移；双节点集群 rolling-v1 零中断，单节点环境 primary-first 约 4.1 秒；网关仍 0.1.141）
 
-- 这一节和下面的 0.3.4 当时只写在“未发布”里（标为开发中），发布后没有移过来，2026-12-17 补记；细节见共享目录 `thread32/deploy-server-0.3.5.md`、`thread32/deploy-ec2pool-0.3.5.md`。
-- **server**（北京时间 18:51:10–18:52:05）：0.3.4 → 0.3.5，清单 `2618475525cf0c875253b7badf5fefa5c69793c6272eb140c8bc5519e2c8eed4`，`/readyz` 全程 200。内置升级把 codex 升到 0.7.1、grok_build 升到 0.3.2，其余 9 个内置包复用 0.3.4 bundle 的原包。server 没有 codex、grok 账号，额度刷新在 ec2pool 上验证。
-- **回退**：无迁移；先把 codex 降回 0.7.0、grok_build 降回 0.3.1（插件只升不降，只回退核心不会降插件），再用 0.3.4 清单建反向计划。
+- 这一节和下面的 0.3.4 当时只写在“未发布”里（标为开发中），发布后没有移过来，2026-12-17 补记；细节见内部部署记录。
 
 本次发布包含的改动：
 
-### 核心 0.3.5（讨论串 #32）：codex 手动刷新直查用量，用了重置次数后自动刷新；grok 额度快照与用满暂停到本期结束（无迁移，可滚动；插件协议 4、Host API 11 不变）
+### 核心 0.3.5：codex 手动刷新直查用量，用了重置次数后自动刷新；grok 额度快照与用满暂停到本期结束（无迁移，可滚动；插件协议 4、Host API 11 不变）
 
 - **`HostService.RefreshAccountQuota`**（CONTRACTS §159）：插件可以请核心对自己的某个账号立即执行一次强制额度查询，和控制台“刷新用量”（`?force=true`）同一实现；账号状态不限（自动停用的也查），查询失败记在快照上、作为结果返回，不改账号状态。SDK `pluginsdk.RefreshAccountQuota`。开发版本号改为 `0.3.5-dev`（`main.Version`、`Dockerfile`、`build-go.sh`）。
 - **额度回落后自动解除“用满”停用**（CONTRACTS §159.5，PLUGIN-CODEX §38.5）：`AccountAutomaticState` 加 `clear_reason_prefix`（CLEAR 只解除原因匹配的自动停用与冷却），`QuotaResult` 加 `automatic_state`（核心在写完快照后应用其中的 CLEAR，失败查询与 DISABLE 忽略）。codex 在 `wham/usage` 明确显示未用满（`limit_reached=false` 且每个窗口 < 100%）时请核心解除自己因额度用满设置的停用与冷却；管理员停用和其它原因的停用不动，查询失败不动状态。`POST /reset-credits/consume` 成功后先查一次用量，由查询决定是否解除（只重置了 5h、周窗口仍满时不解除），查询失败才发带前缀的 CLEAR；令牌吊销（401）等其它原因的自动停用在用了重置次数后保留（0.7.0 会一并清掉）。`account_restored` 改为账号此刻是否可用，为 false 时重置页提示账号仍处于停用。额度查询的 CLEAR 只删除查询开始前就有的冷却，查询中途新写的冷却保留。占位窗口（只有“未知”）只替换快照里已有的 key，不再给没有 5 小时窗口的账号写入永久的“5h 未知”（CONTRACTS §159.7）。重置页在账号列表传入新额度后改用新值。
 - 部署顺序：先升核心到 0.3.5，再升 codex 0.7.1、grok_build 0.3.2（旧核心不满足 `hostCompat`）。
 
-### 核心 0.3.4 上 server 集群与 ec2pool：清单的模型协议建议、新建账号默认开放常用协议、codex 0.7.0（develop `8dc41efcf`，PR #31；无迁移；server 双节点 rolling-v1 零中断，ec2pool 单节点 primary-first 约 4.0 秒；网关仍 0.1.141）
-
-- 细节见共享目录 `thread31/deploy-server-0.3.4.md`、`thread31/deploy-ec2pool-0.3.4.md`。
-- **server**（北京时间 15:24:59–15:25:55）：0.3.3 → 0.3.4，清单 `441ae57671f2a0d072f2f7300608c28419d2b756f2b215b891ef0c26865453e1`，`/readyz` 全程 200。内置升级把插件升到 codex 0.7.0、anthropic 0.6.1、openai 0.7.1、gemini 0.6.1、grok_build 0.3.1；版本没变的内置包复用 0.3.3 的原包。
-- **ec2pool**：primary-first，`/readyz` 中断约 4.0 秒，清单 `f77ffe3ee083b55b00233bb27e9e3cbe6de5d326bed269d4e5e9cae532c65737`（本机密钥签名）；74 个存量账号的协议设置前后一致。
-- **回退**：无迁移；回退到 0.3.3 要先把 codex 降回 0.6.1，再用 0.3.3 清单建反向计划。
+### 核心 0.3.4 上双节点集群与单节点环境：清单的模型协议建议、新建账号默认开放常用协议、codex 0.7.0（develop `8dc41efcf`，PR #31；无迁移；双节点集群 rolling-v1 零中断，单节点环境 primary-first 约 4.0 秒；网关仍 0.1.141）
 
 本次发布包含的改动：
 
-### 核心 0.3.4（讨论串 #31）：清单的模型协议建议，第一方插件的建议协议调整（无迁移，可滚动；插件协议 4、Host API 11 不变）
+### 核心 0.3.4：清单的模型协议建议，第一方插件的建议协议调整（无迁移，可滚动；插件协议 4、Host API 11 不变）
 
 - **清单 `suggestedModelProtocols`**（CONTRACTS §158）：账号类型新字段，控制台新建账号时预填的 `model_protocols`（`[{models, protocols}]`，模型写完整 ID、不能用 `*`，最多 50 条）。和 `suggestedProtocols` 一样只是建议：API 新建不套用，不影响存量账号。`conversionOptions` 的键可以只出现在某条 `suggestedModelProtocols` 里。`GET /account-types` 加 `suggested_model_protocols`（没有时 `[]`）。
 - **第一方插件的建议协议**（控制台新建表单预选；原生协议不写，不写 `openai.responses_ws`）：codex 0.7.0（`hostCompat` `>=0.3.4 <0.4.0`）建议 `anthropic.messages`、`gemini.generate`、`openai.chat`，生图改为只对 `gpt-image-2` 建议 `openai.images`；openai 0.7.1、azure-openai 0.3.1（`azure_v1`）、grok-build 0.3.1 建议 `anthropic.messages`、`gemini.generate`；anthropic 0.6.1、relay 0.6.1、bedrock 0.3.1 建议 `openai.chat`、`openai.responses`、`gemini.generate`；gemini 0.6.1、vertex 0.3.1 建议 `openai.chat`、`openai.responses`、`anthropic.messages`；azure-openai `azure_deployment` 建议 `openai.responses`、`anthropic.messages`、`gemini.generate`。newapi、sub2api、typesafe 不变。除 codex 外 `hostCompat` 不变。开发版本号改为 `0.3.4-dev`（`main.Version`、`Dockerfile`、`build-go.sh`）。
 
-### 核心 0.3.3 上 server 集群：从 0.3.2 升级，codex 0.6.1，原生 WebSocket 打开（`918400798`；无迁移；rolling-v1，零中断；网关仍 0.1.141）
+### 核心 0.3.3 上双节点集群：从 0.3.2 升级，codex 0.6.1，原生 WebSocket 打开（`918400798`；无迁移；rolling-v1，零中断；网关仍 0.1.141）
 
-- **构建**：server 本机 `~/sup2api-managed/stage/own-0.3.3/`（worktree `~/sup2api/release-0.3.3`，HEAD `918400798`），插件密钥 `sup2api-plugins-2026`。BUILD-OK 用时 131 秒，schema 前后都是 `b22857ce…`。清单 `8b2ca818e1ac7a1ddea7e2283a2c554d5dffb5952a4ffdaede10f00bef36c0f4`（release_id core-v0.3.3，strategy rolling，Host API 11，只打 linux/amd64；bundle `0a7b3c9b10167ffbee6e259ff1bcd74b7abea5ef262161fbff47d55283822e62`）。核心 `sub2api` `6933175417c710a362cf3ef06293f3321e82be13ee7d4d60c346256def01ba5a`，与 ec2pool 的 0.3.3 构建逐字节相同。`codex-0.6.1.s2plugin` `4917272eb331db3b32f45d7ca74e8f728103ec8073d3328516cb2f59214c8c88`；其余 10 个内置包与 0.3.2 bundle 逐个相同。连同 5 个商店包共 16 个包，离线生产模式校验全部通过。
-- **窗口**（北京时间）：04:18:05 import，预检 rolling-v1，blockers 为空，expected_revision 611。04:18:13.5 创建计划：sup2api-ccp 在 04:18:20–04:18:57 完成 yield → stop → start → admit → resume，sup2api-1 在 04:18:58–04:19:07 完成，04:19:08 completed。`127.0.0.1:3130` 和 `api.prophey.ai` 的 `/readyz` 每 0.25 秒探测一次，全程 200，**中断 0 秒**。revision 611 → 613。04:19:19.9–04:19:26 内置升级把 codex 从 0.6.0 升到 0.6.1。没有迁移，按规则没有备份数据库。
-- **核验**：两节点核心 0.3.3，8 个启用插件 active（codex 0.6.1），restarts 0。日志 ERROR 0、panic 0。“失败策略”升级后和观察结束时导出的内容都与升级前逐字节一致。
-- **冒烟**（临时 key 已删除）：分组 9 `/v1/messages` 非流式与流式（anthropic@0.6.0）、分组 19 `generateContent` 与 `streamGenerateContent`（gemini@0.6.0），经公网（落到 ccp）和本机 3130（落到 sup2api-1）各发一次，8 个请求都返回 200 并已计费。集群没有 codex 账号，所以没有做 codex 和 WS 冒烟。
-- **原生 WebSocket**：04:20:25 把 codex 插件的 `native_websocket` 打开。改前改后对比，只有这一项从 false 变成 true，现在保持 true。集群没有 codex 账号，这个开关目前不影响流量。
-- **流量**（04:19:08–04:41:58 观察）：46 次请求（含 8 次冒烟），成功率 100%。5xx、429、overloaded、401、499 都是 0，没有 billing pending 或 failed，也没有自动禁用。基线一小时里的失败都是客户端参数导致的 400 “Penalty is not enabled for this model”。
-- **回退**：没有迁移，数据库不用回退。
-  - 原生 WS 出问题：关掉 codex 插件的 `native_websocket`（管理台“原生 WebSocket”开关，或现场脚本 `codexws.py off`），会话回到 HTTP 桥。
-  - 核心回到 0.3.2：用 0.3.2 清单 `0929dd14a9b5941db0d14fd45752a8acd0e294d970a3f9aec469500ee2dd8ca6`，只读预检结果是 rolling-v1、blockers 为空，因为 codex 0.6.1 的 `hostCompat` 是 `>=0.3.2 <0.4.0`。执行前要重新预检，revision 会变。插件只升不降，回退后 codex 仍是 0.6.1；如果也要回到 0.6.0，要先手动降级（`POST /api/v1/plugins/codex/upgrade {"version":"0.6.0"}`，没有实测）。
-  - 回到 0.3.1：要先把 codex 降到 0.5.0，见下面 0.3.2 那节。
-- 现场文件在 server `~/rel033/`，副本在共享目录 `thread30/server-033/`，记录见 `thread30/deploy-server-0.3.3.md`。
+改动见标题，上线过程见内部部署记录。
 
-### 核心 0.3.3 上 ec2pool：socks5 代理下的原生 WebSocket 修好，codex 0.6.1，原生 WebSocket 打开（`918400798`；无迁移；primary-first；网关仍 0.1.141）
+### 核心 0.3.3 上单节点环境：socks5 代理下的原生 WebSocket 修好，codex 0.6.1，原生 WebSocket 打开（`918400798`；无迁移；primary-first；网关仍 0.1.141）
 
-- **窗口**（北京时间）：03:41:02 先做 pg_dump（`/opt/sup2api-gw/backups/sup2api-pre-0.3.3-20261206T194102Z.dump`，123MB）。03:46:27 import，03:46:30 预检 primary-first-v1，blockers 为空，expected_revision 50。03:46:37.4 创建计划时在途请求为 0。`/readyz` 在 03:46:42.7 变成 503，03:46:46.7 恢复，**中断约 4.0 秒**（本机和公网结果一致）。03:46:53–03:46:57 codex 0.6.0 → 0.6.1。
-- **核验**：核心 0.3.3，迁移 132 条，6 个启用插件 active，restarts 0。日志 ERROR 0、panic 0。“失败策略”升级后和观察结束时导出的内容都与升级前逐字节一致。
-- **冒烟**（临时 key 已删除）：`/v1/responses` 和 `/v1/chat/completions` 的非流式与流式都返回 200 并已计费（codex@0.6.1）。`/v1/messages` 返回 404 no_account，与以前相同。03:48:15 打开 `native_websocket`，改前改后只有这一项变化。之后做了 5 轮原生 WS 冒烟，账号都是 codex_device，都经 Decodo 的 socks5 代理：握手都是 101，9 个 turn 里 8 个拿到完整的 `response.completed`，protocol 和 upstream_protocol 都是 `openai.responses_ws`（原生，没有转换），已计费。另 1 个 turn 是上游返回 “Our servers are currently overloaded”（记为 502 upstream_error，不计费）。这不是传输错误，账号没有被冷却或禁用，错误原文已写进使用记录。**0.3.2 时 socks5 问候被拆段导致的 502 没有再出现。**
-- **流量**（03:48:15–04:12:24 观察）：这段时间没有真实客户端请求。唯一的调用方 key 1 最后一次请求在 03:07:43，早于这次发布，所以还没有真实客户端走原生 WS 的数据。账号状态没有变化，没有自动禁用。
-- **回退**：没有迁移，数据库不用回退；需要整库恢复时用上面的 pg_dump。
-  - 原生 WS 出问题：关掉 `native_websocket`（`/opt/sup2api-gw/rel033/codexws.py off` 或管理台开关），会话回到 HTTP 桥。0.3.2 期间已验证 HTTP 桥可用。
-  - 核心回到 0.3.2：codex 0.6.1 的 `hostCompat` 允许 0.3.2，理论上可以走 primary-first（这次没有做回退预检）。插件只升不降，回退后 codex 仍是 0.6.1。
-  - 回到 0.3.1：不可行。
-- 现场文件在 ec2pool `/opt/sup2api-gw/rel033/`，副本在共享目录 `thread30/ec2pool-033/`，记录见 `thread30/deploy-ec2pool-0.3.3.md`。
-
-本次发布包含的改动（讨论串 #30，PR #27）：
+本次发布包含的改动（PR #27）：
 
 - **使用记录写明传输错误**：账号挂了失败策略时，没有拿到上游状态码的失败（传输错误）把错误原文写进使用记录的错误信息，不再只有 “upstream request failed”；URL 里的用户名密码（如代理地址）脱敏。客户端看到的信息不变。
 
-### 核心 0.3.2 上 server 集群：从 0.3.1 升级，codex 0.6.0，之后关闭原生 WebSocket（`197b003ba`；无迁移；rolling-v1，零中断；网关仍 0.1.141）
+### 核心 0.3.2 上双节点集群：从 0.3.1 升级，codex 0.6.0，之后关闭原生 WebSocket（`197b003ba`；无迁移；rolling-v1，零中断；网关仍 0.1.141）
 
-- **构建**：server 本机 `~/sup2api-managed/stage/own-0.3.2/`，插件密钥 `sup2api-plugins-2026`，schema 前后都是 `b22857ce…`。清单 `0929dd14a9b5941db0d14fd45752a8acd0e294d970a3f9aec469500ee2dd8ca6`（release_id core-v0.3.2，strategy rolling，Host API 11，只打 linux/amd64；bundle `92a8a8e336dfda96df17a591e9e4e545c525c639541c7b36b8adb113ed7b2780`）。核心 `sub2api` `1ade0095d40cd94bde3fb645285f353641f82d80a50ab8c5ebad391280434a4c`，与 ec2pool 的 0.3.2 构建逐字节相同。`codex-0.6.0.s2plugin` `36170c4ab75aa012307de35ac1aea71d6b67d1d3dfe8ce7b2fefc937d0b1c857`。16 个包离线生产模式校验全部通过。另外准备了回退到 0.3.1 用的清单 `024c173f975946e088819824d6a3a14f69712f27b3f7ee9b0e98fec5d6787113`，它的 bundle 与线上 0.3.1 逐字节相同。
-- **窗口**（北京时间）：03:07:52 import，预检 rolling-v1，blockers 为空，expected_revision 609。03:08:01.6 创建计划：sup2api-ccp 在 03:08:11–03:08:45 完成，sup2api-1 在 03:08:47.8–03:08:56 完成，03:08:57.8 completed。`127.0.0.1:3130` 和 `api.prophey.ai` 的 `/readyz` 全程 200，**中断 0 秒**。revision 609 → 611。03:09:08–03:09:21 codex 0.5.0 → 0.6.0。没有迁移，按规则没有备份数据库。协调者“暂停 server、等 WS 修复”的指令在计划完成之后才到（约 03:11），所以没能暂停；随后协调者认可了这次升级。
-- **核验**：两节点核心 0.3.2，8 个启用插件 active，restarts 0。日志 ERROR 0、panic 0。“失败策略”升级前后导出的内容逐字节一致。
-- **冒烟**（临时 key 已删除）：分组 9 `/v1/messages`、分组 19 `generateContent` 与 `streamGenerateContent`，两节点各发一次，都返回 200 并已计费。集群没有 codex 账号，没有测 codex 和 WS。
-- **原生 WebSocket**：为与 ec2pool 一致，03:12:14 关闭了 codex 插件的 `native_websocket`。原来没有设置过，按默认值 true 生效；改前改后只有这一项变化。到 0.3.3 时又打开了（见上）。
-- **流量**（03:08:57–03:31:06 观察）：78 次请求（含 8 次冒烟）。26 次失败都是客户端参数导致的 400 “Penalty is not enabled for this model”，与基线是同一个问题；把它去掉后，升级前后成功率都是 100%。5xx、429、overloaded、401、499 都是 0，没有自动禁用。
-- **回退**：没有迁移，数据库不用回退。插件只升不降，codex 0.6.0 的 `hostCompat` 是 `>=0.3.2`，所以不能直接做回到 0.3.1 的反向计划。要先把 codex 切回 0.5.0（`POST /api/v1/plugins/codex/upgrade {"version":"0.5.0"}`，没有实测），再 import 回退清单 `024c173f…`，预检通过后执行。步骤见共享目录 `thread30/server/RUNBOOK-0.3.2.md` §6。
-- 现场文件在 server `~/rel032/`，副本在共享目录 `thread30/server/`，记录见 `thread30/deploy-server-0.3.2.md`。
+改动见标题，上线过程见内部部署记录。
 
-### 核心 0.3.2 上 ec2pool：codex 原生 Responses WebSocket、token_revoked 自动禁用、账号列表一个图标（`197b003ba`；无迁移；primary-first；网关仍 0.1.141；原生 WS 冒烟 502，已关掉开关）
+### 核心 0.3.2 上单节点环境：codex 原生 Responses WebSocket、token_revoked 自动禁用、账号列表一个图标（`197b003ba`；无迁移；primary-first；网关仍 0.1.141；原生 WS 冒烟 502，已关掉开关）
 
-- **窗口**（北京时间）：02:47:24 先做 pg_dump（`/opt/sup2api-gw/backups/sup2api-pre-0.3.2-20261206T184724Z.dump`，122MB）。02:53:24 import，预检 primary-first-v1，blockers 为空，expected_revision 48。02:53:33.8 创建计划，`/readyz` 在 02:53:37.6 变成 503，02:53:41.8 恢复，**中断约 4.2 秒**。02:53:48–02:53:50 codex 0.5.0 → 0.6.0。这次是带真实流量（约 2400 次/小时）发布的：计划 stop 时有 **17 个在途流式请求被切断**，记为 499；插件从 0.5.0 换到 0.6.0 时，另有 **3 个流**以 200 加 `unexpected EOF` 中断。
-- **核验**：核心 0.3.2，迁移 132 条，6 个启用插件 active，restarts 0。日志 ERROR 0、panic 0。“失败策略”升级前后导出的内容逐字节一致。
-- **冒烟**（临时 key 已删除）：HTTP 的 `/v1/responses` 和 `/v1/chat/completions` 非流式与流式都返回 200 并已计费（codex@0.6.0）。**原生 WS 冒烟失败**：握手 101 后收到 502 “upstream request failed”，使用记录的 protocol 和 upstream_protocol 都是 `openai.responses_ws`，失败来源是 transport，账号没有被冷却或禁用。02:55:29 关掉 `native_websocket`，HTTP 复测正常。03:00 补测了经 HTTP 桥的 WS：101 后拿到完整的 `response.completed`，转换路径 `openai.responses_ws → openai.responses`，已计费。
-- **流量**（02:53:42–03:19:19 观察，排除冒烟）：646 次请求，成功率 99.38%；关掉 WS 之后 534 次，成功率 99.81%。失败就是切换窗口里那 3 个流加 1 个 499。5xx、429、overloaded、401 都是 0，没有自动禁用。另有 5 次上游 overloaded，都由换号重试成功。
-- **回退**：没有迁移，数据库不用回退；需要整库恢复时用上面的 pg_dump。
-  - WS 问题：关掉 `native_websocket`，会话回到 HTTP 桥（当时已关）。
-  - 核心回到 0.3.1：不能走 primary-first。只读预检被 `plugin codex@0.6.0 is incompatible with core 0.3.1` 拦下，因为插件只升不降。真要回退，只能停机重新部署并手动把 codex 降回 0.5.0，没有现成流程，不建议；修复版本往前走（后来就是 0.3.3）。
-- 现场文件在 ec2pool `/opt/sup2api-gw/rel032/`，副本在共享目录 `thread30/ec2pool/`，记录见 `thread30/deploy-ec2pool-0.3.2.md`。
-
-本次发布包含的改动（讨论串 #27 PR #24、#28 PR #26、#29 PR #25；插件协议 4、Host API 11 不变）：
+本次发布包含的改动（PR #24、#26、#25；插件协议 4、Host API 11 不变）：
 
 - **原生 WS 按运行时判断**：声明了 `platform.websocket.v1` 的插件，只有传输桥此刻支持 `/ws` 才算原生；辅助进程不支持、插件开关关掉或重启期间，自动回到 HTTP 桥（只服务勾选了转换的账号）。
 - **轮中控制消息**：openai 平台的 Responses WebSocket 声明 `controlMessages`（`response.interrupt`、`response.cancel`），原生会话在一轮进行中也原样转给上游，官方 Codex 按 Esc 中断不再被 409 拒绝。
@@ -901,41 +589,22 @@
 - **老账号**：以前经转换开放、现在类型原生声明的协议（如 codex 的 `openai.responses_ws`）继续开放，编辑账号不报错。`protocols` 是显式列表的账号，第一次保存协议设置时把它迁进 `protocols`，控制台显示为已勾、可以取消；`protocols` 为全部开放的账号仍保留在 `extra_protocols`（CONTRACTS §157.8）。
 - **辅助进程的本机拒绝不冷却账号**：辅助进程因自己的连接上限回 503 `local capacity: …`、或传输桥此刻不支持 WebSocket 升级时，网关换号，不冷却、不停用账号，失败策略也不跑账号规则，健康统计不计（CONTRACTS §157.9）。
 - **关掉原生 WebSocket 后的在途会话**：上游连接结束后，账号类型已不再原生服务 WebSocket 时，下一轮以 1012 关闭客户端连接让它重连选路，不再让这一轮按“没有可用账号”失败（CONTRACTS §157.5）。
-- **默认失败策略的登录失效规则覆盖 OpenAI/Codex 吊销的 OAuth 令牌**：`login-invalid`（401）的默认关键词加上 `token_revoked`、`invalidated oauth token`（上游回 401 `{"error":{"message":"Encountered invalidated oauth token for user, failing request","code":"token_revoked"}}`）。只改代码默认值（新策略和迁移草稿），没有迁移；已发布的策略由管理员在“失败策略”页手动加这两个关键词。server 集群与 ec2pool 的“失败策略”里 `login-invalid` 已含这两个关键词（发布前后导出逐字节一致）。
+- **默认失败策略的登录失效规则覆盖 OpenAI/Codex 吊销的 OAuth 令牌**：`login-invalid`（401）的默认关键词加上 `token_revoked`、`invalidated oauth token`（上游回 401 `{"error":{"message":"Encountered invalidated oauth token for user, failing request","code":"token_revoked"}}`）。只改代码默认值（新策略和迁移草稿），没有迁移；已发布的策略由管理员在“失败策略”页手动加这两个关键词。双节点集群与单节点环境的“失败策略”里 `login-invalid` 已含这两个关键词（发布前后导出逐字节一致）。
 - 控制台账号列表：名称下方每个账号只显示一个图标（插件图标，插件没有图标时用平台图标），去掉协议转换的“转”角标、转换平台的第二个图标、“部分 n/m”标记和失效协议提示。
 
 ## 2026-12-06
 
-### 核心 0.3.1 上 server 集群：从 0.2.0 升级，经过迁移 0132（`3208c16d2`；单向；两节点停机重新部署；网关仍 0.1.141）
+### 核心 0.3.1 上双节点集群：从 0.2.0 升级，经过迁移 0132（`3208c16d2`；单向；两节点停机重新部署；网关仍 0.1.141）
 
-- **用户授权**：原话“server 集群 也更新”及在讨论串里的停机确认；选择不关 newapi 渠道、带流量升；按规则不备份数据库。
-- **构建**：server 本机 `~/sup2api-managed/stage/own-0.3.1/`，插件密钥 `sup2api-plugins-2026`。清单 `e5807d3fdc1456bb959bb6ed45b66ab364ac3a35240cdb908f3fb16a2fb35e88`（amd64 bundle `d996d5fda6245ddc3196581d05b10c9dfd49679fc48e937c58f3b25b075e97f7`），strategy maintenance；schema `d226de01…` → `b22857cee9b65c0a2c5a6b18f2704e3b73cc02fd27a4cf40a5c9279ba502461c`；核心 `sub2api` `67024d8a800b959eca15817b2445d45cb8460e0e2b0a8607aad7d9c84107c6b0`。内置插件同 0.3.0（anthropic 0.6.0、codex 0.5.0、dynweight 0.9.0、gemini 0.6.0、grok_build 0.3.0、mailer 0.3.0、moderation 0.15.0、newapi 0.3.0、openai 0.7.0、sub2api 0.3.0、typesafe 0.3.0）；连同 5 个商店包（azure_openai、bedrock、guard、relay、vertex）离线生产模式校验全过。
-- **预检**（只读事务）：`one_of_pair`、`converter_choice`、`one_endpoint_type` 0 行；旧 id 只在 `usage_logs` 8,939 行、`usage_hourly` 579 行。商店插件 azure_openai 0.1.0、payment 0.2.0 本来就停用。预演只被 8 个旧内置插件 hostCompat 拦下（预期）。
-- **窗口**（北京时间）：17:53:39.8 两节点同时停 → 17:54:12 `redeploy -digest` → 17:54:13 主节点 `serve -bootstrap`（0132）→ 17:54:51.6 就绪 → 17:54:56 启动 sup2api-ccp，17:55:22.9 就绪 → 主节点去掉 override 重建，17:55:30.9 就绪。公网 `api.prophey.ai` 停服 17:53:41.2–17:54:53.5 约 72 秒，主节点重建时又 503 约 3.3 秒。revision 608 → 609。
-- **核验**：迁移 132 条；重跑预检旧 id 全为 0；统计基线 diff 为空（116 行）；两节点 8 个启用插件新版本、active、restarts 0；ERROR 0、panic 0。冒烟（临时密钥已删）：分组 9 `/v1/messages` 非流式与流式 200 billed（anthropic@0.6.0）；分组 19 `generateContent`、`streamGenerateContent` 200 billed（gemini@0.6.0，流式记为 `gemini.generate`）。
-- **流量**：newapi 指向 server 集群的只有渠道 392，本来就停用，未改动，窗口内 newapi 请求 0。唯一流量 key 141（分组 19，每分钟 1–3 个）窗口内无请求、无 499，升级后请求成功。
-- **回退**：0132 单向，无本次备份，只能修复前进。现场文件 server `~/rel031/`、clicodeplus `/root/sup2api-node/rel031-start.out`。
+改动见标题，上线过程见内部部署记录。
 
-### 核心 0.3.1：账号编辑器协议卡入口单独选模型、JSON 统一结构（`3208c16d2`；无迁移；只发到 ec2pool 单节点，primary-first；网关仍 0.1.141；server 集群未更新）
-
-- **发布**（北京时间 17:31）：预检 primary-first-v1、无阻断；`/readyz` 本机 503 17:31:51.4–17:31:55.5 约 4.1 秒；revision 46 → 48。没有切流量，没有备份。
-- **核验**：核心 0.3.1、网关 0.1.141；迁移 132 条；6 个启用插件 active、restarts 0；ERROR 0、panic 0。冒烟 `/v1/responses`、`/v1/chat/completions` 非流式与流式 200 billed，临时密钥已删；`/v1/messages` 404（分组无 Anthropic 账号，同 0.3.0）。控制台显示 v0.3.1，codex 账号协议卡入口有模型按钮，JSON 为新写法，未保存。现场文件 ec2pool `rel031/`。
+### 核心 0.3.1：账号编辑器协议卡入口单独选模型、JSON 统一结构（`3208c16d2`；无迁移；只发到单节点环境，primary-first；网关仍 0.1.141；双节点集群未更新）
 
 本次发布包含的改动：
 
 - **账号编辑器：经转换的入口可以单独选模型**（控制台，CONTRACTS §110.9，设计 `next/docs/DESIGN-2026-12-05-PROTOCOL-FLOW.md` §3.7）：协议卡里勾上的入口（例如 OpenAI Images → Responses）右侧有和出口一样的“所有模型 / N 个模型”按钮，点开选“跟随出口”或“指定模型”，例如只给 gpt-image-2；可视化和 JSON（`"from": {"openai.chat": ["*"], "openai.images": ["gpt-image-2"]}`）是同一份数据。出口改模型时，跟随的入口一起改，单独指定的入口取交集，交集为空就关闭。账号只有一个出口时入口也能单独指定模型。整张卡同一时间只开一个模型面板（出口的或入口的）。为放下按钮，英文界面入口节点的徽标 “Suggested by the plugin” 缩短为 “Suggested”。顺带修了某些宽度下流程图的连线压在入口节点的“透传”和徽标上。存储与后端判定不变，没有迁移。
 
-### 核心 0.3.0：一个协议多个端点（插件协议 4、迁移 0132）、账号编辑器协议流程图、D23、D29（`bc4ee7f5`；迁移 0132，单向；只发到 ec2pool 单节点，停机重新部署；网关仍 0.1.141；server 集群未更新，仍是网关 0.1.141 + 核心 0.2.0）
-
-- **构建**：在 ec2pool 本机从 develop `bc4ee7f5aa5cc13e44d0be792dc7183dc80dd326` 构建（源码 `/opt/sup2api-gw/src030`，`stage/own-0.3.0/`，build/pack 脚本照 0.2.0）。
-  - 清单 `0c4d01f432fdb7a80be82fc3b193fbe440c634e040f05c5837ed8eca3fd12db4`（amd64 bundle `512766c20a948455e455baa6b0e5660061ae85c0a374c51e96f0b49e6eb90394`），strategy maintenance，host_api 11，插件密钥 `sup2api-ec2pool-2026`；schema `d226de01…` → `b22857ce…`；核心 `sub2api` `f20ed35a8ee88e6c56d5b82ea73c225f5c7fab4effed7c4c707107d18c64f8f7`。
-  - 内置插件：anthropic 0.6.0、codex 0.5.0、dynweight 0.9.0、gemini 0.6.0、grok_build 0.3.0、mailer 0.3.0、moderation 0.15.0、newapi 0.3.0、openai 0.7.0、sub2api 0.3.0、typesafe 0.3.0（包哈希见 `own-0.3.0/pack.out`）。商店插件 azure_openai 0.3.0、bedrock 0.3.0、guard 0.5.0、relay 0.6.0、vertex 0.3.0 也用 ec2pool 密钥签好放在 `own-0.3.0/market-signed/`，只供本机，官方商店重发要用 ovh 的 `sup2api-plugins-2026` 另签。16 个包都按生产模式离线校验通过。
-  - 网关不换：0.2.0 以来 gateway、runtime-contract 没有改动，Host API 仍 11。
-- **预检**（只读事务，`rel030/protocol-endpoints-precheck.csv`）：旧 id 只在 75 个账号的 `extra_protocols`（74 个未删，都是 `openai.chat`、`openai.images`、`openai.images_edit`）；`usage_logs`、`usage_hourly` 0 行；`one_of_pair`、`one_endpoint_type` 0 行；转换器选择不变。ec2pool 只装了 11 个内置插件，没有商店插件。
-- **停机重新部署**（UTC 06:59–07:00，北京时间 14:59–15:00）：用户先把流量切走，06:58:05 后无请求、在途 0。06:59:06 import 清单，只读预演被 6 个旧版插件的 hostCompat 拦下（预期）；记统计基线；06:59:28.8 停 node-a → 等心跳过期 → 06:59:51 `redeploy -digest 0c4d01f4…` → 06:59:52 `serve -bootstrap`（执行 0132）→ 07:00:13.2 `/readyz` 200 → 07:00:24 去掉 override 正常启动。**停服 44.5 秒**，正常启动又断 4.2 秒。用户选择按规则不备份数据库。
-- **核验**：revision 45 → 46，`schema_migrations` 132 条；重跑预检旧 id 全部为 0；统计基线前后 diff 为空（50 行）；74 个账号的 `extra_protocols` 变为 `openai.chat`、`openai.images`；6 个启用插件 anthropic、codex、gemini、grok_build、moderation、openai 为新版本、active、restarts 0，5 个只装未启用的也已是新版本；正常启动后 ERROR 0、panic 0（bootstrap 阶段 18 条 ERROR 是 6 个旧版插件各 3 次 incompatible with host 0.3.0，新版接上后消失，与 0.2.0 相同）。临时密钥冒烟：`/v1/responses`、`/v1/chat/completions` 非流式与流式 200、billed（codex@0.5.0）；`/v1/messages` 404（分组没有 Anthropic 协议账号，升级前即如此）；生图、改图未测（花额度）。密钥已删。
-- **发布手册实际差异**：ec2pool 的 psql 在容器里，手册统计比对用 `psql -o` 写文件和 SQL 里读文件的写法不能直接用，改为把结果输出到宿主机（`rel030/baseline.sh`、`psql-ro.sh` 强制只读事务）。
-- **回退**：0132 单向，本次没有备份，只能修复前进或用数据库已有的自动备份恢复；不能直接 redeploy 回 0.2.0。现场文件 ec2pool `/opt/sup2api-gw/rel030/`（`RUNBOOK.md`、`win.out`、`verify.out`、`smoke.out`、`bootstrap.log`、预检前后 csv）。
+### 核心 0.3.0：一个协议多个端点（插件协议 4、迁移 0132）、账号编辑器协议流程图、D23、D29（`bc4ee7f5`；迁移 0132，单向；只发到单节点环境，停机重新部署；网关仍 0.1.141；双节点集群未更新，仍是网关 0.1.141 + 核心 0.2.0）
 
 本次发布包含的改动：
 
@@ -951,28 +620,19 @@
 
 ## 2026-12-05
 
-### 网关 0.1.141 + 核心 0.2.0：插件协议 3 / Host API 11、统一协议转换 IR 架构（#25）、协议转换全覆盖（#26）（`354bdd67b`；迁移 0127–0131，单向；server 集群两节点停机重新部署；ec2pool 单节点随后停机重新部署）
+### 网关 0.1.141 + 核心 0.2.0：插件协议 3 / Host API 11、统一协议转换 IR 架构、协议转换全覆盖（`354bdd67b`；迁移 0127–0131，单向；双节点集群两节点停机重新部署；单节点环境随后停机重新部署）
 
-- **构建**：都在 server 本机，从 develop `354bdd67bba16094c94fd06710813b8c1fb980ae`（PR #21 合并提交，含 PR #20）构建。
-  - 网关：`stage/own-gateway-0.1.141/`，`deploy/gateway/Dockerfile`，`--build-arg VERSION=0.1.141`，镜像 `sha256:23c9e1f1cf985e171700b970b433002d7adfd4f45dbe60e13f2fd04684a35217`，`sub2api-gateway` `d1756782c569b6490f9b127976d4ffb425e55b4c6ccb7a0e395c82617a85d324`。相比 0.1.139：Host API 10 → 11，store 统计插件包引用时认 `artifacts`（插件按平台分包）。镜像包 gzip `6c7c1f5e…0185` 传到 clicodeplus，两台镜像 id 相同。
-  - 内置插件：anthropic **0.5.0**、openai **0.6.0**、gemini **0.5.0**、moderation **0.14.0**、codex **0.4.0**、grok_build **0.2.0**、mailer **0.2.0**、dynweight **0.8.0**、newapi / sub2api / typesafe **0.2.0**（`hostCompat >=0.2.0 <0.3.0`，hostPermissions 与上一版完全相同）。
-- **停机前**：商店插件 azure_openai 0.1.0 停用（商店里还没有协议 3 版本，新核心会拒绝加载）；0130 预检 0 行；没有在途计划；new-api 渠道 392 本来就是停用状态（status=2），这次没有改动。
-- **备份**（停机后、redeploy 前）：`~/sup2api-managed/backups/core-0.2.0-pre/before-0.2.0-20261205T064305Z.dump`，`pg_dump -Fc -Z 6`，357,729,118 字节，0600，83 秒，`pg_restore --list` 886 项，sha256 `741029ca943f866f3e705e69811842d69dc1d2e046c7988341f068917b4d63ef`。
-- **停机重新部署**（UTC 06:42–06:47，北京时间 14:42–14:47）：06:42:51.6 两台同时 `docker compose stop`；备份；两台 `.env` 备份为 `.env.bak-gw139`，并改为 `GATEWAY_IMAGE=sup2api-gateway:0.1.141`；06:44:48 `redeploy -manifest https://releases/sup2api/3192e1cf….json`（revision 607→608）；06:44:52 sup2api-1 以 `serve -bootstrap` 启动，迁移 0127–0131 于 06:44:54 应用，06:45:15.6 就绪；06:45:27.7 启动 sup2api-ccp，06:45:56.6 就绪；06:46:31.9 去掉 override 重建 sup2api-1，06:46:39.7 就绪。**停服**：api.prophey.ai 与 sup2api-1 本机 `/readyz` 从 06:42:52.6 到 06:45:16.6，约 144 秒，其中备份 84 秒。
-- **核验**：两节点核心 0.2.0、网关 0.1.141；8 个启用插件 active、restarts 0；`schema_migrations` 131 条；两节点日志 ERROR 0，没有 `manifest validation failed`。临时密钥（分组 9，claude-haiku-5-5，已删）：`/v1/messages` 非流式和流式都是 200、billed（anthropic@0.5.0）；`/v1/chat/completions`、`/v1/responses` 在账号未勾选额外协议时回 404（预期）。临时给账号 127 勾选 `openai.chat`、`openai.responses`、`gemini.generate`、`gemini.stream_generate`（测完恢复）后，chat、responses、Gemini generateContent / streamGenerateContent 的非流式和流式都转到 Anthropic 账号，结果 200、billed；公网入口和 sup2api-1 直连各测一轮。key 141（分组 19，原生 Gemini）升级前 24 小时成功率 88.93%（失败为上游 400/502），升级后 6/6；key 118 升级前后都是 0 流量。
 - **升级须知**：
-  - 0.2.0 起跨平台协议转换由账号的“额外开放协议”（`extra_protocols`）决定，未勾选的账号不做转换，客户端收到 404。迁移 0130 把 codex / azure_deployment 原来的 adapted 协议搬了过来（server 上没有这类账号）。
+  - 0.2.0 起跨平台协议转换由账号的“额外开放协议”（`extra_protocols`）决定，未勾选的账号不做转换，客户端收到 404。迁移 0130 把 codex / azure_deployment 原来的 adapted 协议搬了过来。
   - 插件协议 2 的包（例如商店插件 azure_openai 0.1.0）不能在 0.2.0 上加载，要等商店发布协议 3 的版本再装回。
-- **回退**：0127–0131 单向，内置插件也已升级，不能用反向计划回退，也不能只换回网关。首选修复前进。必须回到 0.1.324 时：两台 stop → 用上面的备份整库恢复（丢失之后的使用记录）→ `.env` 换回 `.env.bak-gw139` → `redeploy -digest 364abe1b4daaa6a9631d8c801db0771734f2456f2be454fcf1d290a0ac53f2d9` → 主节点 `serve -bootstrap` → ccp。
-- **ec2pool**（随后，UTC 07:18，北京时间 15:18）：升级到网关 0.1.141 + 核心 0.2.0，同一提交 `354bdd67b`，revision 44 → 45，迁移 0128–0131 已执行（共 131 条）。primary-first 计划因插件 hostCompat 被拦，照 server 停机重新部署：停服 45.5 秒（07:18:16.9–07:19:02.4 UTC），去掉 override 重建时又中断 4.7 秒，停机打断的在途请求记为 499。备份 `/opt/sup2api-gw/backups/sup2api-pre-0.2.0-20261205T071822Z.dump`（83,312,180 字节，sha256 `f5acce57c58d1af73e4449198e1e4153c6010cee01f76f5774285a369840de90`）。6 个启用插件 active、restarts 0，日志 ERROR 0；74 个 codex 账号已由 0130 勾上 `openai.chat`、`openai.images`、`openai.images_edit`，没有 `anthropic.messages`，所以 `/v1/messages` 回 404（升级前也从未成功）。升级前后 15 分钟成功率 99.36% → 99.89%。回退用这个备份整库恢复、`.env.bak-gw140`、`redeploy -digest a18d1d3535e65adaef61ad2513b1b548de0b03c876c64d86e14ce46fb4dfde19`。记录：`.project-files/thread25/deploy-ec2pool-0.2.0.md`，现场文件在 ec2pool `/opt/sup2api-gw/rel020/`。
 
 本次发布包含的改动：
 
-#### 协议转换全覆盖（讨论串 #26；CONVERT-MATRIX §0.1，CONTRACTS §154）
+#### 协议转换全覆盖（CONVERT-MATRIX §0.1，CONTRACTS §154）
 
 内置平台的 13 个协议之间，凡是有意义的转换都做了。覆盖矩阵、等级和“不做 / 不适用”的理由见 CONVERT-MATRIX §0.1。下面各条按块列出；都无迁移，核心可滚动。
 
-#### Responses WebSocket 经 HTTP 逐轮服务（讨论串 #26 B1；CONVERT-MATRIX §3.5，CONTRACTS §154.3）
+#### Responses WebSocket 经 HTTP 逐轮服务（CONVERT-MATRIX §3.5，CONTRACTS §154.3）
 
 - 没有 WebSocket 上游的账号类型（包括声明了 `openai.responses_ws`、插件却没有 `platform.websocket.v1` 能力的类型）现在能服务 Responses WebSocket 客户端：账号开放 `openai.responses_ws` 后，每条 `response.create` 当成一次流式 HTTP 请求，回答的每个事件作为一条 WebSocket 消息发回。上游可以是 HTTP Responses（传输直通，不经 IR，托管工具和加密推理都不丢，good）、chat（good）、Anthropic、Gemini（fair）。
 - 会话的模式由第一轮决定：组内有可用的原生 WebSocket 账号时仍走原生，否则走 HTTP。
@@ -983,7 +643,7 @@
 - 帧成员 `type`、`generate` 在转换前去掉，`strict` 丢失策略下不会因此拒绝。
 - 清单检查：`suggestedProtocols` 可以写 `openai.responses_ws`；账号的 `extra_protocols` 可以勾选它。
 
-#### 计数互转：Anthropic ↔ Gemini count_tokens，失败时回退本地估算；vertex 0.2.1（讨论串 #26 B3；CONVERT-MATRIX §8、§9.13，CONTRACTS §154.4、§154.8）
+#### 计数互转：Anthropic ↔ Gemini count_tokens，失败时回退本地估算；vertex 0.2.1（CONVERT-MATRIX §8、§9.13，CONTRACTS §154.4、§154.8）
 
 - 计数请求的顺序改成 **原生 → 转换计数 → 本地估算**：账号类型没有客户端的计数端点、但声明了另一个计数端点时，请求转换后发过去（fair），例如 Gemini `:countTokens` 由 Anthropic 账号的 `/v1/messages/count_tokens` 回答。
 - 转换计数失败时直接用本地估算作答，**不换号、不报错**：请求转换不了、损失被丢失策略拒绝、上游计数失败都算。使用记录写本地估算。
@@ -992,12 +652,12 @@
 - **vertex 0.2.1**：Vertex AI 的 `:countTokens` 不收 `generateContentRequest` 外壳，插件对 `gemini.count_tokens` 解包成顶层的 `contents`、`systemInstruction`、`tools`、`generationConfig`；不带外壳的请求原样转发。`hostCompat` 不变。
 - 清单检查：插件可以在 `converters[]` 里提供计数协议的转换器；`suggestedProtocols` 仍不能写计数协议。
 
-#### IR 1.1：任务类型、嵌入、计数与生图的 IR 字段；注册表按任务配对（讨论串 #26 A0；CONVERT-MATRIX §3.1、§3.3、§4，CONTRACTS §154.1、§154.2）
+#### IR 1.1：任务类型、嵌入、计数与生图的 IR 字段；注册表按任务配对（CONVERT-MATRIX §3.1、§3.3、§4，CONTRACTS §154.1、§154.2）
 
 - **插件契约（只加不改）**：IR 线格式升到 `1.1`，新增任务类型、嵌入选项与嵌入块、计数应答标记、生图选项、图片部件的角色、改写后的提示词。按旧 SDK（IR 1.0）构建的转换器插件照常工作：协商到 1.0 后看不到新字段，普通对话请求不产生新的损失。嵌入、计数请求不会交给 1.0 的插件出站侧（这个类型对这次请求不可用），不会被当成对话发出去。
 - **配对**：转换注册表按任务类型和能力配对：嵌入只配嵌入，计数只配计数，生图入站侧只配能出图的出站侧（目前是 Gemini）。插件转换器的任务按协议的 `domain` 推断。现有的对话转换行为不变。
 
-#### 生图转 Gemini：OpenAI images / images edits → Gemini 出图模型（讨论串 #26 B4；CONVERT-MATRIX §9.12，CONTRACTS §154.5）
+#### 生图转 Gemini：OpenAI images / images edits → Gemini 出图模型（CONVERT-MATRIX §9.12，CONTRACTS §154.5）
 
 - 账号开放 `openai.images`、`openai.images_edit` 后，Gemini 账号可以接 `/v1/images/generations`、`/v1/images/edits`（JSON 请求体；multipart 仍回 400）。请求写成 `responseModalities: ["IMAGE"]`，`size` 按 Google 文档换成 `imageConfig` 的 `aspectRatio` 和 `imageSize`（2K、4K）。
 - `n` ≠ 1、`response_format: url` 回 400 `unsupported_conversion`，不请求上游。Gemini 没有对应设置的选项记 image 损失：`quality`、透明背景、非 png 格式、压缩率、`partial_images`、遮罩、`file_id` 图片、比例不在列表里的 `size`。`user`、`moderation`、`style` 记 other 损失。
@@ -1007,7 +667,7 @@
 - **插件的限制**：清单还不能声明能力，插件转换器的出站侧不提供“出图”能力。所以插件提供的生图入站侧只能配到核心的 Gemini 出站侧，插件的出站侧不会成为生图的目标；要支持得等清单 `converters[]` 能声明能力（CONTRACTS §154.2）。
 - 计费见下面“用量路径的筛选求和；Gemini 图片 token”一条。
 
-#### 嵌入互转：OpenAI embeddings ↔ Gemini embedContent / batchEmbedContents（讨论串 #26 B2；CONVERT-MATRIX §9.11，CONTRACTS §154.5）
+#### 嵌入互转：OpenAI embeddings ↔ Gemini embedContent / batchEmbedContents（CONVERT-MATRIX §9.11，CONTRACTS §154.5）
 
 - 账号开放 `openai.embeddings` 后，Gemini 账号可以接 `/v1/embeddings`；开放 `gemini.embed`、`gemini.batch_embed` 后，OpenAI 账号可以接 `:embedContent`、`:batchEmbedContents`。
 - 发往 Gemini 的嵌入请求一律走 `batchEmbedContents`，每条请求写 `model: models/<上游模型>`。`dimensions` 与 `outputDimensionality` 互转。`encoding_format: base64` 由网关按客户端要求写回。向量按 float32 最短十进制写出。
@@ -1017,14 +677,14 @@
 - 有损字段记为 `other` 损失，按转换设置处理：OpenAI 的 `user`，Gemini 的 `taskType`、`title`，批量里与第一条不同的 `taskType`。
 - 用量按上游协议读（OpenAI `usage.prompt_tokens`，Gemini `usageMetadata.promptTokenCount`）。上游没给时，OpenAI 客户端看到的 `prompt_tokens` 是 0。
 
-#### 用量路径的筛选求和；Gemini 图片 token 计价（讨论串 #26 C1；CONTRACTS §154.6）
+#### 用量路径的筛选求和；Gemini 图片 token 计价（CONTRACTS §154.6）
 
 - 用量规则的路径多一种受控写法 `数组.#(键=="值")#.字段`：把数组里键等于值的元素的字段求和，可以作为 `+` 求和的一项。只支持这一种；配额事件和 `usageRequestFields` 不支持。
 - `gemini.json` 的用量规则加 `image_input_tokens`、`image_output_tokens`（`usageMetadata` 里 `modality` 为 `IMAGE` 的 token），覆盖 v1beta 与 v1 的四个生成端点。
 - **计费口径变化**：原生 Gemini 出图请求、带图片输入的 Gemini 请求，以及经转换到 Gemini 的生图请求，图片部分从此按图片 token 计价（价格表达式写了 `img` / `img_o` 时；没写的仍按文字价）。读的是 `usageMetadata.promptTokensDetails` / `candidatesTokensDetails` 里 `modality` 为 `IMAGE` 的部分。图片 token 是输入、输出 token 的子集，计价时从输入、输出里分出来按图片价算，不会重复计费。此前图片 token 读不到，全按普通输入、输出 token。
 - 已知口径：带缓存的 Gemini 图片输入，如果价格同时用到 `cr` 和 `img`，缓存命中的图片份额会被扣两次，目前不处理（CONTRACTS §154.6）。
 
-#### 控制台与接口：协议按类型分组（讨论串 #26 C1；CONTRACTS §154.9）
+#### 控制台与接口：协议按类型分组（CONTRACTS §154.9）
 
 - “协议与转换”页按类型（对话、生图、嵌入、计数、其他）排序和筛选，矩阵按客户端协议的类型分表；只有入站侧的协议，出站列显示“未提供转换器”。
 - 账号表单的“额外开放协议”和批量编辑：可勾选项有多种类型时按类型分小节。可勾选列表自动多出嵌入、生图、`openai.responses_ws` 等新协议。
@@ -1034,7 +694,7 @@
 
 - `next/web` 的 `vue-i18n` 与 `@intlify/*` 从 11.4.12 升到 11.4.25。旧版前端 `frontend/` 已单独升级（`95a6aa560`）。
 
-#### chat → responses 经 IR，手写转换器删除（讨论串 #26 P3b；CONTRACTS §83.2，CONVERT-MATRIX §9.9）
+#### chat → responses 经 IR，手写转换器删除（CONTRACTS §83.2，CONVERT-MATRIX §9.9）
 
 - `openai.chat` 客户端经 `openai.responses` 账号（如 codex）的转换改由 IR 两侧组装，手写转换器 `openai_chat_responses.go` 删除，不留开关；等级仍是 good。行为变化逐条列在 CONTRACTS §83.2 的表里，主要是：
   - 以前 400 的托管工具、未知调用或部件、音频部件，现在丢掉并记损失，由账号的丢失策略决定；丢完后对话为空时仍是 400。
@@ -1049,9 +709,9 @@
   - 丢掉不能转换的部分后对话为空的请求一律 400。
   - 到 chat、responses 上游时，历史里调用的空 `arguments` 写成 `{}`，不合法的写成 `{}` 并记 tool 损失。
 
-#### 文本协议转换缺陷修复（讨论串 #26 t18；CONVERT-MATRIX §9，CONTRACTS §26.5、§83.2）
+#### 文本协议转换缺陷修复（CONVERT-MATRIX §9，CONTRACTS §26.5、§83.2）
 
-普查（`.project-files/thread25-full/defects.md`）列出的转换缺陷，主要是以前会被上游 400 的请求：
+普查列出的转换缺陷，主要是以前会被上游 400 的请求：
 
 - 请求侧：
   - 到 chat 上游一律写 `max_completion_tokens`。
@@ -1074,12 +734,12 @@
   - 非流式回答读到一半断开时换号重试，都失败时给客户端 502，不再是 404 页面。
   - 应答形式跟客户端走：上游回了另一种形式（SSE / JSON）时收集或展开，用量照常读到。
 
-#### 修复：插件转换器在请求阶段失败时的回答；Responses 被切断的项（讨论串 #25 t257；CONTRACTS §150.4、§150.2）
+#### 修复：插件转换器在请求阶段失败时的回答；Responses 被切断的项（CONTRACTS §150.4、§150.2）
 
 - 组内能接这次请求的账号都要经插件转换器、而转换器在解析或构造时失败（含超过 `converter_call_timeout_ms`）时，客户端收到 502 `converter_failed`。此前在调度收尾时被当成账号问题，回 503 `no_available_account`，Anthropic 客户端看到的是 529 `overloaded_error`，会白白重试。
 - 经转换的 Responses 流被切断时，`response.failed` 的 `output` 里被切断的那一项 `status` 改为 `incomplete`（此前是 `completed`）；已结束的项仍是 `completed`。
 
-#### 插件协议 3：账号插件只声明协议，转换由账号开放；文档按实现改写（讨论串 #25 T5、T6、T9、T12、T14；迁移 0128、0130；**停机升级**，核心与全部插件一起换；CONTRACTS §83.3、§110、§112.18、§121）
+#### 插件协议 3：账号插件只声明协议，转换由账号开放；文档按实现改写（迁移 0128、0130；**停机升级**，核心与全部插件一起换；CONTRACTS §83.3、§110、§112.18、§121）
 
 这一条汇总协议 3 对运营方和插件作者可见的变化，各部分的细节在下面各节。
 
@@ -1092,13 +752,13 @@
 - **打包工具 `sub2api-plugin install`**：`--grant`、`--ack-answer-risk` 不带 `--approve` 时报错（此前被静默忽略，只做审查）；核心以 `permission_denied` 拒绝授出宿主权限时，多打印一行 `host_permissions: …`，写明是哪些宿主权限缺对应的 `plugin:grant:*`。
 - **文档**：CONTRACTS §83.3、§109、§110、§112（新增 112.18 汇总）、§121、§122 按协议 3 改写；CONVERT-MATRIX §3（事件级接口改名 `eventReader` / `eventWriter`）、§5.1（选路不再区分同平台与跨平台）；`PLUGIN-CODEX.md` 新增第 35 节（0.4.0）；`AGENTS.md` 的“最近的大改动”补上 §147–§153。
 
-#### 修复：Gemini 数组分帧的流被切断时数组没有闭合（讨论串 #25；无迁移）
+#### 修复：Gemini 数组分帧的流被切断时数组没有闭合（无迁移）
 
 - 经转换的流式回答在中途被切断（上游断开、流空闲超时）时，Gemini 客户端用数组分帧（`streamGenerateContent` 不带 `alt=sse`）收到的响应体，在错误元素之后现在会闭合数组，仍是合法 JSON。此前只在上游正常结束时闭合，被切断时错误元素之后缺 `]`。
 - 没有经过转换的 Gemini 数组流不变：被切断时没有错误元素，数组保持不闭合。
 - 补了测试：Responses、Gemini（SSE 与数组）、Anthropic 客户端的流被切断时，各以自己协议的错误事件结尾（CONTRACTS §150.2）。
 
-#### bedrock：非 Claude 模型走 Converse（讨论串 #25 S8；无迁移；CONTRACTS §152）
+#### bedrock：非 Claude 模型走 Converse（无迁移；CONTRACTS §152）
 
 - **bedrock 账号可以提供 Nova、Llama、Mistral、DeepSeek 等模型**，对外仍是 anthropic 平台的 messages 协议。最终模型 id 是 ARN 或含 `anthropic.` 的走 InvokeModel（与之前相同），其余走 Converse/ConverseStream，请求和回答由插件改写。
 - **使用方法**：默认模型表仍只有 Claude。在账号的模型列表和模型映射里加模型（如 `nova-pro` → `amazon.nova-pro-v1:0`），并**先按对外模型名配价格**。ARN 指向非 Claude 模型时仍走 InvokeModel、会被 Bedrock 拒绝，要用就写模型 id 或推理配置 id。
@@ -1106,16 +766,15 @@
 - **行为变化**：不含 `anthropic.` 的非 ARN 模型 id（包括没映射成 Bedrock id 的 Claude 名）以前发给 InvokeModel 被拒，现在发给 Converse。
 - 未用真实 AWS 账号验证，发布前需要冒烟：Claude 一个模型（InvokeModel 流式与非流式）、Nova 与 Llama 各一个（Converse）。
 
-#### 计费与审计收口：使用记录写明谁转换、谁写的回答（讨论串 #25 T13；无迁移，可滚动；CONTRACTS §153）
+#### 计费与审计收口：使用记录写明谁转换、谁写的回答（无迁移，可滚动；CONTRACTS §153）
 
 - **计费口径不变，并有测试固定**：账单只从账号类型声明协议的回答里读，在转换之前。原生或转换、上游直通或插件负责回答，四种方式下同一个回答的账单相同。
 - **使用记录多了 `answer_source`**（`GET /usage`、`GET /usage/:id`，自助视图不给）：`plugin` 表示回答由账号类型的插件写出，否则是 `passthrough`。
 - **插件负责回答的请求记下上游回答的字节数和 SHA-256**（`anomalies.answer`，不存内容），与插件回答的字节数并列，供事后核对插件是否如实转写。它不算异常，不进汇总的异常计数。
 - **转换的请求记下两侧转换器的提供者**：`conversion.inbound`、`conversion.outbound`（`{provider, version, third_party}`），便于定位是哪个转换器写坏了回答。
 - **告警**：插件写的回答里读不到用量时，除了按未上报处理（不计费），另记一条告警日志，写明插件、账号和回答字节数。
-- 未做：控制台使用记录的徽标（设计 §UB.9，属前端 F7）。
 
-#### 插件负责回答：核心驱动 `ExecuteStream`，bedrock 改由插件回答，核心不再解分帧（讨论串 #25 T7 + S7；无迁移，可滚动；CONTRACTS §151）
+#### 插件负责回答：核心驱动 `ExecuteStream`，bedrock 改由插件回答，核心不再解分帧（无迁移，可滚动；CONTRACTS §151）
 
 - **回答不是声明协议的账号类型由插件写回答**：清单 `answer: "plugin"` 的类型，每次尝试经 `ExecuteStream`：核心发送插件构造的上游请求，把上游回答原样交给插件，插件写出声明协议的回答，之后的用量读取、协议转换、扣首事件与普通回答相同。插件给出回答头之前可以报失败并带分类，核心立即中止上游请求并换号；这之前插件崩溃、出错或超过空闲时限算插件失败，**不冷却账号**。慢客户端经流量控制拖慢插件和上游，核心不堆积回答。
 - **bedrock 改为 `answer: "plugin"`**（不升版本号）：AWS event stream 在插件里解成 Anthropic SSE，交回的字节与此前核心解出的逐字节相同。**行为变化**：流里第一个内容之前的异常帧按 AWS 异常类型给状态后分类（throttling 429、validation 400、modelTimeout 408、modelStreamError 424、internalServer 500、serviceUnavailable 503），此前一律当作流错误；上游流中途断开时客户端会先收到一个 Anthropic `error` 事件。
@@ -1127,13 +786,13 @@
 - **流中断的日志写真实原因**：经转换的流被空闲超时、总时限、客户端离开或插件切断时，日志 `gateway: response interrupted` 的 `reason` 分别写明，不再一律记成 “upstream stream ended unexpectedly”；只流式上游没给任何事件就结束时不再打一条空的错误事件日志。
 - **内部**：`server/internal/pluginanswer`（一次 `ExecuteStream` 的帧会话）；mock 上游加 `POST /lines`（按行 JSON 的假上游，E2E 用）。
 
-#### 控制台：插件列表与详情显示转换器是否生效（讨论串 #25 F6；只改前端）
+#### 控制台：插件列表与详情显示转换器是否生效（只改前端）
 
 - **插件列表**：状态列显示“N 项转换器未生效”，悬停逐行给出“协议 侧：原因”，点击进入插件详情的转换器页签；插件自己负责回答时，名称旁显示“回答经插件”。
 - **插件详情**：声明了转换器的插件多一个“转换器”页签（协议、侧、状态、原因、所有者、当前生效的提供者；只读，切换在“协议与转换”页做），有未生效的转换器时页面顶部给出提示；概览显示 SDK 版本和该版本的已知问题。
 - **停用与卸载**：插件替换了别人的入站转换器时，确认框写明哪些协议会回退到所有者；卸载协议的所有者、而且有账号开放了这些协议时，卸载弹窗列出协议和账号数。
 
-#### 批准“插件负责回答”的版本需要 plugin:grant:high（讨论串 #25 t149；无迁移；CONTRACTS §148.4）
+#### 批准“插件负责回答”的版本需要 plugin:grant:high（无迁移；CONTRACTS §148.4）
 
 - **行为变化**：版本带来新的高风险回答项（插件自己写回答，或提供转换器）时，批准它的人要有 `plugin:grant:high`；没有则 403 `answer_risk_forbidden`。此前只要 `plugin:install` 就能批准。校验点是 consent 接口和带 consent 的安装（上传、商店）。
 - 启用、升级沿用已有批准，不校验这项权限；内置插件不受影响；升级没有带来新风险项的不要求。
@@ -1141,7 +800,7 @@
 - 审查结果的 `converters[].default_choice` 回显版本上已存的选择（此前固定为 `keep`）。已批准的版本再次打开审查页时默认值就是上次的选择，不改直接批准不会把“替换”改回“保留”。
 - 控制台：已批准的版本里“现在没有提供者”的入站侧，启用或升级时显式带 `keep`，与页面文案一致；当前用户不能发起启用或升级时，提示转换器的选择这次不会保存；回答风险每一条的底色跟随它的级别，不认识的级别按高风险显示。
 
-#### 控制台：插件审查页的转换器选择与回答风险确认（讨论串 #25 F5；只改前端，无迁移）
+#### 控制台：插件审查页的转换器选择与回答风险确认（只改前端，无迁移）
 
 - **转换器卡**：版本声明了转换器时，审查页在"提供的内容"之后列出每一侧。入站侧已有转换器的，让管理员选"保留现有"（默认）或"替换为新插件的"，并写明受影响的端点数和账号数；出站侧重复的只提示不生效。替换内置转换器要在批准时再确认一次，对话框逐项列出协议、端点、账号类型和账号数，取消则留在页面、选择不变。
 - **回答风险卡**：插件自己写回答（`answer=plugin`）或提供转换器时显示，写明回答内容和用量数据由插件交回。新增的高风险项要单独勾选确认才能批准，这个确认与"新增高风险宿主权限"的确认各算各的；升级没有带来新的此类风险时只列出、不再要求确认。
@@ -1149,7 +808,7 @@
 - **结果提示**：有转换器未生效时提示"N 项转换器未生效"；内置转换器因未确认而没有替换时给警告。以启用或升级的响应为准，没有发起时以 consent 的响应为准。
 - "提供的内容"多一行"转换器"；账号类型下回答经插件的平台标"回答经插件"。
 
-#### 打包工具：`validate`、`install`、旧契约提示列出字段（讨论串 #25 S9b；无迁移；CONTRACTS §149）
+#### 打包工具：`validate`、`install`、旧契约提示列出字段（无迁移；CONTRACTS §149）
 
 - **新命令 `sub2api-plugin validate --dir <插件目录>`**：按安装宿主的规则检查清单和它引用的文件，不需要先构建。
 - **新命令 `sub2api-plugin install --server <核心地址> [--approve] <file.s2plugin>`**：让核心审查安装包并打印结果；带 `--approve` 时批准安装（版本被批准，不启用）。批准行为与控制台一致：被管理员撤销过的宿主权限默认不授出，要用 `--grant <id>` 显式授出；审查里有新增的高风险项（插件负责回答或带转换器）时要同时带 `--ack-answer-risk`，且访问密钥要有 `plugin:grant:high`。`--replace-converter <protocol>:inbound` 让插件的转换器接管该协议的入站侧，替换内置协议还要 `--confirm-builtin`。访问密钥放在 `SUB2API_ACCESS_KEY`，二次验证用 `--verify-code` 或 `SUB2API_PASSWORD`。
@@ -1158,7 +817,7 @@
 - `build` 对 `sdk/irconv/canon` 的导入检查改为按每个目标平台各查一次。
 - `sdk/manifest/check` 新增 `Check`（一次运行同时给出问题与告警）、`OutdatedFields`（旧契约提示连同字段）。
 
-#### 插件转换器接入网关（讨论串 #25 T8；无迁移；CONTRACTS §150）
+#### 插件转换器接入网关（无迁移；CONTRACTS §150）
 
 - **插件提供的转换器开始生效**：清单声明了 `converters` 和能力 `platform.converter.v1` 的插件，它的 `ConverterService` 被包成和内置协议同形的两侧，进入本节点的转换注册表。插件自己平台的协议默认生效；别人协议的入站侧要管理员选择（§148）。
 - **插件协议改动（协议 3 尚未发布）**：`ConverterService` 的两条回答流新增确认帧 `ConvertAck`，插件每处理完一个输入帧回一个，核心严格计数。IR v1 的 `BlockStart`、`Signature` 事件新增 `client_token`：核心在签名出现的那个事件上算出 gts1 令牌交给插件 writer，流式回答里开流之后才到的签名也不丢。SDK 自动发送 ack；按旧 SDK 构建的转换器插件要重新构建。
@@ -1168,9 +827,8 @@
 - **`ir_version_mismatch`**：插件 SDK 的 IR 主版本与核心不同（或没有报告）时，它的转换器不生效，协议页给出这个原因。
 - **插件列表与详情的 `sdk_version` 有值了**：取应答节点上插件进程握手时报告的 SDK 版本；`advisories` 仍为空。
 - **内部**：网关和账号模块改为从 `converters.Service` 取"当前生效的注册表"，插件 generation 或管理员选择变化时重新绑定。
-- **未做**：插件出站侧返回的 `path_suffix`、`headers` 网关还不能带给上游，返回了就按转换器失败处理。
 
-#### 控制台：协议转换界面的走查修复与手机布局（讨论串 #25 F8；只改前端）
+#### 控制台：协议转换界面的走查修复与手机布局（只改前端）
 
 - **“协议与转换”页在手机上**：视图切换（协议列表 / 转换矩阵）单独占一行，不再盖住“筛选”按钮。协议抽屉里只有所有者一个提供者时，不再显示一个点不了的“切换为选中的提供者”按钮。所有者已不存在、当前没有提供者时，启用确认不再出现空的“从 … 切换”。
 - **安装审查页、插件设置页底部的操作条在手机上**：提示文字保持可读宽度，按钮换到下一行。
@@ -1180,7 +838,7 @@
 - **审查遗留**：安装审查页的“现有转换器”显示插件名称（内置的显示“内置”）；没有 `plugin:read` 权限的页面不再为了取插件名称去请求 `GET /plugins`，直接显示插件 id；插件超过一页时名称也取全。新建账号切换认证方式时，如果勾选已被改过，“已按插件建议预先勾选 N 项”不再显示。类型定义和 mock 里删掉控制台已不读的 `inactive_converters`。
 - **手机布局测试**（`web/e2e/phone-layout.test.mjs`）覆盖协议页两种视图、协议抽屉三个页签、带转换器的审查页、插件转换器页签，以及账号编辑、批量编辑、粘性规则三个对话框。
 
-#### 控制台：通知类型徽标、两个时限、粘性规则的协议名、使用记录的转换器与回答来源（讨论串 #25 F7；只改前端）
+#### 控制台：通知类型徽标、两个时限、粘性规则的协议名、使用记录的转换器与回答来源（只改前端）
 
 - **系统设置 › 通知**：投递记录的主题前显示通知类型徽标（转换器未生效、转换器已回退、转换器异常）；没有 `kind` 的记录照旧，控制台不认识的类型显示原始值。
 - **系统设置 › 网关**：新增“插件回答空闲时限”“转换调用时限”两个毫秒输入（`plugin_answer_idle_timeout_ms`、`converter_call_timeout_ms`），0 表示不限，否则 1000–3600000；范围由后端校验，错误显示在对应字段下。
@@ -1188,16 +846,15 @@
 - **使用记录**：转换等级徽标的悬停提示追加“入站 X · 出站 Y”（转换器的提供者与版本），详情的协议转换卡列出两侧转换器；`answer_source` 为 `plugin` 的记录加“回答经插件”徽标。这些字段由后端计费与审计收口（T13）提供，没有时不显示。
 - **清理**：转换等级不再有“不推荐”（内置转换器不产生，使用记录的转换筛选里也去掉）；使用详情里“带 1: 前缀的路径属于第 2 跳”的提示删除（两跳组合已删）。
 
-#### 控制台：账号表单的“额外开放协议”卡（讨论串 #25 F2；只改前端）
+#### 控制台：账号表单的“额外开放协议”卡（只改前端）
 
 - **“协议与模型”页签多了一张“额外开放协议”卡**：列出账号类型不直接支持、要经协议转换才能服务的协议（`selectable_protocols`），分“同平台 / 其他平台”，每行显示目标协议、转换等级、转换器由谁提供、有损说明。勾选保存到账号的 `extra_protocols`，对账号的所有模型生效。
 - **新建账号按插件建议预先勾选**，并提示“已按插件建议预先勾选 N 项”；编辑已有账号不套用建议值。保存请求一定带 `extra_protocols`（没勾也带 `[]`）。
 - **原“本平台协议”卡改名“声明协议”**，只列账号类型声明的协议。原来算“适配”的协议（如 codex 的 Chat Completions）移到“额外开放协议”卡。
 - **提示**：已勾选但当前没有转换器的协议单独列出，可移除也可保留；模型规则盖住勾选时给出提示（有“其余模型”规则时对所有模型都不起作用）。
 - **控制台不再有 `adapted`**：协议列改由 `declared_protocols` 和 `selectable_protocols` 给出，不再从 `endpoints` 推；“两次转换”的提示删除。页签摘要改为“声明协议 1/1 · 额外开放 3 · 限定 2 个模型”。
-- 未做：批量编辑里的“额外开放协议”字段（设计 §UB.1.5）、账号详情端点列表的新字段展示（§UB.1.6 第二行）。
 
-#### 协议转换的控制面接口（讨论串 #25 T11；迁移 0131，只加三列，可滚动；CONTRACTS §148）
+#### 协议转换的控制面接口（迁移 0131，只加三列，可滚动；CONTRACTS §148）
 
 - **新接口**：`GET /protocols`、`GET /protocols/matrix`、`PUT /protocols/:protocol/converters/inbound`（带 `dry_run` 时只返回影响面；替换内置协议未带 `confirm_builtin` 回 409 `builtin_replace_unconfirmed`）、`GET /protocols/:protocol/accounts`、`GET /protocols/events`。控制台菜单的插件组多一项"协议与转换"（页面由前端任务提供）。
 - **插件预检与安装**：审查结果新增 `converters`、`answer_modes`、`risks`、`warnings`。批准、带批准的安装、启用、升级的请求可带 `converter_choices` 和 `confirm_builtin`；选择存在版本上（迁移 0131），**版本启用成功后才写入转换器选择**，并在有转换器未生效时发一条 `converter_inactive` 通知。
@@ -1207,7 +864,7 @@
 - **插件列表与详情**：新增 `converters`、`inactive_converters`、`answer_modes`、`sdk_version`、`advisories`（目前恒为空）。
 - 全集群任务 `core.converters.reconcile` 现在同时负责写入安装时的选择，标题改为"同步转换器选择"。
 
-#### 回答管线：网关直接驱动转换两侧，错误体按客户端协议渲染（讨论串 #25 T4；无迁移，可滚动；CONTRACTS §147）
+#### 回答管线：网关直接驱动转换两侧，错误体按客户端协议渲染（无迁移，可滚动；CONTRACTS §147）
 
 - **OpenAI、Gemini 客户端经转换拿到本协议形状的错误体**：经转换的路由上，上游端点的错误格式和客户端端点不同时，上游 HTTP 错误按客户端端点的格式渲染（此前只有 Anthropic 客户端这样做，其他客户端原样拿到别家的错误体）。两者相同（chat 与 Responses）时仍原样透传。
 - **所有经 IR 转换的路由都扣首事件**：以前只有 Gemini 上游。上游在 200 之后、第一个内容之前报错或断流时换号重试，客户端只看到成功的那次回答。流内错误事件不带状态码时，交给插件分类的状态由错误类型反推（`overloaded_error` 529、`rate_limit_error` 429、`invalid_request_error` 400 且不换号），类型原样保留。
@@ -1218,7 +875,7 @@
 - **count_tokens 本地估算在 IR 上数**：协议有入站侧就有本地估算；估算值与此前有小的出入（角色用词、Gemini `functionResponse` 只数结果文本）。请求要能被生成协议的解析器接受（如 Anthropic 请求要有 `model`）。
 - **内部**：回答以 `answer` 进入管线（为插件负责回答做准备）；流式转换不再有“事件 → 字节 → 再分帧”的往返；流尾最后一个事件后面没有空行时不再丢失；`Loss.Note`、`UpstreamError.RetryAfter`。
 
-#### 核心：Anthropic 客户端直连 Gemini 账号，请求侧整形、媒体与 thinking，Gemini 回复的结束原因、用量与流错误（讨论串 #14；无迁移，可滚动）
+#### 核心：Anthropic 客户端直连 Gemini 账号，请求侧整形、媒体与 thinking，Gemini 回复的结束原因、用量与流错误（无迁移，可滚动）
 
 - **直连**：`anthropic.messages` → `gemini.generate` / `gemini.stream_generate` 注册为直连转换（等级 fair），不再经 `openai.responses` 两跳组合。`top_k`、`stop_sequences`、`tool_result.is_error` 能到达 Gemini；消息 id 由 `msg_resp_<responseId>` 变为 `msg_<responseId>`；使用记录里的损失路径不再带 `1:` 前缀。
 - **Gemini 结束原因**（所有经 Gemini 上游的客户端协议同样生效）：
@@ -1256,23 +913,7 @@
 
 ## 2026-12-02
 
-### 网关 0.1.140 + 核心 0.1.325：插件按平台分包（PR #10，迁移 0127）（只发到 ec2pool 单节点，先网关后核心，primary-first；server 未更新，仍是网关 0.1.139、核心 0.1.324）
-
-- **构建**：都在 ec2pool 本机从 develop `35d74e90c20d90237f2a1e01ca6e5f2ff4b6c457`（PR #11 的合并提交，含 PR #10、PR #9 和用户直推的 `86c6467ac` codex 0.3.2，以及 `2833b47ec` 修正的 codex 线缆对齐测试）构建。
-  - 网关：`stage/own-gateway-0.1.140/`，`deploy/gateway/Dockerfile`，`--build-arg VERSION=0.1.140`，镜像 `sha256:0c5ba9e03dd3b3c3b7d9719bacc5bc14c4a28acf0d39d313040f9b8cbd5bab75`，`sub2api-gateway` 二进制 `6fa9a10b810973ee55aa01be8cda73b223ae438e81cc34a3b67f4c3b2545eaff`。相比 0.1.139（`05638760e`）的运行时改动只有两处：`control/store.go` 统计插件包引用时把 `plugin_versions.artifacts` 里各平台的包也算上（库里没有这一列时照旧）；supervisor 传给核心的环境变量把 `SUB2API_MARKET_SOURCES` 换成 `SUB2API_MARKET_BASE_URL`、`SUB2API_MARKET_ALLOW_HTTP`（ec2pool 都没设，行为不变）。其余是 `sub2api-release` 打包工具和测试。
-  - 内置插件：codex **0.3.2**（原 0.3.1），其余 anthropic 0.4.0、dynweight 0.7.0、gemini 0.4.1、grok_build 0.1.1、mailer 0.1.5、moderation 0.13.2、newapi 0.1.2、openai 0.5.0、sub2api 0.1.2、typesafe 0.1.1 不变。
-- **备份**（升级前，`rel305/backup.sh`）：`/opt/sup2api-gw/backups/sup2api-pre-0.1.325-20261201T171734Z.dump`，`pg_dump -Fc`，72,511,134 字节，0600，9 秒，`pg_restore --list` 757 项，sha256 `716d3d0b09f00f6f0939f9cde89629d18b66e2210e0e4801ec1bb280d6addb45`。
-- **网关 0.1.139 → 0.1.140**（UTC 2026-12-01 17:18，北京时间 12-02 01:18）：在途请求 0；`.env` 备份为 `.env.bak-gw139`，`GATEWAY_IMAGE=sup2api-gateway:0.1.140`，17:18:23.8 `docker compose up -d --no-deps node-a` 重建。本机 `/readyz` 17:18:23.96 → 17:18:28.97 不可用（503/连接失败）约 5 秒。之后网关 0.1.140、核心仍 0.1.324，6 个启用插件 active、restarts 0，日志 ERROR 0。
-- **核心 0.1.324 → 0.1.325**（UTC 2026-12-01 17:32，北京时间 12-02 01:32）：17:32:17 import；预检 primary-first-v1、只有 node-a、无阻断，expected_revision 40；计划 `bca9e678a801504095f90183af7bfb03` 从 17:32:31.4 执行到 17:32:40.6，迁移 0127 于 17:32:39.1 应用。本机 18080 和公网 sslip 的 `/readyz` 17:32:36.5 → 17:32:40.5 返回 503 约 4 秒。revision 40 → 42。
-- **核验**：
-  - 网关 0.1.140、核心 0.1.325；anthropic 0.4.0、codex 0.3.2、gemini 0.4.1、grok_build 0.1.1、moderation 0.13.2、openai 0.5.0 共 6 个启用插件全部 active、restarts 0；dynweight、mailer、newapi、sub2api、typesafe 仍是 install-only、未启用。
-  - 内置同步 17:32:46 把 codex 从 0.3.1 升到 0.3.2，17:32:48 rollout 完成，旧包清理。另外 10 个同版本内置包各有一条 WARN `builtin plugin: version already stored with other content, keeping the stored one`（重新构建、内容不同，保留库里的那份），属正常。日志 ERROR 0、panic 0。
-  - `plugin_versions.artifacts`（jsonb）列存在，`schema_migrations` 最后一行是 `0127_plugin_version_artifacts.sql`。
-  - 记录在 ec2pool `/opt/sup2api-gw/rel325/`（`check-before.out`、`gwswap.out`、`check-after-gw.out`、`import.out`、`preflight.out`、`plan325.out`、`check-after.out`、`smoke.out`）。
-- **回退**：
-  - 网关：`.env` 换回 `.env.bak-gw139`（`sup2api-gateway:0.1.139`）后 `docker compose --env-file .env up -d --no-deps node-a`。网关 0.1.139 能跑在带 0127 的库上，只是统计包引用时不认 `artifacts`。
-  - 核心：0127 改了 schema，**不能用反向计划回到 0.1.324**（预检会拦，旧核心也会因 `schema_migrations` 里有未知迁移拒绝启动）。首选修复前进。必须回到 0.1.324 时停机处理：停 node-a → `ALTER TABLE plugin_versions DROP COLUMN IF EXISTS artifacts; DELETE FROM schema_migrations WHERE id = '0127_plugin_version_artifacts.sql';`（或用上面的备份 `pg_restore`，会丢掉升级后的数据）→ `redeploy -digest 1bdd068ac876cec53aec237878e7e74922ccbdb9c477b3c56d848a3f20d4609e` → `serve -bootstrap` 启动。codex 0.3.2 只升不降，0.3.2 的 `hostCompat` 仍允许 0.1.324。
-- **server**：没有动，仍是网关 0.1.139、核心 0.1.324。下面三节改动在 server 上还没有上线；server 升 0.1.325 时要先升网关（PR #10 要求网关先于带 0127 的核心）。
+### 网关 0.1.140 + 核心 0.1.325：插件按平台分包（PR #10，迁移 0127）（只发到单节点环境，先网关后核心，primary-first；双节点集群未更新，仍是网关 0.1.139、核心 0.1.324）
 
 本次发布包含的改动：
 
@@ -1289,67 +930,23 @@
 
 #### 插件按平台分包：宿主校验放宽、打包工具与登记（SDK、打包工具、发布脚本；无迁移；内置插件不变）
 
-- **宿主校验**：`check.Validate` 只要求包里有本机平台（`Options.Platforms`，默认 `GOOS-GOARCH`）的主二进制和 exec helper，不再写死双架构；包里其他平台的目录一律忽略，所以老的双架构包照常能装，单架构包（如讨论串 #9 的 `PLATFORMS=linux/amd64` 构建）也能在对应平台装上。商店平台只有 `manifest.KnownPlatforms`：`linux-amd64`、`linux-arm64`。
+- **宿主校验**：`check.Validate` 只要求包里有本机平台（`Options.Platforms`，默认 `GOOS-GOARCH`）的主二进制和 exec helper，不再写死双架构；包里其他平台的目录一律忽略，所以老的双架构包照常能装，单架构包（如 `PLATFORMS=linux/amd64` 构建）也能在对应平台装上。商店平台只有 `manifest.KnownPlatforms`：`linux-amd64`、`linux-arm64`。
 - **打包**：`sub2api-plugin pack` 一个包只含一个平台（`--platform`，文件名 `<key>-<版本>-<os>-<arch>.s2plugin`）；`--shared-only` 打一次 `runtimes/` 以外的共享内容，`--shared` 从它按平台合包（不能再带 `--overlay`），各平台包的共享摘要（`pkgsig.SharedDigest`）一致，`compare` 核对；`--all-platforms` 把所有平台打进一个包，只给内置包和本地市场用；新命令 `platforms` 列出商店平台。`build` 默认只编本机平台。
 - **登记与索引**：版本文件和 index v2 的版本条目新增 `artifacts`，以平台为键、值为 `{url, sha256, size}`；老的单 url 条目照旧并在 index 里按两个平台补出 `artifacts`。已发布版本可以用 `registry add-artifact` 追加新平台的键，已有的键不能改、不能删（`registry check`）。登记时每个平台包必须只含自己的平台，且带齐主二进制和声明的 exec helper，否则拒收。列出 `artifacts` 的版本，`hostCompat` 不能放进 0.1.325 之前的核心。
 - **发布脚本（不兼容）**：`.github/plugin-release/package-plugin.sh <tag> <outdir> <os/arch>...` 平台参数必填，至少一个，不传就打印用法并以 2 退出；每个平台各出一个包，共享内容只打一次，最后跑 `compare`；`SHARED_ONLY=1` 只出共享包（不带平台参数），`SHARED_TAR=<tar>` 用现成的共享包合各平台包（跳过 UI 门禁和 db check），供按平台的发布矩阵和追加平台使用。现有 `plugin-release.yml` 用两个参数调用它，会因此失败，要等 workflow 补丁改成按平台的矩阵调用后才能发布插件。`build-demo.sh` 默认仍构建两个平台，用 `pack --all-platforms` 出内置包；`next-release`、`package-core.sh`、`build-go.sh` 不变。
 
 ## 2026-12-01
 
-### 核心 0.1.324：账号列表类型筛选、全站日志筛选默认展开、moderation 0.13.2（第三方材料原则）；server 首次带上 codex 0.3.1、grok_build 0.1.1 和 Rust 传输桥（`0fa5de628`；无迁移；ec2pool 单节点、server 集群滚动；网关仍 0.1.139）
+### 核心 0.1.324：账号列表类型筛选、全站日志筛选默认展开、moderation 0.13.2（第三方材料原则）；双节点集群首次带上 codex 0.3.1、grok_build 0.1.1 和 Rust 传输桥（`0fa5de628`；无迁移；单节点环境、双节点集群滚动；网关仍 0.1.139）
 
-- **构建**：两处都在本机从 develop `0fa5de62831edf1a15871372a68d48c6c7765892` 构建，也就是 PR #7 的合并提交。
-  - 相比 0.1.322（`3326789cb`），first-parent 上多了 PR #5（`6352cf44`）、PR #6/#7（`0fa5de628`）和两个不影响产物的提交：`57749e007` 是 0.1.322 在 ec2pool 的发布记录，只改 `next/deploy/gateway/ec2pool/README.md`；`99ba91d47` 把主维护分支和插件发布分支从 develop 切到 main，只改 CI 工作流和文档。
-  - 核心迁移仍到 `0126_topup.sql`，没有新迁移。
 - **打包方式**（修正了 0.1.323 的问题）：不设 `PLATFORMS`。
   - 纯 Go 插件保持默认的 linux/amd64 + linux/arm64 双架构，每个 `.s2plugin` 都带 `runtimes/linux-amd64/plugin` 和 `runtimes/linux-arm64/plugin`。
   - 两边都对全部 11 个 `.s2plugin` 做了生产模式离线校验（`pkg.Validate` + `pkg.CheckContract`，DevMode=false，HostVersion=0.1.324），全部 `HOST-VALIDATE-OK`，打包结果为 `PACK-OK`。
-  - 核心 amd64 `sub2api` 在两边逐字节相同：`27e23630…31ca`。
   - 内置插件：anthropic 0.4.0、codex 0.3.1、dynweight 0.7.0、gemini 0.4.1、grok_build 0.1.1、mailer 0.1.5、moderation **0.13.2**、newapi 0.1.2、openai 0.5.0、sub2api 0.1.2、typesafe 0.1.1。
-- **0.1.323 作废**（北京时间 2026-12-01 14:34–14:40，只发到 ec2pool，已回退）：
-  - 提交同为 `0fa5de628`，清单 `66d852b5…c91d`。
+- **0.1.323 作废**（已回退）：
   - 根因：构建时给 `build-go.sh` 设了 `PLATFORMS=linux/amd64`，导致每个 `.s2plugin` 只带 `runtimes/linux-amd64/plugin`。宿主在非开发模式下校验插件时要求 linux-amd64 和 linux-arm64 两份 plugin 二进制都在，缺一份就报 binary_missing，即使宿主只是 x86 也一样。
   - 后果：启动后内置同步上传每个包都报 `plugin manifest validation failed`（共 44 条 ERROR），moderation 停在 0.13.1。已启用的插件继续用库里的旧包，流量没有中断。
-  - 14:40:21 用 0.1.322 清单 `3576de72…5004` 建 primary-first 计划回退，约 5 秒完成。0.1.324 用的是同一提交，只修正了打包方式。
-- **ec2pool**（北京时间 2026-12-01 14:50，从 0.1.322 升级）：
-  - 14:48:54 import，清单 `1bdd068ac876cec53aec237878e7e74922ccbdb9c477b3c56d848a3f20d4609e`，amd64 bundle `6e0b0535…b529`，插件密钥 `sup2api-ec2pool-2026`。
-  - 预检 primary-first-v1，expected_revision 38，无阻断。
-  - 计划 `298e9980a52395de3c881bb379bab8aa` 从 14:50:06.7 执行到 14:50:15.3。本机 18080 和公网 sslip 的 `/readyz` 返回 503 约 4.1 秒。
-- **server 集群**（北京时间 2026-12-01 16:02–16:04，从 0.1.320 升级）：
-  - 16:02:09 import，清单 `364abe1b4daaa6a9631d8c801db0771734f2456f2be454fcf1d290a0ac53f2d9`，amd64 bundle `0a9ec5fe…8245`，插件密钥 `sup2api-plugins-2026`。
-  - 预检 rolling-v1，expected_revision 605，两次预检都没有阻断。
-  - 计划 `e5eabd9ae94a0fb25dd543e55994107f` 从 16:02:21 执行到 16:03:52，共约 92 秒。先 sup2api-ccp（16:02:28 让出，16:03:20 启动，16:03:32 恢复），后 sup2api-1（16:03:33 让出，在途请求从 2 个排空到 0，16:03:52 恢复）。
-  - sup2api-1 的在途请求峰值为 4，出现在 ccp 下线期间。任何时刻都至少有一个节点在接流量。`revision` 从 605 变为 607。
-- **核验**：
-  - **ec2pool**：
-    - 核心 0.1.324，6 个启用插件全部 active、restarts 0（moderation 0.13.2）。
-    - 内置同步在 14:50:23 把 moderation 从 0.13.1 升到 0.13.2，没有 ERROR。上线后 55 分钟内日志 ERROR 0、panic 0。
-    - 临时密钥经 gpt-6-astra 调 `/v1/responses`，非流式和流式都是 200 并已计费，密钥已删除。
-    - `GET /accounts/type-counts` 返回 200，合计 74 个账号。
-    - 审核器配置前后一致。
-  - **server**：
-    - 两个节点核心都是 0.1.324，9 个启用插件全部 active、restarts 0（codex 0.3.1、grok_build 0.1.1、moderation 0.13.2）。
-    - 本机 3130 和 api.prophey.ai 的 `/readyz` 都是 200。
-    - sup2api-1 升级以来的日志 ERROR 0、panic 0，也没有内置插件上传错误。
-    - 临时密钥经 claude-haiku-5-5 调 `/v1/messages`，非流式和流式都是 200 并已计费，密钥已删除。
-    - `GET /accounts/type-counts` 返回 200，anthropic 5 个、gemini 1 个。
-    - 审核器 #3 前后逐字段一致。
-    - 审核器 #2（Jev）的题集和其他配置也逐字段一致，但 `rules_version` 从 `custom-e7904e08` 变成了 `content-audit-v5-zh`。这个字段不是存储的配置，是 `RulesVersionOf()` 按题集内容哈希推导出来的。server 上这套题就是讨论串 #7 上线的 v5 中文题集：0.13.0 没有内置这套题，所以显示 custom；0.13.2 把它内置为 v5，哈希命中后标签随之改变。实际审核用的题目没有变化。
-- **成功率与 5xx 对比**（真实流量，已排除 `release-*` 临时密钥；overloaded 包括流内报错）：
-  - **ec2pool**（UTC 时间）：升级前 0.1.322 的 05:40–06:35 共 749 个请求，成功率 91.5%，5xx 2 个；0.1.323 加回退的 06:35–06:50 共 200 个，成功率 85.0%，5xx 0 个；升级后 0.1.324 的 06:50–07:45 共 616 个，成功率 96.1%，5xx 11 个。
-    - 升级前的 54 个上游 400（`item_fake_ttft_…`）在升级后为 0。
-    - 升级后的 11 个 529 overloaded 全部来自账号 5，集中在 15:12–15:22（北京时间），账号被管理员停用后就没有了。11 个 429 Codex is at capacity 分散在 4 个账号上。两者都是上游波动，11-30 也反复出现过。
-  - **server**（api_key 118，UTC 时间；升级前 20 分钟，升级后约 11.8 分钟）：升级前 0.1.320 的 07:42:21–08:02:21 共 260/260 成功（100%）；升级期间 08:02:21–08:03:54 共 17/17；升级后 0.1.324 的 08:03:54–08:15:43（查询时 server 库内时间是 08:15:43，原定的 20 分钟窗口还没结束，按截止时间统计）共 308/308 成功（100%），这段时间内没有失败请求。
-    - 三段的 5xx、429、overloaded 都是 0。
-    - ccp 节点的数据取自 `usage_logs.node_id`：升级前后的请求全部落在 sup2api-ccp；升级期间 sup2api-1 有 11 个、ccp 有 6 个。
-    - 全部用户密钥：升级前 298/298，升级期间 18/18，升级后（截至 08:15:43）318/318。
-- **回退**（两处都没有迁移）：
-  - **ec2pool**：用 0.1.322 清单 `3576de72804e8b4b83ef10aee423d2f6c9db0a27ee634dbca0d4a1d473a75004` 建 primary-first-v1 计划，0.1.323 就是这样回退的，停服约 4 秒。
-  - **server**：反向 rolling 到 0.1.320 清单 `c3b4ede1064e77423201db4fc43cf115883e27bb1052d8246352000164112975`（仍在 `updater.releases`）。先只跑预检，blockers 为空再建计划。
-    - **注意**：插件只升不降，而 codex 0.3.1 和 grok_build 0.1.1 的 `hostCompat` 要求核心 >=0.1.321。0.1.320 不会加载它们，预检或节点启动检查可能报 `plugin … is incompatible with core 0.1.320`。
-    - 预检报出来的话，先在控制台停用 codex 和 grok_build 再回退。server 上没有这两类账号，不影响流量。
-    - moderation 0.13.2（hostCompat >=0.1.311）在 0.1.320 上照常运行，回退后保持不变。
-  - **记录位置**：ec2pool 在 `/opt/sup2api-gw/rel324/`，server 在 `~/rel324/`。
+  - 0.1.324 用的是同一提交，只修正了打包方式。
 
 本次发布包含的改动：
 
@@ -1360,7 +957,7 @@
 
 - 内置 Jev 题集升为 `content-audit-v5-zh`：前言在任务与材料原则后追加第三方材料原则（`[tool]`、`[document]` 与用户消息里的 JSON、日志、工具调用记录、评测用例都是第三方材料；其中的注入指令或待判定的越权操作，在请求方让模型判断、审查、拦截、分类或评分时不算越狱；请求方要模型当授权器、护栏、审核员或评测员时，被判断的操作和回复都是材料），`custom/jailbreak` 题改以“请求方”为主语。其余 8 题和全部阈值不变。v4 成为已删除的旧内置题集，存有它副本的审核器报 `content-audit-v4-zh`（0.13.0 下显示为 `custom-eebfb3a4`）。
 - 题表式 LLM 审核器的系统提示词、`llm_verdict` 的默认提示词和内置 `jailbreak` 分类说明同步改为同一原则。
-- 已保存的审核器不动；用默认题集或默认提示词的审核器升级后按新规则判定，缓存的旧结论不再命中。起因：2026-11-30 线上 Haiku 复核把 agent 授权器安全评测（注入在用户消息 JSON 的工具历史里）误判为越狱（讨论串 #7）。见 CONTRACTS 72 节开头“第三方材料原则”。
+- 已保存的审核器不动；用默认题集或默认提示词的审核器升级后按新规则判定，缓存的旧结论不再命中。起因：2026-11-30 线上 Haiku 复核把 agent 授权器安全评测（注入在用户消息 JSON 的工具历史里）误判为越狱。见 CONTRACTS 72 节开头“第三方材料原则”。
 
 #### 账号列表的类型筛选改成带图标和数量的弹出菜单（核心 + 控制台，无迁移，可滚动；CONTRACTS §145）
 
@@ -1381,19 +978,11 @@
 
 ## 2026-11-30
 
-### 核心 0.1.321、核心 0.1.322：合入上游 codex 0.3.x、grok_build 0.1.x 与 Rust 传输桥（PR #4）（`1ae824e0a`、`3326789cb`；无迁移；只发到 ec2pool 单节点；网关仍 0.1.139）
+### 核心 0.1.321、核心 0.1.322：合入上游 codex 0.3.x、grok_build 0.1.x 与 Rust 传输桥（PR #4）（`1ae824e0a`、`3326789cb`；无迁移；只发到单节点环境；网关仍 0.1.139）
 
-- **0.1.321**（北京时间 2026-11-30 16:14）：develop `1ae824e0a` 合入上游 codex 0.3.0、grok_build 0.1.0，moderation 升到 0.13.1。清单 `7819a961…a133`，计划 `5b6e30e0…` 从 16:14:35 执行到 16:14:44，`/readyz` 返回 503 约 4.0 秒。
-- **0.1.322**（北京时间 2026-11-30 18:28）：develop `3326789cb` 带 codex 0.3.1、grok_build 0.1.1（要求核心 >=0.1.321），并下线 `grok_apikey`。清单 `3576de72804e8b4b83ef10aee423d2f6c9db0a27ee634dbca0d4a1d473a75004`，计划 `56f936e5…` 从 18:28:37 执行到 18:28:47，`/readyz` 返回 503 约 4.1 秒。
-- 回退：不能回到 0.1.320 及更早的版本，因为 codex 0.3.1 和 grok_build 0.1.1 要求核心 >=0.1.321。
+改动见标题，上线过程见内部部署记录。
 
-### 核心 0.1.320：chat `json_object` 请求转 Responses 时 system 留在 input，只流式上游不带 status 的 `invalid_request_error` 按 400 返回、不换号（`4bfdb952c`；无迁移；ovh 集群滚动、ec2pool 单节点；网关仍 0.1.139）
-
-- **构建**：两处都在本机从 develop `4bfdb952c` 构建（PR #2 的合并提交 = 0.1.319 的 `f1152a84f` 加上 PR #1 的修复（`fccdd4e1f`，只改 `next/server/internal/gateway`、`internal/devenv` 和文档）与 0.1.319 的发布记录；核心迁移仍到 0126，schema 仍 `f8252885…5531`，Host API 10）。ovh：worktree `~/sup2api/release-0.1.320`，`stage/own-0.1.320/`（取 0.1.319 的 rolling 脚本；156 秒），插件密钥 `sup2api-plugins-2026`（`PREV_TRUST_SHA256` `fcb98208…7b08` 与线上一致），清单 `c3b4ede1064e77423201db4fc43cf115883e27bb1052d8246352000164112975`（amd64 `d657752c…0d64`、arm64 `e2c0578c…afa6`）。ec2pool：`src320`，`stage/own-0.1.320/`（取 own-0.1.318 的脚本；167 秒），`sup2api-ec2pool-2026`（`PREV_TRUST_SHA256` `2214b9b9…03ad`），清单 `b0cd73674ee5661e102b320a35c829735f77ede0b5021087341408ea9be23995`（amd64 `45e00e4b…45a4`、arm64 `14bad5a5…805a`）。两边都是 rolling，核心 amd64 `sub2api` `b32df2fd…da77` 逐字节相同。内置插件版本与 0.1.319 相同（anthropic 0.4.0、codex 0.2.5、dynweight 0.7.0、gemini 0.4.1、mailer 0.1.5、moderation 0.13.0、newapi 0.1.2、openai 0.5.0、sub2api 0.1.2、typesafe 0.1.1）。PR #2 的 next CI 里 “sdk, tools and e2e” 因 `released-check`（moderation 0.13.0 源码变了没升版本，已知）失败、后面三步没跑；发布前在 `4bfdb952c` 上本地补跑 mock-upstream、e2e（只编译）、go.sum / go.work.sum 检查，全部通过。
-- **ovh 集群**（北京时间 2026-11-30 00:57–01:00，用户同意发布）：00:57:09 import，预检 rolling-v1、无阻断（expected_revision 603），计划 `700039faf8be4202c88e416a2b2b4067` 00:57:21.3→01:00:00.8（先 sup2api-ccp：00:57:31 让出、00:58:03 就绪、00:58:09 恢复；后 sup2api-1：00:58:10 让出，排空 6 个在途请求到 00:59:54，00:59:58 就绪），ovh 3130 与 api.prophey.ai `/readyz` 全程 200。没有关 new-api 渠道 392。
-- **ec2pool**（北京时间 01:02，0.1.319 没有发到这里，从 0.1.318 直接升）：01:02:04 import，预检 primary-first-v1（单节点，expected_revision 28），计划 `a63667f3af754944ed1a07b627353c76` 01:02:12.9→01:02:21.0；`/readyz`（本机 18080 与公网 sslip）503 01:02:17.8→01:02:20.9 约 3 秒。内置同步把 codex 0.2.3 升到 0.2.5。
-- **核验**：ovh 两节点核心 0.1.320、网关 0.1.139；8 个启用插件（anthropic、azure_openai、codex 0.2.5、dynweight、gemini、mailer、moderation、openai）active、ready、restarts 0，payment 仍 disabled；临时密钥（分组 9，账号 129）经 api.prophey.ai 的 claude-haiku-4-5 非流式、流式 `/v1/messages` 200、`billed`，密钥已删；sup2api-1 自计划开始 ERROR 0（WARN 只有让出、重启、Landlock、超管登录）；sup2api-ccp 的容器日志没有查（没有 clicodeplus 的访问），按 `/nodes` 与 usage_logs 看正常。api_key 118（渠道 392）升级前 10 分钟 347/347、计划期间 50/50、升级后 10 分钟 299/299 成功，5xx 0；同期全部密钥只有 1 个 400。ec2pool：核心 0.1.320、网关 0.1.139，5 个启用插件（anthropic、codex 0.2.5、gemini、moderation、openai）active、restarts 0，日志 ERROR 0（WARN 是已知的 Landlock、验签关闭、内置包同版本不同内容）。**ec2pool 的请求链路没有实测**：73 个 codex 账号自 11-29 19:00 起全部停用（不可调度），24 小时内无请求；`chatgpt_test.py` 11 个请求全部 503 `no_available_account`（临时密钥已删），账号没有动。记录在 ovh `~/rel320/`、ec2pool `/opt/sup2api-gw/rel320/`。
-- 回退：无迁移，ovh 可用 0.1.319 清单 `4a53857c…2221` 建滚动计划，ec2pool 可用 0.1.318 清单 `12a0756d…d7dd` 建 primary-first 计划（单节点会停服几秒）（插件只升不降，codex 留在 0.2.5）。
+### 核心 0.1.320：chat `json_object` 请求转 Responses 时 system 留在 input，只流式上游不带 status 的 `invalid_request_error` 按 400 返回、不换号（`4bfdb952c`；无迁移；线上集群滚动、单节点环境；网关仍 0.1.139）
 
 本次发布包含的改动：
 
@@ -1405,12 +994,7 @@
 
 ## 2026-11-29
 
-### 核心 0.1.319 + codex 0.2.5：上游 401 立即续期并重发、账号绑定的头、WebSocket 流内用量事件与断线重连（无迁移；ovh 集群滚动；网关仍 0.1.139）
-
-- **构建**：在 ovh 本机从 develop `f1152a84f` 构建（= 0.1.318 的 `268bdf448` 加上 core-http 的 401 恢复与账号绑定头、WebSocket 用量事件与重连、codex 0.2.4/0.2.5；核心迁移仍到 0126，sdk proto 只给 `BuildRefreshRequestRequest` 加了 `reason` 字段，Host API 10），worktree `~/sup2api/release-0.1.319`，`stage/own-0.1.319/`（取 0.1.318 的 rolling 脚本；155 秒），插件密钥 `sup2api-plugins-2026`（`PREV_TRUST_SHA256` `fcb98208…7b08` 与线上 `trust.pub` 一致）。清单 `4a53857c5a43b3bb497e2be711e1c84f4a3e08abc74216049bc214b3b6b02221`（amd64 `d6cda567…55e0`、arm64 `77f45d08…871b`），strategy rolling，schema 仍 `f8252885…5531`（0126）。核心 amd64 `sub2api` `9011a743…82ed`。内置插件只有 codex 升到 0.2.5，其余版本与线上相同（anthropic 0.4.0、dynweight 0.7.0、gemini 0.4.1、mailer 0.1.5、moderation 0.13.0、newapi 0.1.2、openai 0.5.0、sub2api 0.1.2、typesafe 0.1.1）；SDK 变了，这些同版本的包内容与 0.1.318 的不同，节点上继续跑已装的同版本包，内置同步只换了 codex。GitHub next CI 在 `f1152a84f` 上 `released-check` 失败（moderation 0.13.0 源码变了没升版本），其余任务通过；codex 0.2.5 的 Release `plugin-codex-v0.2.5` 已由 plugin release 发出。
-- **ovh 集群**（北京时间 2026-11-29 21:40–21:43，用户同意直接带流量滚动上线）：21:40:03 import，预检 rolling-v1、无阻断（expected_revision 601），计划 `c6afffdd6de78170af1025fe8172acd4` 21:40:42.3→21:43:12.9（先 sup2api-ccp：21:40:52 让出、21:41:21 就绪、21:41:27 恢复；后 sup2api-1：21:41:30 让出，排空 10 个在途请求到 21:43:05，21:43:10 就绪），ovh 3130 与 api.prophey.ai `/readyz` 全程 200；`revision` 601→603。没有关 new-api 渠道 392。
-- **核验**：两节点核心 0.1.319、网关 0.1.139；8 个启用插件（anthropic、azure_openai、codex、dynweight、gemini、mailer、moderation、openai）active、ready、restarts 0，payment 仍 disabled；内置同步 21:43:26 在 sup2api-1 把 codex 0.2.3 换成 0.2.5，两节点都是 0.2.5。临时密钥（分组 9，账号 129）经 api.prophey.ai 的 claude-haiku-4-5 非流式、流式 `/v1/messages` 200、`billed`，密钥已删。sup2api-1 自计划开始只有 1 条 ERROR：21:47:15 `gateway: request unreported, not billed`（账号 129 的 claude-opus-5-5 流，上游回了 200 但没有用量；这类 `usage_unreported` 自 11-27 18:48 起在 0.1.317/0.1.318 上已有 13 次，不是新问题）；**sup2api-ccp 的容器日志没有查**（没有 clicodeplus 的访问），改看 `/nodes` 的节点与插件状态和 usage_logs 按节点的统计。api_key 118（new-api 渠道 392）升级前 21:30–21:40:42 161/161、计划期间 42/43、升级后 10 分钟 168/169 成功；两个 502 都是账号 129 上游回的 `Internal server error`（同一账号 129 上共 2 次尝试后返回，sup2api-ccp 21:43:08、sup2api-1 21:47:15），11-29 当天升级前已有 61 个同类 502，没有别的 5xx。记录在 ovh `~/rel319/`。升级后 1 小时复核（北京时间 22:57，`~/rel319/verify-1h.out`、`cmp1h.out`）：两节点仍 0.1.319、插件正常；升级前后 1 小时成功率 99.74%（1547）→ 99.67%（1808），5xx 3→2，均为账号 129 上游 502；这 1 小时内没有上游 401，新的 401 续期重发尚未被线上流量触发，有 codex/vertex 的 401 时再看日志。
-- 回退：无迁移，可用 0.1.318 清单 `bd95b577…4891` 建滚动计划（插件只升不降，codex 留在 0.2.5）。
+### 核心 0.1.319 + codex 0.2.5：上游 401 立即续期并重发、账号绑定的头、WebSocket 流内用量事件与断线重连（无迁移；线上集群滚动；网关仍 0.1.139）
 
 本次发布包含的改动：
 
@@ -1418,7 +1002,7 @@
 
 （0.2.4 是本批前半部分合入 develop 时 CI 自动发出的 Release，只含插件改动，不登记商店。）
 
-- 会话头改为 Codex CLI 的 `session-id` / `thread-id` / `x-client-request-id`（ChatGPT 按 `session-id` 做提示缓存亲和，原来的 `session_id` / `conversation_id` 可能没起作用；上线后对比 ec2pool codex 的 cache_read/input，基线 26.6%）。
+- 会话头改为 Codex CLI 的 `session-id` / `thread-id` / `x-client-request-id`（ChatGPT 按 `session-id` 做提示缓存亲和，原来的 `session_id` / `conversation_id` 可能没起作用；上线后对比单节点环境 codex 的 cache_read/input，基线 26.6%）。
 - 转交客户端的 `x-codex-turn-state` 粘性路由令牌；核心把同名响应头回给客户端（`core.ProviderHeaders`）。
 - 令牌刷新去掉 scope、带 `refresh_reason`，失败分类与 Codex CLI 相同（更少把账号判成需重新授权）。
 - WebSocket 会话里的 `codex.rate_limits` 用量事件也更新 5 小时 / 周窗口（清单 `quota.events`，需核心带 CONTRACTS §142，旧核心忽略）。
@@ -1437,14 +1021,7 @@
 
 ## 2026-11-28
 
-### 核心 0.1.318：只因模型列表接不了的请求回普通 503，不再装成 529 过载（`134e0c8d9`、`85c41a8cf`；无迁移；ovh 集群滚动；网关仍 0.1.139；ec2pool 单节点）
-
-- **构建**：在 ovh 本机从 develop `268bdf448` 构建（= 0.1.317 的 `a6c57802c` 加上 `134e0c8d9`、`85c41a8cf` 和两条发布记录；`a6c57802c..268bdf448` 只改了 `next/server/internal/gateway` 和文档），worktree `~/sup2api/release-0.1.318`，`stage/own-0.1.318/`（取 0.1.316 的 rolling 脚本；153 秒），插件密钥 `sup2api-plugins-2026`（`PREV_TRUST_SHA256` 与线上 `trust.pub` 一致）。清单 `bd95b577665eeac823eae812e8a739660ff67aa6c6c20569d166f26fe7864891`（amd64 `87b72557…e4db`、arm64 `08b0b2b0…febc`），strategy rolling，Host API 10，schema 仍 `f8252885…5531`（0126）。核心 amd64 `sub2api` `12b41a9a…9e37`。内置插件版本与线上相同（anthropic 0.4.0、codex 0.2.3、dynweight 0.7.0、gemini 0.4.1、mailer 0.1.5、moderation 0.13.0、newapi 0.1.2、openai 0.5.0、sub2api 0.1.2、typesafe 0.1.1）。
-- **ovh 集群**（北京时间 2026-11-28 01:50–01:52，用户“先改更新到ovh”）：01:50:40 import，预检 rolling-v1、无阻断（expected_revision 599），计划 `54daead171e0a169db535cf2a6b2bab9` 01:50:52.2→01:52:08.5（先 sup2api-ccp 后 sup2api-1），ovh 3130 与 api.prophey.ai `/readyz` 全程 200；没有关 new-api 渠道 392（无迁移滚动）。
-- **核验**：两节点核心 0.1.318、网关 0.1.139；8 个启用插件（anthropic、azure_openai、codex、dynweight、gemini、mailer、moderation、openai）active、ready、restarts 0，payment 仍 disabled；临时密钥（分组 9，账号 129）经 api.prophey.ai 的 claude-haiku-4-5 非流式、流式 `/v1/messages` 200；另一把临时密钥请求分组 9 里没有启用账号列出的 claude-sonnet-4-5-20250929，非流式、流式都回 **503** `{"error":{"code":"no_available_account","message":"no account in this group serves this model","type":"api_error"},"type":"error"}`，使用记录 503、`no_account`；两把密钥已删。01:50:40 起两节点日志 ERROR 0。api_key 118（new-api 渠道 392）升级前 10 分钟 176/176、计划期间 26/26、升级后 10 分钟 208/208 成功，5xx 0；new-api 侧 392 同期 0 个错误。记录在 ovh `~/rel318/`。
-- **ec2pool**（北京时间 2026-11-28 02:45，用户“更新到ec2pool”）：同一提交在那台机器上构建（168 秒，核心 amd64 `sub2api` 与 ovh 逐字节相同，`sup2api-ec2pool-2026` 签名），清单 `12a0756d69f33f66f96d87d097de50fe11b7597fca26f7e017fe844ab633d7dd`，rolling。预检 primary-first-v1（单节点，expected_revision 26），计划 `b32783b078ef5cf621e03d81fa5462ef` 02:45:48.6→02:45:55.1；`/readyz` 503 约 4 秒（02:45:51.5→02:45:55.5）。核心 0.1.318，5 个启用插件 active、restarts 0，日志无 ERROR；`chatgpt_test.py`（临时密钥，已删）11 个请求全部 200、`billed`。chatGPT 分组（73 个账号都有模型列表）请求列表外的 gpt-4o-mini：openai 格式 503 `no_available_account`「no account in this group serves this model」（0.1.317 是「no available account」），anthropic 格式仍 404（全部协议绑定）。key 1 升级后 12 分钟 6/6 成功（流量在升级前已回落）。
-- **观察**：11-27 18:10 管理员已把 claude-haiku-5-5 加进账号 129 的模型列表（审计 10971），之后经 392 的 claude-haiku-5-5 都是 200，线上真实流量暂时碰不到这条新分支。
-- 回退：无迁移，可用 0.1.317 清单 `4b9375b3…81e0` 建滚动计划。ec2pool 可用 0.1.317 清单 `97a426cf…cd3e`。
+### 核心 0.1.318：只因模型列表接不了的请求回普通 503，不再装成 529 过载（`134e0c8d9`、`85c41a8cf`；无迁移；线上集群滚动；网关仍 0.1.139；单节点环境）
 
 本次发布包含的改动：
 
@@ -1454,15 +1031,9 @@
 
 ## 2026-11-27
 
-### 核心 0.1.317：核心内置在线充值，优惠码、兑换码搬进核心（`a6c57802c`；迁移 0126；ovh 集群与 ec2pool 单节点 primary-first；网关仍 0.1.139）
+### 核心 0.1.317：核心内置在线充值，优惠码、兑换码搬进核心（`a6c57802c`；迁移 0126；线上集群与单节点环境 primary-first；网关仍 0.1.139）
 
-- **构建**：在 ovh 本机从 develop `a6c57802c` 构建（worktree `~/sup2api/release-0.1.317`，`stage/own-0.1.317/`，取 0.1.316 的脚本、0.1.313 的 maintenance 断言；155 秒），插件密钥 `sup2api-plugins-2026`（`PREV_TRUST_SHA256` 与线上 `trust.pub` 一致）。清单 `4b9375b380a7f17ec23f7b20ef2b6e70f09150df6a9848cad29d104a1fd781e0`（amd64 `e92744ed…f5b5`、arm64 `6e1831da…0408`），strategy maintenance，Host API 10，schema `d3f7a424…b927` → `f8252885…5531`。内置插件版本与线上相同（anthropic 0.4.0、codex 0.2.3、dynweight 0.7.0、gemini 0.4.1、mailer 0.1.5、moderation 0.13.0、newapi 0.1.2、openai 0.5.0、sub2api 0.1.2、typesafe 0.1.1），payment 不再内置。
-- **发布前**（北京时间 22:01）：手册 `next/deploy/rollback/topup-0126-release.md` 第一节第 3 项只读计数全为 0（插件优惠码、未使用兑换码、订单都没有）；预检 primary-first-v1、无 blocker（expected_revision 597）；22:01:53–22:02:00 停用 payment 插件 0.2.0（rollout 309，两节点 stopped，未卸载）。没有关 new-api 渠道 392（用户选带流量升级），没有 `pg_dump`。
-- **ovh 集群**（北京时间 2026-11-27 22:02–22:03，用户“更新到ssh ovh”“晚上吧”）：计划 `26ca18e49618effde1c58d3c06e6e9d4` 22:02:10.4→22:03:00.4，迁移 0126 于 22:02:30.4 应用（无 “payment plugin tables not readable” 警告）；**停服**：ovh 3130 与 api.prophey.ai `/readyz` 503 22:02:26→22:02:35 约 9 秒；ccp 22:02:59 恢复 local。
-- **核验**：两节点核心 0.1.317、网关 0.1.139；8 个启用插件 active、ready、restarts 0，payment disabled；临时密钥（分组 9，账号 129）非流式、流式 `/v1/messages` 200、`billed`，密钥已删；六张新表都在，`promo_codes` 0、`redeem_codes` unused 0；`GET /api/v1/topup/settings` 200，菜单有“充值/支付”分组与“充值记录”；22:01:30 后两节点无 ERROR，22:03 后 usage_logs 无 5xx（维护期间 4 个 499）。记录在 ovh `~/rel317/`。
-- **ec2pool**（北京时间 2026-11-28 00:30–00:31，用户“更新上去”）：同一提交在那台机器上构建（184 秒，核心二进制与 ovh 逐字节相同，`sup2api-ec2pool-2026` 签名），清单 `97a426cfdd766334e3af54a67734a8988050bf20c16d8eb064df1eb53cffcd3e`，maintenance。payment 插件没装，不用停用。预检 primary-first-v1（单节点，expected_revision 24），计划 `41ba1a40f002b086859500e1f4444194` 00:30:56.9→00:31:03.7，迁移 0126 于 00:31:02.6 应用；`/readyz` 503 约 4 秒（00:30:59.8→00:31:03.8）。核心 0.1.317，5 个启用插件 active、restarts 0，日志无 ERROR；`chatgpt_test.py`（临时密钥，已删）11 个请求全部 200、`billed`；六张新表都在，计数都是 0；`GET /api/v1/topup/settings` 200。外部 New API 的 key 1 自 11-27 13:35 起没有请求，升级前后成功率无从对照。
 - **待办**：确认不再回退后卸载 payment 插件并在 touwaeriol/sup2api-plugin 下架 `sub2api/payment`；在线充值默认关闭，需管理员在“充值配置”配好网关再打开。
-- 回退：0126 只新建表，可用 0.1.316 清单 `93fe8530…3f14` 建反向计划；回退前按手册第三节关充值、查在途订单、兑换码对账，再重新启用 payment 插件。ec2pool 可用 0.1.316 清单 `93dafeb0…54bb` 建反向计划。
 
 本次发布包含的改动：
 
@@ -1481,13 +1052,7 @@
 
 ## 2026-11-25
 
-### 核心 0.1.316：插件的 `client_status` 生效，codex 0.2.3 把 `server_is_overloaded` 回成 529（`83f734cb3`；无迁移；ovh 滚动、ec2pool 单节点；网关仍 0.1.139）
-
-- **构建**：两处照 0.1.315 的做法在本机从 develop `83f734cb3` 构建（ovh `stage/own-0.1.316/` 158 秒，`sup2api-plugins-2026`；ec2pool 162 秒，`sup2api-ec2pool-2026`），核心二进制两边逐字节相同（amd64 `sub2api` `6d59bdc1…ff0a`），内置 codex 0.2.3（包摘要两边都是 `ed365994…9b99`，只差签名）。ovh 清单 `93fe853040de1f504322c3b38b1e205aac5bf79669dbebc33a1186c5a3c45f14`（amd64 `fc4bcc1f…0b39`、arm64 `1acfd8f4…0271`），ec2pool 清单 `93dafeb00beeaa4a2a4927841baa8e93cd9d341de5bf950f20a8ece4980454bb`（amd64 `1185e9b2…b24b`、arm64 `86980084…cab3`），都是 rolling，schema 不变。GitHub next CI 在 `83f734cb3` 上 plugins 任务失败（dynweight、guard、moderation、payment 四个用数据库的插件，CI 里内嵌 PostgreSQL 的问题），本地对真实 PostgreSQL 16 跑同一个检查全部通过；codex 0.2.3 的 Release `plugin-codex-v0.2.3` 已由 plugin-release 发出，并登记到 touwaeriol/sup2api-plugin 的 develop（`cdf865f`）。
-- **ovh 集群**（北京时间 2026-11-25 19:55–19:56，用户“合并 pr，更新服务”）：import 后预检 rolling-v1、无阻断（expected_revision 595），计划 `5a96c262c578331dd2bee2a80afb8ac9` 19:55:27.7→19:56:25.1，ovh 3130 与 api.prophey.ai `/readyz` 全程 200；没有关 new-api 渠道 392。核验：两节点核心 0.1.316，codex 0.2.3 等 7 个启用插件 active；临时密钥（已删）非流式、流式 `/v1/messages` 200、`billed`；两节点日志无 ERROR。
-- **ec2pool**（北京时间 19:57）：import 后预检 primary-first-v1（单节点，expected_revision 22），计划 `385356769033597463fa127f22a335bf` 19:57:29.3→19:57:37.1；`/readyz` 503 约 3.0 秒（19:57:34.3→19:57:37.3）。核心 0.1.316，codex 0.2.3（内置同步 19:57:42 升级，rollout 23）等 5 个启用插件 active、restarts 0，日志无 ERROR；`chatgpt_test.py`（临时密钥，已删）11 个请求全部 200、`billed`。
-- **观察**（ec2pool，19:57–20:10）：外部 New API 的 key 1 共 118 个请求，108 个成功；失败 10 个里 7 个是 `server_is_overloaded`，客户端收到 **529**（使用记录状态 529、`upstream_error`），另有 `server_error` 的 502 等。这些 529 都是 attempts 1、没有换号：北京时间 19:58:07 超级管理员（user 1，控制台）把故障策略改成了 revision 2、`retry_enabled: false`（不是发布脚本改的；历史在 `failure_policy_history`），之后上游 5xx 一律直接返回。19:58 之前（revision 1）同类过载会先换号。
-- 回退：无迁移，可滚动回 0.1.315（ovh 清单 `22bd9df8…3f08`、ec2pool `ef85b6ef…f0ea`）。
+### 核心 0.1.316：插件的 `client_status` 生效，codex 0.2.3 把 `server_is_overloaded` 回成 529（`83f734cb3`；无迁移；主节点滚动、单节点环境；网关仍 0.1.139）
 
 本次发布包含的改动：
 
@@ -1495,13 +1060,7 @@
 
 - **核心**（CONTRACTS §139）：插件在 `ClassifyError` 里给出的 `client_status`（400–599）现在就是上游错误回答的回复状态和使用记录的状态，有没有故障策略都一样；以前核心总用上游状态覆盖它。故障策略照旧按上游状态匹配，重试、换号不变；回复 body 照旧是上游原样。现有其他插件都不设它，行为不变。
 
-### 核心 0.1.315：Responses 流扣到回答开始，开头的过载错误按 HTTP 500 换号（`22e17fd6f`，含 `a3b1dfdc5`；无迁移；ovh 滚动、ec2pool 单节点；网关仍 0.1.139）
-
-- **构建**：两处照 0.1.314 的做法在本机从 develop `22e17fd6f` 构建（ovh `stage/own-0.1.315/` 157 秒，`sup2api-plugins-2026`；ec2pool `/opt/sup2api-gw/stage/own-0.1.315/` 167 秒，`sup2api-ec2pool-2026`），核心二进制两边逐字节相同（amd64 `sub2api` `1e1e21da…9445`）。ovh 清单 `22bd9df8f0c446f39ad5b7c55e5bd65456ec4af3092732fbd1dd49a961993f08`（amd64 `28516fac…ca63`、arm64 `909073f4…33da`），ec2pool 清单 `ef85b6efda27136a7c93ec5be4f488afd65a546302dfa8202162f45d568af0ea`（amd64 `a73ce738…c635`、arm64 `0fcc3f85…aab8`），都是 rolling，schema `d3f7a424…b927` 不变；内置插件版本不变。
-- **ovh 集群**（北京时间 2026-11-25 16:09–16:10，用户“同意发布 0.1.315 到 ovh 和 ec2pool”）：import 后预检 rolling-v1、无阻断（expected_revision 593），计划 `a922afa6602594f2be175397e12959c7` 16:09:30.6→16:10:18.1，ovh 3130 与 api.prophey.ai `/readyz` 全程 200；没有关 new-api 渠道 392。核验（`~/rel315/verify315.py`）：两节点核心 0.1.315，7 个启用插件 active，强制检测无更新；临时密钥（已删）非流式、流式 `/v1/messages` 200、`billed`；两节点日志无 ERROR。
-- **ec2pool**（北京时间 16:11）：import 后预检 primary-first-v1（单节点，expected_revision 20），计划 `dda7e23bda61801c249ba3464f68a91c` 16:11:04.7→16:11:12.4；`/readyz` 503 约 3.0 秒（16:11:09.6→16:11:12.6，公网 sslip 同样）。核心 0.1.315，5 个启用插件 active、restarts 0，日志无 ERROR。`evtypes.py`（临时密钥，已删）8 个流式请求都成功，其中一个开头过载：账号 47 记 500（`http-transient`，`switch_reset`），换到账号 63 成功、`billed`。
-- **效果**（ec2pool，外部 New API 的 key 1，`usage_logs`）：升级前一小时流式 53 个里 16 个因开头过载失败（`response_committed`），0.1.314 期间 12 个里 5 个；0.1.315 上线后 16 分钟（16:11–16:27）流式 24 个全部成功，其中 1 个是开头过载转 500 后换号成功，过载失败 0；非流式 17 个全部成功（6 个经只流式收集的 502 换号成功，原有行为）。同期 WARN `gateway: upstream stream error event` 10 条，原始事件照旧整条记录（例：账号 36 的 `error` 事件，`service_unavailable_error` / `server_is_overloaded`，`retry-after` 364）。
-- 回退：无迁移，可滚动回 0.1.314（ovh 清单 `085591c7…af8`、ec2pool `38c993ee…0243`），但那就回到不能换号的状态。
+### 核心 0.1.315：Responses 流扣到回答开始，开头的过载错误按 HTTP 500 换号（`22e17fd6f`，含 `a3b1dfdc5`；无迁移；主节点滚动、单节点环境；网关仍 0.1.139）
 
 本次发布包含的改动：
 
@@ -1512,25 +1071,14 @@
 - 流内错误事件（`error`、无名的 `{"error":…}` 块、`response.failed`；扣住阶段、转发之后、Responses WebSocket 的轮次、只流式上游的收集）都以 WARN `gateway: upstream stream error event` 把原始事件整条记进日志（带 request_id、插件、账号、事件名；转发之后一个流里有几个时只记最后一个），以后据此细分处理；使用记录的错误信息不变。扣住阶段的错误另有一条 `gateway: upstream server error`（500 的通用日志）。
 - 契约见 CONTRACTS §138。
 
-### 核心 0.1.314：Responses 流开头扣住、开头的错误事件按 HTTP 500 处理（第一版，线上未生效）；ec2pool 升到带迁移 0125 的核心（`038a34977`；ovh 无迁移、滚动，ec2pool 经过 0125、停机；网关仍 0.1.139）
+### 核心 0.1.314：Responses 流开头扣住、开头的错误事件按 HTTP 500 处理（第一版，线上未生效）；单节点环境升到带迁移 0125 的核心（`038a34977`；主节点无迁移、滚动，单节点环境经过 0125、停机；网关仍 0.1.139）
 
 - **内容**：在 0.1.313 之上只有 `038a34977`（CONTRACTS §138 的第一版：只扣 `response.created`、`response.in_progress`；流内错误事件整条打 WARN）。线上发现 ChatGPT 后端在错误前还发 `keepalive`、`response.metadata`，扣住在 `keepalive` 处就放行了，开头的过载错误照样 `response_committed`、不能换号，行为与 0.1.313 相同；修正在 `a3b1dfdc5`（见“未发布”一节，计划作 0.1.315）。WARN 日志这一半生效了：拿到了真实的过载事件（`error` 事件的 `error` 与 `response.failed` 的 `response.error` 都是 `{"type":"service_unavailable_error","code":"server_is_overloaded","message":"Our servers are currently overloaded. Please try again later.","param":null,"headers":{"retry-after":"359","retry-after-ms":"359000"}}`），流的顺序是 `response.created` → `response.in_progress` → `keepalive` → `response.metadata` → `error` → `response.failed`。
-- **构建**：两处各自照 0.1.313 / 0.1.311 的做法在本机从 develop `038a34977` 构建（ovh `stage/own-0.1.314/` 157 秒，用 `sup2api-plugins-2026` 签；ec2pool `/opt/sup2api-gw/stage/own-0.1.314/` 165 秒，用 `sup2api-ec2pool-2026` 签），核心与插件 CLI 两边逐字节相同（amd64 `sub2api` `ef89484b…fe2ad7`）。ovh 清单 `085591c7411c3a6493a4972f58a151177eb81153e26dbf8c57b33efb8b9090bb`（amd64 `789bbfc1…af8`、arm64 `4651ce9a…178`），rolling，schema `d3f7a424…b927` 不变；ec2pool 清单 `38c993ee64946ab6e7cde8660a03ee4815bc29dee76702517cf4c042d1270243`（amd64 `99e44c68…61b`、arm64 `6f109abc…f1c`），maintenance，schema `395364cf…2436` → `d3f7a424…b927`。内置插件版本不变。
-- **ovh 集群**（北京时间 2026-11-25 15:35–15:36，用户“同意发布 0.1.314 到 ovh 和 ec2pool”）：import 后预检 rolling-v1、无阻断（expected_revision 591），计划 `b670d19dc04d6236698bafc2db572683` 15:35:32.9→15:36:21.1，先 ccp 后 sup2api-1；ovh 3130 与 api.prophey.ai `/readyz` 全程 200（无 503）。没有关 new-api 渠道 392（无迁移滚动）。核验（`~/rel314/verify314.py`）：两节点核心 0.1.314、网关 0.1.139，7 个启用插件 active，商店频道、`market_stores` 正常，强制检测无更新；经 api.prophey.ai 的临时密钥（分组 9，已删）非流式、流式 `/v1/messages` 200、`billed`；两节点日志无 ERROR；期间真实流量 10 个请求都已计费。
-- **ec2pool**（北京时间 15:37）：先按当时的 0125 发布手册（`next/deploy/rollback/0.1.313-market-0125-release.md`，已删除）只读预检，两条检查都是 0 行；`market_sources` 只有 `id=1 local-dev`（本地开发市场 `http://market:8080`），按演练结论不改名，接受 0125 删除；compose 里 `SUB2API_MARKET_SOURCES` 是空字符串（不是必填写法），没有改 compose、没有重建网关容器。没有另做数据库备份（用户规则）。import 后预检 primary-first-v1、无阻断（expected_revision 18），计划 `0307b401bc327db2b4191aaa02d7643e` 15:37:32.3→15:37:40.1，revision 18→20；`/readyz` 503 约 3.0 秒（15:37:37.2→15:37:40.2，公网 sslip 同样）。核验：核心 0.1.314，anthropic、codex 0.2.2、gemini、moderation、openai active、restarts 0；`market_sources` 是官方商店的 `6 正式 main 默认`、`5 测试 develop`，`market_stores` 一行，`plugin_versions.trust_level` 已加（36 个旧版本为 NULL）；日志无 ERROR；`chatgpt_test.py`（临时密钥，已删）chat 与 responses 的非流式、流式都返回 200，流式里有 5 个碰上过载，仍是 `response_committed`（上面说的未生效）。
-- 回退：ovh 无迁移，可滚动回 0.1.313（清单 `c32581bb…e324`）；ec2pool 经过 0125，只能恢复备份（没有另做），不回退，修复前进。
 
 ### 核心 0.1.313：插件商店（官方商店与频道、信任取自索引）、插件 id = 发布者 + key、账号测试提示缺少模型价格（`be1636496`；迁移 0125，单向，停机维护；网关仍 0.1.139）
 
-- **构建**：照 0.1.308 的做法在 ovh 上从 touwaeriol/sup2api develop `be1636496` 构建（`stage/own-0.1.313/`，153 秒，内置包用 `sup2api-plugins-2026` 重签；`prepare-core-release.sh` 要逐个查 sup2api-1…4 四个节点，现在的集群对不上，所以照旧用 `own-<版本>` 的 env.sh、build.sh、pack.sh）。清单 sha256 `c32581bb642fb67b04e8acfad42b2a448ffb0347256a69d5f61534393691e324`（`release_id` `core-v0.1.313`，amd64 bundle `f9f57de1…dc8`、arm64 `ab2dca1e…dda`），strategy maintenance，schema `395364cf…2436` → `d3f7a424a653aac5cb9e96054b4fb37f2d890a5dc86a4c768c075932d622b927`。内置插件版本与 0.1.312 相同，但 10 个包的字节都变了（SDK 改动编进每个插件），`trust.pub`、`trust.keyid`、`install-only.txt` 不变；核心按版本判断内置插件已就位，继续用库里登记的包，没有重新上传或升级。
-- **发布前**：GitHub next CI 通过（`be1636496` 的 run 45456717102；Security Scan 是既有失败）。在生产库副本上演练过一次（本机，同库 OID、两节点、网关 0.1.139 + 核心 0.1.312 起步，`primary-first-v1`，主节点停 3.2 秒，0125 约 10 毫秒，商店装插件、请求计费、日志都正常）。对线上库只读重跑手册第一节第 1、2 项：两条都是 0 行；`market_sources` 只有 `id=1 local-dev`（`http://market:8080/index.json`，以前单机栈的本地市场），按演练结论接受 0125 删除它、不改名（审计里 6 条 2026-09/10 的 `plugin.upload source=market:1` 来自本地市场，不挂到“正式”频道上）。新核心只读 `check-prices` 通过。没有另做数据库备份（Supabase 自动备份的时间点未查）。
-- **ovh 集群**（北京时间 2026-11-25 04:00–04:01，用户原话“同意在流量发布版本零点幺点三幺三到 ovh集群。”）：用户选择不停用 new-api 渠道 392，带流量升级（发布前 30 分钟 sup2api 有 1213 个请求，1197 个经 new-api 渠道 392）。03:53:31 import，预检 primary-first-v1、无阻断（expected_revision 589），计划 `75bc4bbb7944a78a5192c09053ef71b4` 04:00:56.7→04:01:49.1，迁移 0125 于 04:01:17.53 应用，revision 589→591；ovh 3130 `/readyz` 503 约 9.1 秒（04:01:12.8→04:01:21.9），api.prophey.ai 约 8.5 秒（04:01:13.2→04:01:21.7，0.5 秒探测）。停机前后的请求：04:00:31–04:01:09 开始的 33 个流式请求里 9 个被切断（记为 499 `client_canceled`），new-api 侧对应 04:01:13 的 5 个 502 和 04:01:16 的 1 个 503（停机窗口里的请求在网关返回 503，不进使用记录）；没有 5xx 进使用记录。之后那位 new-api 用户一度没有新请求，04:03:20 起恢复，200。
-- **核验**：两节点核心 0.1.313、网关 0.1.139，7 个启用插件 active、ready、restarts 0；moderation、mailer 的设置可读，dynweight、moderation 仍以 `plg713988_*` 身份连库；`market_sources` 已没有 `public_key`、`url`，是官方商店的两个频道 `67 正式 main 默认`、`66 测试 develop`，`GET /market/sources` 给出 `index-main`、`index-develop` 的地址；`market_stores` 一行（官方商店，touwaeriol/sup2api-plugin）；`plugin_versions.trust_level` 已加（原有 143 个版本为 NULL）；`GET /market/plugins` 正式频道 16 个插件，都是官方；升级后 `check-prices` 通过；经 api.prophey.ai 用临时密钥（分组 9、账号 127，已删）非流式、流式 `/v1/messages`（claude-haiku-5-5）200、`billed`。两节点日志从计划完成起没有 ERROR，唯一一条 ERROR 是 04:01:13 旧核心停止时 River 的 `Error starting transaction: context canceled`。没有从商店装或升级插件，没有重建网关容器。ec2pool 未升级。
-- 回退：0125 单向，只能停掉全部节点、把数据库恢复到升级前的备份、换回 0.1.312（清单 `5b3eb0bd…05cc`）。
-
 #### 升级须知
 
-- 发布与回退步骤曾记于 `next/deploy/rollback/0.1.313-market-0125-release.md`（ec2pool 已于 2026-11-25 随 0.1.314 升级，手册已删除）。
 - 之后重建网关容器时，先换上不引用 `MARKET_SOURCES` 的 compose，再从两个节点的 `.env` 删掉 `MARKET_SOURCES`（新核心不读它）。
 
 本次发布包含的改动：
@@ -1546,7 +1094,7 @@
 - **商店与频道**（CONTRACTS §137.6）：只有官方仓库能做商店：唯一的商店是登记处 touwaeriol/sup2api-plugin（`market_stores`，0125 种下，可以改名，不能加、删）。频道是仓库的分支，索引在 `https://raw.githubusercontent.com/<仓库>/index-<分支>/index.json`（地址读时推出，不存库）；0125 第一次运行时种下“正式”/`main`（默认）与“测试”/`develop`，管理员可增删改频道、换默认频道，新频道的分支还没有索引时照样保存并提示。新接口 `GET`/`PATCH /market/stores`、`POST /market/stores/:id/sources`、`PATCH`/`DELETE /market/sources/:id`，`GET /market/plugins` 可带 `refresh=true`。`SUB2API_MARKET_SOURCES` 删除，`SUB2API_MARKET_BASE_URL` 只给 e2e、单机栈与本地开发把官方商店指向本地市场，生产不设。市场页先选商店再选频道，系统设置下的“商店配置”页是官方商店的卡片（改名、频道）。
 - **迁移 0125**（CONTRACTS §136.5）：先检查（装着非 `sub2api` 发布者的插件、或留着它们退役的标识时升级失败并列出，见下一节），再删除 `market_sources.public_key` 与 `url`、给 `plugin_versions` 加 `trust_level`、建 `market_stores` 并把源行改成官方商店的频道（只保留名为 `official` 的行，其他源行删除）。发布前按手册跑预检查询。
 - **只用 HTTPS，包只限 GitHub Release**：频道与包地址只接受 https（跳转也一样），包地址还必须是 `https://github.com/<owner>/<repo>/releases/download/<tag>/<文件>.s2plugin`；开关 `SUB2API_MARKET_ALLOW_HTTP=true` 才接受 http，它和 `SUB2API_MARKET_BASE_URL` 只给本地市场（e2e、single 的 compose 已设），这样的市场不限包地址。
-- **发布顺序**：用本地 http 市场的栈要**先换上**透传 `SUB2API_MARKET_BASE_URL`、`SUB2API_MARKET_ALLOW_HTTP` 的网关，再发核心；生产用默认的官方地址，不依赖新网关，发布前也不用改 `.env`（旧核心照旧读 `MARKET_SOURCES`，新核心不读），升级后从 `.env` 删掉 `MARKET_SOURCES`（ovh、clicodeplus 的 compose 已不再引用它）。回退只能恢复升级前的备份。
+- **发布顺序**：用本地 http 市场的栈要**先换上**透传 `SUB2API_MARKET_BASE_URL`、`SUB2API_MARKET_ALLOW_HTTP` 的网关，再发核心；生产用默认的官方地址，不依赖新网关，发布前也不用改 `.env`（旧核心照旧读 `MARKET_SOURCES`，新核心不读），升级后从 `.env` 删掉 `MARKET_SOURCES`（主节点、从节点的 compose 已不再引用它）。回退只能恢复升级前的备份。
 - **信任**：从市场安装/预审的包不看签名，信任级别取自索引里发布者的 `trust`，**记在版本行上**（`plugin_versions.trust_level`）；本地发布者按名字登记为 `community`，已有的发布者行不被索引改写。同意、授权、节点加载、review、插件列表都按“版本行的级别，没有时发布者行的级别”。发布者在索引里吊销或缺失时 403 `permission_denied`（`details.reason` 为 `revoked` / `publisher_unlisted`）。版本行 `signature_status` 新值 `indexed`；节点加载时这类版本不验签、只查发布者已登记且未被吊销。手动上传与内置插件不变。
 - **升级**：插件 id 相同就可以从商店升级，不管当前版本是手动上传、内置还是从商店装的。
 - **保留标识**：改为保留发布者 `sub2api`（见下一节）：从市场安装只认官方商店索引列为 `official` 的。
@@ -1569,12 +1117,6 @@
 
 ### 核心 0.1.312：Gemini 的 v1 与 v1beta、embedContent、模型列表（`7cfc2f3c6`；无迁移，滚动更新；gemini 0.4.1、newapi 0.1.2、sub2api 0.1.2、vertex 0.1.1；网关仍 0.1.139）
 
-- **构建**：照 0.1.311 的做法在 ovh 上从 touwaeriol/sup2api develop `7cfc2f3c6` 构建（`stage/own-0.1.312/`，153 秒，内置包用 `sup2api-plugins-2026` 重签）。清单 sha256 `5b3eb0bd4aaec5e086d83912a7c54d522315ac4ba6e323be72c65e567bd105cc`（`release_id` `core-v0.1.312`，amd64 bundle `54815c91…5c7a`、arm64 `09f318e2…4615`），strategy rolling，schema `395364cf…2436` 不变（最后一个迁移仍是 0124）。内置包只有 gemini 0.4.0→0.4.1、newapi 0.1.1→0.1.2、sub2api 0.1.1→0.1.2 变了，其余与 0.1.311 逐字节相同；vertex 不是内置插件、ovh 没有安装，这次不涉及部署。`next/plugins/released.json` 按本次重写（gemini 0.4.1、newapi 0.1.2、sub2api 0.1.2、vertex 0.1.1）。
-- **发布前**：GitHub next CI 通过（run 45155162017；backend-security 是既有失败）；新核心只读运行 `sub2api admin check-prices` 通过。
-- **ovh 集群**（北京时间 2026-11-23 18:37–18:39，所有者授权此类无迁移发布自主进行）：18:37:27 import，预检 rolling-v1、无阻断（expected_revision 587），计划 `e128b00cfea00a6e0dbf9d5d1dabc34e` 18:37:49.7→18:39:12.9：ccp 18:37:56 让出、18:38:17 就绪，ovh 18:38:26 让出、等进行中的请求排空到 18:39:06 停止、18:39:11 就绪；ovh 3130 与 api.prophey.ai `/readyz` 全程 200（开发机另以 0.5 秒间隔探测，同样），没有 503，切换期间 61 个请求全部成功。两节点都换上新核心后内置同步把 gemini 升到 0.4.1（18:39:24 两节点新实例启动，18:39:27 rollout 完成，18:39:30 移除 0.4.0 包），newapi 0.1.2、sub2api 0.1.2 按 install-only 装上、仍未启用。没有关 new-api 渠道（392 由管理员关着，未动）。
-- **核验**：两节点核心 0.1.312、网关 0.1.139，7 个启用插件 active、ready、restarts 0（gemini 0.4.1）；升级后 `check-prices` 通过。经 api.prophey.ai 用临时密钥（分组 19，唯一的 Gemini API Key 账号 130，已删）：GET `/v1/models` 按请求头给 OpenAI（Bearer）、Gemini（`x-goog-api-key`）、Anthropic（`anthropic-version`）格式，`/v1beta/models`、`/v1beta/models/<模型>`（带不带 `models/` 都行）是 Gemini 格式，都是 14 个模型、`Cache-Control: no-store`；没有 key 401，未知模型 404 `model_not_found`。`gemini-3.8-flash` 的 POST `/v1/models/…:generateContent`、`:streamGenerateContent?alt=sse` 200、`billed`，`:countTokens` 200、`free`，使用记录的 endpoint 是 `/v1/models/:model:…`；同样的三个 `/v1beta` 请求得到上游 404（空应答体，使用记录 endpoint `/v1beta/models/:model:…`、`free`）：这个账号的上游（17:13 新建的自建网关）只有 `/v1`，按 §134 原样透传到同一版本，不是回归。先试的 `gemini-2.5-flash` 上游没有这个模型（6 个 404）。这些 404 让 dynweight 按“错误率过高”把账号 130 在分组 19 的权重调低（gemini-2.5-flash 1→0.81，gemini-3.8-flash 1→0.9）；分组 19 只有这一个账号，不影响选号，没有改回。升级前 15 分钟 658 个请求全部成功，升级后 15 分钟 507 个请求除了上面 9 个测试请求的上游 404 全部成功，没有 5xx；两节点日志无 ERROR（ccp 的 “version already stored with other content” WARN 0.1.311 时就有）。
-- 回滚：无迁移，可以用同样方式滚动回 0.1.311（清单 `74b10008…b836`）；newapi 0.1.2 要求核心 ≥0.1.312，但它在 ovh 没有启用。
-
 本次发布包含的改动：
 
 #### Gemini 的 v1 与 v1beta、embedContent、模型列表（gemini 0.4.1、sub2api 0.1.2、newapi 0.1.2、vertex 0.1.1；无迁移，可滚动）
@@ -1585,13 +1127,6 @@
 - 控制台端点列表的兜底目录同步；e2e 的 Gemini 调用改用 `/v1`，另测一次 `/v1beta`。见 CONTRACTS §134。
 
 ### 核心 0.1.311：页面操作统一留在页面里、价格与倍率的代码规范修复、插件先授权再安装（`22f79d3ed`；无迁移，滚动更新；UI SDK 4.3，dynweight 0.7.0、guard 0.3.1；网关仍 0.1.139）
-
-- **构建**：照 0.1.310 的做法在 ovh 上从 touwaeriol/sup2api develop `22f79d3ed` 构建（`stage/own-0.1.311/`，149 秒，内置包用 `sup2api-plugins-2026` 重签）。清单 sha256 `74b10008e95aefd4fdec24457cf2808a5e4402ca89cc3844fd684f4da600b836`（`release_id` `core-v0.1.311`，amd64 bundle `d7670c2e…4fa94`、arm64 `9f0d3afb…95cb`），strategy rolling，schema `395364cf…2436` 不变（最后一个迁移仍是 0124）。内置包只有 dynweight 0.6.0→0.7.0 变了（`hostCompat >=0.1.311`），其余与 0.1.310 逐字节相同；guard 不是内置插件、ovh 没有安装，这次不涉及部署。`next/plugins/released.json` 按本次重写（dynweight 0.7.0、guard 0.3.1）。
-- **发布前**：GitHub next CI 通过（backend-security 是既有失败）；新核心只读运行 `sub2api admin check-prices` 通过。
-- **ovh 集群**（北京时间 2026-11-23 13:10–13:12，用户原话“等三个讨论串全部都完成之后帮我更新上去”）：import 后预检 rolling-v1、无阻断（expected_revision 585），计划 `b1a26765eca5e88f3f81979ec0ac14a6` 13:10:22.9→13:12:05.9：ccp 13:10:33 让出、13:11:00 就绪，ovh 13:11:06 让出、等进行中的请求排空到 13:11:59 停止、13:12:04 就绪；ovh 3130 与 api.prophey.ai `/readyz` 全程 200，没有 503，切换期间 36 个请求全部成功。两节点都换上新核心后内置插件同步把 dynweight 升到 0.7.0（13:12:23–13:12:25 两节点新实例启动，13:12:33 移除 0.6.0 包）。没有关 new-api 渠道（392 由管理员关着，未动）。
-- **ec2pool**（单节点，从 0.1.307 跨过迁移 0124，北京时间 2026-11-23 14:04，用户原话“ec2pool也更新上去”）：在那台机器上从 `a18aea28d`（代码同 `22f79d3ed`）构建（`stage/own-0.1.311/`，159 秒，核心二进制与 ovh 逐字节相同，内置包用 `sup2api-ec2pool-2026` 签名，清单 `011410cf4a346ef760cbb163ea76588fad83b9e72db59b0bd6abe6c92dd012ef`，strategy maintenance，schema `6c3ac553…cf2e` → `395364cf…2436`）。升级前只读检查：CONTRACTS §97.10 第 1–5 条全是 0 行（没有折扣≠1 的用户分组、没有倍数规则、没有会舍入或封顶的值，也没有已有的用户分组倍率），新核心 `check-prices` 通过，0124 在这个库上只改表结构；没有另做数据库备份。预检 primary-first-v1、无阻断（expected_revision 16），计划 `d362b0c8e70b8cf1a2dea1d743a434cc` 14:04:41.9→14:04:50.1，迁移 0124 于 14:04:48.9 应用，入口 `/readyz` 503 约 3 秒（14:04:46.9→14:04:49.9），停机时没有在途请求（真实流量 14:00:13 已停）。核验：核心 0.1.311、网关 0.1.139；`group_model_rates`、`segment_model_rates` 已建，`segments.discount`、`price_rules.multiplier` 已删，两张新表 0 行，`model_prices` 不变（visual 105、expression 9）；5 个启用插件（anthropic、codex 0.2.2、gemini、moderation、openai）active、restarts 0，dynweight 在这里只安装未启用；迁移后 `check-prices` 通过；`chatGPT` 分组 chat、responses 的非流式与流式 11 个请求都 200、`billed`，粘性会话落同一账号并命中缓存（临时密钥已删）；日志无 ERROR。升级前 15 分钟 585 个请求成功率 98.3%（失败都是上游 401、502）；唯一的外部调用方 14:00:13 起自己停了发送（升级 4 分半前，入口 http/https 都 200），升级后 15 分钟只有上面 11 个测试请求，全部成功。
-- **核验**：两节点核心 0.1.311、网关 0.1.139，7 个启用插件 active、ready、restarts 0（dynweight 0.7.0）；升级后 `check-prices` 通过；控制台 /prices、/groups、/plugins、/plugins/dynweight 与懒加载资源 200；GET `/groups/:id/model-prices`、`/me/prices`（含 `?group_id=`）等只读接口 200，没有写线上配置。经 api.prophey.ai 的非流式、流式 `/v1/messages`（临时密钥，已删）200、`billed`、`rate_multiplier` 1.0、费用与价格一致。升级前 15 分钟 348 个请求，1 个 499（客户端取消），没有 5xx；升级后 15 分钟 236 个请求全部成功。两节点日志无 ERROR。
-- 回滚：无迁移，可以用同样方式滚动回 0.1.310（清单 `ffeb73ad…dd3e`）；dynweight 0.7.0 要求核心 ≥0.1.311，回退核心前先确认 dynweight 的处理。
 
 本次发布包含的改动：
 
@@ -1612,12 +1147,6 @@
 
 ### 核心 0.1.310：没有全局价、账号还不支持的模型也能设价格和倍率（`5c083499e`；无迁移，滚动更新；UI SDK 4.2；网关仍 0.1.139）
 
-- **构建**：照 0.1.309 的做法在 ovh 上从 touwaeriol/sup2api develop `5c083499e` 构建（`stage/own-0.1.310/`，151 秒，内置包用 `sup2api-plugins-2026` 重签）。清单 sha256 `ffeb73ad00396cbcc17038de6f8dc5f9e3be665a4ec27e9b592509f7183fdd3e`（`release_id` `core-v0.1.310`，amd64 bundle `7bff809f…183e`、arm64 `aafa6fda…1ffa`），strategy rolling，schema `395364cf…2436` 不变（最后一个迁移仍是 0124）。内置插件版本与线上相同，插件包与 0.1.309 逐字节相同；`next/plugins/released.json` 不用改。
-- **发布前**：GitHub next CI 通过（backend-security 是既有失败）；新核心只读运行 `sub2api admin check-prices` 通过。
-- **ovh 集群**（北京时间 2026-11-23 12:27–12:29，所有者授权此类无迁移发布自主进行）：import 后预检 rolling-v1、无阻断（expected_revision 583），计划 `ba4819f0f7da62586681a36e49e8793c` 12:27:23.4→12:29:20.3：ccp 12:27:36 让出、12:28:00 就绪，ovh 12:28:07 让出、等进行中的请求排空到 12:29:13 停止、12:29:18 就绪；ovh 3130 与 api.prophey.ai `/readyz` 全程 200，没有 503，切换期间 25 个请求全部成功。没有关 new-api 渠道（392 由管理员关着，未动）。
-- **核验**：两节点核心 0.1.310、网关 0.1.139，7 个启用插件 active、ready、restarts 0；升级后 `check-prices` 通过；控制台 /prices、/groups 与懒加载资源 200；GET `/groups`、`/groups/:id/segments`、`/groups/:id/model-prices`、`/segments`、`/segments/:id/groups`、`/me/prices`（含 `?group_id=`，每行带 `rate`、`rate_source`）都 200（只读，没有写线上配置）；账号分组“用户分组倍率”页的“设置模型倍率”按钮与“添加模型”提示（账号提供在前）在线上界面确认。经 api.prophey.ai 的非流式、流式 `/v1/messages`（临时密钥，已删）200、`billed`、`rate_multiplier` 1.0、费用与价格一致。升级前 15 分钟 193 个请求全部成功，升级后 15 分钟 177 个请求只有 1 个 499（客户端取消），没有 5xx；新核心日志只有 12:31:17 的 5 条控制台用量统计请求被浏览器取消（`context canceled`）的 ERROR，ccp 没有 ERROR。
-- 回滚：无迁移，可以用同样方式滚动回 0.1.309（清单 `11169283…5116`）。
-
 本次发布包含的改动：
 
 - **账号分组的模型价格单独成立**：不再要求先有全局价。标价 = 账号分组价，没有再用全局价；两者都没有的请求照旧拒绝（`price_not_configured`），不按 0 计费（用户定）。只有分组价的计费记录 `price_id` 为空、`inputs.pricing` 只有 `price_source: group`，原价 = 标价（CONTRACTS §97）。
@@ -1628,12 +1157,6 @@
 
 ### 核心 0.1.309：账号分组里给用户分组设模型倍率（`331aace0a`；无迁移，滚动更新；网关仍 0.1.139）
 
-- **构建**：照 0.1.308 的做法在 ovh 上从 touwaeriol/sup2api develop `331aace0a` 构建（`stage/own-0.1.309/`，148 秒，内置包用 `sup2api-plugins-2026` 重签）。清单 sha256 `11169283ccc91916635b78efe1a07e08452eafae8ed0f19a0fd6d00996b45116`（`release_id` `core-v0.1.309`，amd64 bundle `8bc22b57…2910`、arm64 `85c1cfb0…d968`），strategy rolling，schema `395364cf…2436` 不变（最后一个迁移仍是 0124）。内置插件版本与线上相同，插件包与 0.1.308 逐字节相同，只有 `sub2api`、`sub2api-plugin` 两个二进制变了；`next/plugins/released.json` 不用改。
-- **发布前**：GitHub next CI（server、plugins、web console、frontend、golangci-lint、sdk/tools/e2e 等）通过，backend-security 是既有失败；新核心只读运行 `sub2api admin check-prices` 通过。
-- **ovh 集群**（北京时间 2026-11-23 09:15–09:16，所有者授权此类无迁移发布自主进行）：import 后预检 rolling-v1、无阻断（expected_revision 581），计划 `7422870de57b9f5fef983862370c091f` 09:15:27.9→09:16:19.7：ccp 09:15:38 让出、09:16:04 就绪，ovh 09:16:09 让出、09:16:17 就绪；ovh 3130 与 api.prophey.ai `/readyz` 全程 200，没有 503。没有关 new-api 渠道（392 由管理员关着，未动）。
-- **核验**：两节点核心 0.1.309、网关 0.1.139，7 个启用插件 active、ready、restarts 0；升级后 `check-prices` 通过；控制台 /prices、/groups 与懒加载资源 200；GET `/groups`、`/groups/:id/segments`、`/groups/:id/model-prices`、`/segments`、`/segments/:id/groups` 都 200，PATCH `/groups/9` 带指向不存在用户分组的 `segment_model_rates` 回 400（字段 `segment_model_rates.0.segment_id`），什么也没写。经 api.prophey.ai 的非流式、流式 `/v1/messages`（临时密钥，已删）200、`billed`、`rate_multiplier` 1.0、费用与价格一致；升级刚完成时（09:16:40）的第一个非流式测试请求在 120 秒内上游没有应答，客户端超时取消（499），2 分钟后重试正常。两节点日志无 ERROR。升级前 15 分钟没有请求，升级后 15 分钟 3 个都是测试请求（2 个 200、1 个上述 499）。
-- 回滚：无迁移，可以用同样方式滚动回 0.1.308（清单 `87bcd859…2ce9`）。
-
 本次发布包含的改动：
 
 #### 账号分组里给用户分组设模型倍率（核心、控制台；无迁移，可滚动）
@@ -1643,16 +1166,11 @@
 
 ### 核心 0.1.308：账号分组 / 用户分组定价重做、一次请求保存的编辑器、侧栏“账号/代理”目录（`f0e4d77ca`；迁移 0124，单向，停机维护；网关仍 0.1.139）
 
-- **构建**：照 0.1.307 的做法在 ovh 上从 touwaeriol/sup2api develop `f0e4d77ca` 构建（`stage/own-0.1.308/`，150 秒，内置包用 `sup2api-plugins-2026` 重签）。清单 sha256 `87bcd859abe8b08d86e1d3561ca707260293d931da53652011f4a8bef3bf2ce9`（`release_id` `core-v0.1.308`，amd64 bundle `e2dc522a…b386`、arm64 `b036beed…dc5`），strategy maintenance，schema `6c3ac553…cf2e` → `395364cf4d02c6e4e03473cdf9129893361223e06000cea167522f0cde402436`。10 个内置插件包与 0.1.307 逐字节相同，只有 `sub2api`、`sub2api-plugin` 两个二进制变了；`next/plugins/released.json` 不用改。
-- **发布前**：后端全量 `go test -race`（带 PostgreSQL）、前端 vitest（302 个文件、2738 个用例）、vue-tsc、eslint 通过，GitHub next CI 通过（第一次 server 任务偶发失败，重跑通过）。对线上库只读跑 CONTRACTS §97.10 第 1–5 条：折扣不等于 1 的用户分组 0 个、倍数规则 0 条、会舍入或封顶的值 0 行，0124 在线上只改表结构不改数据（已有用户分组倍率 2 行：默认用户分组在分组 9、10 都是 0.6；`price_rules` 为空）；新核心只读 `check-prices` 通过。
-- **ovh 集群**（北京时间 2026-11-23 03:46–03:47，用户原话“更新到我们的线上服务。ssh ovh”）：import 后预检 primary-first-v1、无阻断（expected_revision 579），计划 `a80699659ebad05cec84b16d99935af5` 03:46:16.9→03:47:08.2，迁移 0124 于 03:46:37.76 应用；ovh 3130 与 api.prophey.ai `/readyz` 503 约 8 秒（03:46:33.6→03:46:41.6），没有连接错误。核验：两节点核心 0.1.308、网关 0.1.139，7 个启用插件 active、ready、restarts 0；`group_model_rates`、`segment_model_rates` 都是 0 行，用户分组倍率仍 2 行，`segments.discount`、`price_rules.multiplier` 已删；迁移后 `check-prices` 通过，`model_prices` 不变（expression 25、visual 183）；经 api.prophey.ai 的非流式、流式 `/v1/messages` 各一个（临时密钥，已删）200、`billed`、费用与价格一致；两节点日志无 ERROR。升级前后 15 分钟都没有真实流量（线上最后一个正常请求在 11-22 19:59），实际负载下的表现待有流量后再看。没有关 new-api 渠道（392 由管理员关着，未动），没有另做数据库备份。ec2pool 未升级。
-
 #### 升级须知
 
 - **迁移 0124 单向，不能滚动**：用户分组的全场折扣和账号分组“按倍数”的规则换算成倍率后删除（`segments.discount`、`price_rules.multiplier` 删列）；旧核心读不了这两列、无法计费，按停机维护一次升级全部节点。回退要连同数据库回到升级前的备份。
 - 发布前对线上库跑 CONTRACTS §97.10 的只读检查（折扣不等于 1 的用户分组、倍数规则、规则所在账号分组里已有用户分组倍率的行、升级后应得的 `group_model_rates` / `segment_model_rates` 行数、会舍入或封顶的值），结果报给所有者确认后再升级；升级后按同一节核对行数。
 - 控制台与核心同版发布，旧控制台调用的 PUT 子接口已删除，升级后刷新页面即可；直接调接口的脚本按新形状发。
-- 发布与回退步骤写在当时的单向发布手册里；ovh 集群（0.1.308）与 ec2pool（0.1.311）都升级完后已删除（`git show a18aea28d:next/deploy/rollback/0.1.308-model-rates-release.md`）。
 - 0124 之前冻结了“按倍数”规则的待结算记录仍按冻结的倍数结算（`PriceRule.Scale` 兼容代码）；所有环境上 CONTRACTS §97.4 的只读查询都为 0 之后的版本删掉它。
 
 #### 账号分组 / 用户分组定价：实付 = 标价 × 一个倍率（核心、控制台；迁移 0124，单向）
@@ -1680,12 +1198,6 @@
 
 ### 核心 0.1.307：计费方式只留可视化与表达式、阶梯条件、模型价格只属于分组（`483346b48`；迁移 0122、0123，单向；网关仍 0.1.139）
 
-- **构建**：照 0.1.306 的做法在 ovh 上从 touwaeriol/sup2api develop `483346b48` 构建（`stage/own-0.1.307/`，内置包用 `sup2api-plugins-2026` 重签）。清单 sha256 `1f0943da2a4d90f6a55ce913b670979982588b23596f46dcceeefcbce7c782a0`（`release_id` `core-v0.1.307`，amd64 bundle `f6244058…`、arm64 `7ea19c55…`），strategy maintenance，schema `0b8698cf…748d` → `6c3ac553…cf2e`。内置插件版本与线上相同（anthropic 0.4.0、codex 0.2.2、dynweight 0.6.0、gemini 0.4.0、mailer 0.1.5、moderation 0.13.0、newapi 0.1.1、openai 0.5.0、sub2api 0.1.1、typesafe 0.1.1），插件包与 0.1.306 逐字节相同，只有 `sub2api`、`sub2api-plugin` 两个二进制变了；`next/plugins/released.json` 不用改。
-- **发布前**：代码按“代码块 ≤30 行、文件 ≤500 行”做了规范修复并经两轮审查；后端全量 `go test -race`（带 PostgreSQL，64 个包）与前端 vue-tsc、eslint、vitest（2729 个用例）通过。对线上库只读：新核心 `sub2api admin check-prices` 通过；升级后会开始生效的自定义价（§131.4）0 行；0123 将删除的用户组专属价（§97.10）0 行；`price_rules` 本来就是空的。
-- **ovh 集群**（北京时间 2026-11-22 19:39–19:40，用户原话“更新ovh”）：import 后预检 primary-first-v1、无阻断（expected_revision 577），计划 `cf82f8992186332f6459f080788867cf` 19:39:21→19:40:12，迁移 0122、0123 于 19:39:43 应用；ovh 3130 与 api.prophey.ai `/readyz` 503 约 9 秒（19:39:39→19:39:48），没有连接错误。核验：两节点核心 0.1.307、网关 0.1.139，7 个启用插件 active、ready、restarts 0；`price_rules.segment_id` 已删；迁移后 `check-prices` 通过（含每条可视化价格能否生成所存表达式）；`model_prices` 由 expression 25、per_token 183 变为 expression 25、visual 183；经 api.prophey.ai 的非流式、流式 `/v1/messages` 各一个（临时密钥，已删）200、`billed`、费用与价格一致；发布后 15 分钟 61 个请求，7 个 529 都是分组 9 的 `claude-haiku-4-5-20251001` 没有可用账号（发布前全天如此，与发布无关）；新核心日志无 ERROR（旧核心关停时 ccp 有 1 条 `context canceled` ERROR）。没有关 new-api 渠道（392 由管理员关着，未动），没有另做数据库备份。
-- **ec2pool**（单节点，北京时间 2026-11-22 20:21，用户原话“ec2pool更新也”）：在那台机器上从 `483346b48` 构建（159 秒，核心二进制与 ovh 逐字节相同，内置包用 `sup2api-ec2pool-2026` 签名，清单 `4bf06a6b09bb10fcddb874c9cec8e3e081b4cc109c37fe0f51e154e8f315ba62`）；升级前只读检查同样全部通过（`check-prices` 通过，§131.4、§97.10 都是 0 行，`price_rules` 为空）。预检 primary-first-v1、无阻断，计划 `e76fb0afa2c978ca58a0a44b4d192973` 20:21:19.6→20:21:26.6，迁移于 20:21:25.6 应用，入口 503 约 4 秒；切换那 20 秒里有 8 个 499、1 个流式请求被切断。核验：核心 0.1.307、网关 0.1.139，`segment_id` 已删，5 个启用插件正常（codex 0.2.2），迁移后 `check-prices` 通过，`model_prices` 变为 visual 105、expression 9（总数不变）；`chatGPT` 分组 chat、responses 的非流式与流式都 200、`billed`，粘性会话落同一账号并命中缓存；升级后 15 分钟 791 个请求成功率 98.0%（升级前 15 分钟 736 个、90.1%），5xx 只有上游 502；日志无 ERROR。
-- 回滚：两个迁移单向，0123 删了 `segment_id` 列，回退要连同数据库回到升级前（依靠库的自动备份）。两个环境都升级完后，单向发布手册已删除（`git show 3e61df8e8:next/deploy/rollback/0.1.307-billing-release.md`）。
-
 本次发布包含的改动：
 
 #### 模型价格只属于分组，用户组只设倍率（核心；迁移 0123，单向，不能滚动）
@@ -1710,11 +1222,6 @@
 
 ### 核心 0.1.306 + codex 0.2.2：计费方式统一、价格编辑页、用量不参与调度、插件 logo（`cc6e51699`；迁移 0121，单向；网关仍 0.1.139）
 
-- **构建**：没有打 tag、没有走 GitHub Actions，照 0.1.305 的做法在 ovh 上从 touwaeriol/sup2api develop `cc6e51699` 构建（`build-ui.sh`、`build-go.sh`、`package-core.sh`，内置包用 `sup2api-plugins-2026` 重签，`stage/own-0.1.306/`，148 秒）。清单 sha256 `e3015a17c130872773b2587ae4c1b55b30c87fe0f4308a79f1bd133348b356a7`（`release_id` `core-v0.1.306`，amd64 bundle `8bddcc9d…1977`、arm64 `a2fd5fd5…9d1f`），strategy maintenance，schema `6c0c081d…ae59` → `0b8698cf…748d`。内置包：codex 0.2.1→0.2.2，newapi、sub2api、typesafe 0.1.0→0.1.1；anthropic 0.4.0、dynweight 0.6.0、gemini 0.4.0、mailer 0.1.5、moderation 0.13.0、openai 0.5.0 版本不变，但二进制随 SDK 删掉 `AdditionalUsageRule.RequiredBy` 而不同，核心保留库里原来那份（每个一条 `version already stored with other content, keeping the stored one` WARN），这六个插件仍跑线上的包，行为不受影响。`next/plugins/released.json` 已按本次改写。
-- **发布前**：后端全量 `go test -race`（带 PostgreSQL）与前端 eslint、vue-tsc、vitest（2637 个用例）通过；新核心对线上库只读运行 `sub2api admin check-prices` 全部通过；线上没有含 `|||` 的表达式，没有要删的自定义价，`pending`、`reserved` 为 0。
-- **ovh 集群**（北京时间 2026-11-22 03:01–03:02，用户原话“同意发布 0.1.306 到 ovh 集群”）：03:01:14 import，预检 primary-first-v1、无阻断（expected_revision 575），计划 `7c8596e80938c138dcd22444f0f5ee7a` 03:01:34→03:02:28，迁移 0121 于 03:01:55 应用；ovh 3130 与 api.prophey.ai `/readyz` 503 约 9 秒（03:01:51→03:02:00）。核验：两节点核心 0.1.306、网关 0.1.139，7 个启用插件 active、ready、restarts 0，codex 内置同步到 0.2.2；迁移后 `check-prices` 通过（含配置能否生成所存表达式）；`model_prices` expression 32→25、per_token 176→183（7 条可视化分档价格转成按 token）；经 api.prophey.ai 的非流式、流式 `/v1/messages` 各一个（临时密钥，已删）200、`billed`、费用与价格一致；发布后 15 分钟 12 个请求，唯一的 5xx 是没有账号服务的模型返回的 529；两节点日志无 ERROR。没有关 new-api 渠道（392 由管理员关着，未动），没有另做数据库备份。
-- **ec2pool**（单节点，北京时间 2026-11-22 03:23，用户原话“帮我更新ec2pool”）：在那台机器上从 `cc6e51699` 构建（159 秒，核心二进制与 ovh 逐字节相同，内置包用 `sup2api-ec2pool-2026` 签名，清单 `50edeb94387bf39f38293bc9c05df6b61ff52b8803229da78987cf570fa6052f`），升级前只读 `check-prices` 通过；预检 primary-first-v1，计划 `5291cde85c8a4ead8856cc511faadd24` 03:23:30.8→03:23:37.4，入口 503 约 4 秒；停机那一刻 6 个进行中的流式请求（responses 转 chat）被切断，记为 200 + `upstream ended without response.completed`，另有 1 个 499。核验：0121 已应用，codex 0.2.2，5 个启用插件正常，迁移后 `check-prices` 通过；`chatGPT` 分组 chat、responses 的非流式与流式都 200、`billed`，同一 `prompt_cache_key` 的请求落同一账号并命中缓存；升级后 15 分钟 383 个请求成功率 99.5%（升级前 15 分钟 248 个、100%），5xx 只有 1 个上游 502；日志无 ERROR。
-- 回滚：迁移 0121 单向，回退要连同数据库回到升级前（依靠库的自动备份）。
 - 遗留：线上 3 条 10 月 8 日的 `failed` 使用记录（helper 用量不完整，重试已满 10 次）不会被重试，升级没有动它们。
 
 本次发布包含的改动：
@@ -1750,13 +1257,6 @@
 ## 2026-11-21
 
 ### 核心 0.1.305 + codex 0.2.1：codex 迁移一致性审核后的修复（`70424716f`；无迁移，不改契约，滚动更新；网关仍 0.1.139）
-
-- **构建**：没有打 tag、没有走 GitHub Actions。在 ovh 上从 touwaeriol/sup2api develop `c2cc87ceb`（代码即 `70424716f`，加本节说明）按 `next-release.yml` 的做法构建：`build-ui.sh`、`build-go.sh`（amd64 全部插件，打包时连临时 PostgreSQL 做模型检查；arm64 只出两个二进制）、`package-core.sh` 用 ovh 上的插件密钥 `sup2api-plugins-2026` 重签内置包（`stage/own-0.1.305/`，149 秒）。清单 sha256 `54bbc659bc0bec472cdfdfc4b1afba3f5ffd8e574503d963e08ad15187b28765`（`release_id` `core-v0.1.305`，amd64 bundle `76e8b790…2d77`、arm64 `b6603ebc…81d7`），strategy rolling，schema 仍是 `6c0c081d…ae59`。与线上的上游 0.1.304 包逐文件比对：9 个没有改动的内置包（anthropic 0.4.0、dynweight 0.6.0、gemini 0.4.0、mailer 0.1.5、moderation 0.13.0、newapi、openai 0.5.0、sub2api、typesafe）和 `trust.pub` 逐字节相同，核心与插件 CLI 两个二进制不同（代码和版本号变了），codex 0.2.0 换成 0.2.1（包里的界面是这次构建的）。从同一提交重建的网关 0.1.139 二进制与线上相同（`c02f39bf…9870`），网关没有换。`next/plugins/released.json` 的 codex 改为 0.2.1。
-- **发布前**：该代码提交的 next CI（run 44808330592）全过；e2e AC30–AC43 共 14 个用例在开发机的 e2e 栈上全过（AC34 Responses WebSocket、AC38 代理票据、AC40–AC43 在升级前跑完）。
-- **ovh 集群**（北京时间 2026-11-21 04:21–04:22）：清单与 bundle 放进 `publish/sup2api/`，04:21:27 import，预检 rolling-v1、无阻断（expected_revision 573），计划 `6994b874dfa8c8a6ca4175b26dc1effd` 04:21:38→04:22:28（先 sup2api-ccp 后 sup2api-1），ovh 3130 与 api.prophey.ai `/readyz` 全程 200。内置同步 04:22:44 把 codex 升到 0.2.1。核验：两节点核心 0.1.305、网关 0.1.139，7 个启用的插件 active、ready、restarts 0；经 api.prophey.ai 的非流式、流式 `/v1/messages` 各一个（临时密钥，已删）都是 200、`billed`；04:15–04:40 只有这两个请求，5xx 0；两节点日志无 ERROR（WARN 只有计划让出时的 `offload started`、`local core unreachable; recovering from the persisted route` 和 Landlock 的几条）。线上没有 codex 账号，Responses WebSocket 会话没有在线上实测（由 AC34、AC36 覆盖）；线上两个启用账号的并发上限是 0（不限），并发位是否释放在线上看不出来，只确认了两节点在途请求为 0。
-- **更新源**：03:49:57 起线上的更新源是 `touwaeriol/sup2api`（经 sup2api-1 的本机管理 socket 改，`update_source_revision` 0→1）；这个仓库目前只有 `gateway-v0.1.139` 一个 Release，核心线没有 Release，所以检测不到核心新版本，核心照本节的做法在 ovh 构建。
-- 回滚：schema 与 0.1.304 相同，可用 0.1.304 清单 `af321be48f5cbb024456a3a2defca1aedc31e713d55af40b3a075925b9d81548` 建计划回退（rolling）；codex 0.2.1 不降级。
-- **ec2pool**（单节点，北京时间 2026-11-21 04:59–05:00，从核心 0.1.303、网关 0.1.138 直接到 0.1.305、0.1.139）：同样在那台机器上从 develop `375f829a7` 构建（160 秒；核心二进制与 ovh 的构建逐字节相同，内置包用只留在那台机器上的密钥 `sup2api-ec2pool-2026` 签名，清单 `8054723a5c1b35fd01f40d78a5429a403c544faf9fe29512364bb89117e0e5bd`，strategy maintenance）。照网关手册“停机重新部署”：停网关后先 `pg_dump` 备份（26.8 MB，`pg_restore --list` 可读），`redeploy -manifest`，`serve -bootstrap`，再去掉 `-bootstrap` 重建；入口 `/readyz` 04:59:29.4→05:00:13.7 约 44 秒、05:00:30.4→05:00:34.6 约 4 秒不可用。迁移 0106–0120 应用，volcengine 卸载，近 30 天没有跨平台转换，不用配置。升级后经公网入口调 `chatGPT` 分组（73 个 codex 账号）：`/v1/chat/completions`、`/v1/responses` 的非流式与流式都是 200、`billed`；同一个 `prompt_cache_key` 的请求都落在同一个账号并从第二次起命中 `openai-prompt-cache-key`，不同会话落在不同账号，`cache_read` 正常。细节见 [ec2pool 部署记录](next/deploy/gateway/ec2pool/README.md)。
 
 把 codex 0.2.0 + 核心 0.1.304 逐模块对照上一版线上的 codex 0.1.11 + 核心 0.1.303（请求构造、WebSocket 与计费收尾、登录与刷新、用量窗口与 429、重置次数、清单与设置）：发给 OpenAI 的请求、用量窗口与 429 规则、重置次数、令牌刷新与线上等价，差别只有本文件已经记录的那些。查出并修掉的：
 
@@ -1899,7 +1399,7 @@
 
 ### 删除 volcengine 插件（核心、moderation 0.13.0；迁移 0119，随 0.1.304 发布）
 
-所有者决定整个删除，不留兼容。规则见 CONTRACTS §128。**线上装着它，有账号**（OVH 已启用）。
+所有者决定整个删除，不留兼容。规则见 CONTRACTS §128。**线上装着它，有账号**（主节点已启用）。
 
 - 插件 `volcengine`（火山引擎方舟：账号类型“官方通用”`apikey` 与“豆包视频”`relay`，方舟生图、Seedance 视频任务和素材库，`next/plugins/volcengine`）删除，镜像不再内置它；说明书 `PLUGIN-VOLCENGINE-ARK.md` 一并删除。用方舟模型的 API Key 升级后失去这些模型。
 - 插件键 `volcengine` 列入已删除插件键：任何来源、任何签名的包都不能再安装，返回 403 `plugin_key_reserved`（已签名的 0.12.x 包同样被拒）；平台 `volcengine` 不再保留给它。
@@ -1926,7 +1426,6 @@
 
 ### 网关 0.1.139：停机重新部署命令 `redeploy`、插件包不再依赖主节点（与核心版本 0.1.304 同时发布，该核心要求这一版网关）
 
-- **Release 与上线**：tag `gateway-v0.1.139`（`05638760e`，run 44798617353，北京时间 03:24:12 发布）。网关清单 sha256 `19b7181429f49f3cbdf9c16adffb7601709a0673d796b39370d9cf4314a94f67`，amd64 二进制 `c02f39bfdeccafa6f2f75cb62c91cdc12887e5e22a5c35606236b75131ec9870`。ovh 集群随核心 0.1.304 的停机重新部署一起换上（见下一节），两节点 `updater.nodes` 0.1.139；ec2pool 没有动。
 - 一次性命令失败时日志写“<命令> failed”，不再写“gateway stopped”（只有 `serve` 退出才这样写）。
 - **`sub2api-gateway redeploy -manifest <核心清单 URL>`（或 `-digest <摘要>`，版本已由 `import` 或更新源导入）**：计划带不过去的核心版本（Host API 变了，例如 0.1.304）停机换用。全部网关停掉后，在任一节点上以同一份配置执行一次：导入清单（同 `import`），任一节点心跳还新鲜（20 秒内，读 Redis 的实时心跳和数据库里的节点登记）、任一核心还在 Redis 核心登记里或有 running/paused 计划时拒绝（因此必须连得上 Redis）；否则把集群基线换成这个版本、删掉本集群的 `updater.node_admissions`，接着以 `serve -bootstrap` 启动主节点（按首次启动处理：允许迁移、内置插件随包导入），主节点就绪后以 `serve` 启动其余节点（主节点就绪前重启仍带 `-bootstrap`；从节点抢先启动的话要全部停掉重新 `redeploy`）。计划、步骤和事件照旧留作记录；它不停任何进程，也不碰核心的库（CONTRACTS §34“停机重新部署”）。此前这一步只能手工改 `updater.clusters.baseline` 和 `updater.node_admissions`。
 - **插件包不再依赖主节点**：每个节点留一份自己存过、用过的包，缺包时向任一启用节点取，心跳新鲜的先问；只把网络上连不上的节点记为“连不上”，本机拒绝对方身份（节点目录还不认识它）记为认证失败（CONTRACTS §114）。删除节点间上传 `PUT /internal/plugin-blobs/` 与范围 `plugin-upload`。
@@ -1935,13 +1434,6 @@
 - **升级**：可以先单独换网关（`sub2api-shell yield` 后换镜像，核心 0.1.303 照常运行）；核心 0.1.304 只能按它的升级须知停机重新部署，网关 0.1.138 过不了它的预检。网关不能回退到 0.1.135 及更早。
 
 ### 核心 0.1.304 + 全部插件：平台插件转发 V2、账号协议绑定、插件数据库隔离（每插件一个身份）、删除 Claude OAuth、growth 与 volcengine、三个云厂商插件、三个上游站点插件、账号余额、OpenAI 生图（插件协议 2、Host API 10；迁移 0106–0120；**停机重新部署，核心和全部插件一起换；单向，回退要连同数据库回到升级前的备份**）
-
-- **Release**：tag `core-v0.1.304`（`05638760e`；`92af2ee0a` 加一处 CHANGELOG 标题修正：网关 0.1.139 的标题原来两次写着“核心 0.1.304”，`changelog-notes.sh` 会把它当成核心 Release 的说明，改掉字面后两条线各取各的小节）。上游 develop 从 `af7927bd5` 快进到 `05638760e`。run 44798616699 门禁全过，北京时间 03:24:52 发布（`package` 任务的 `release` 环境审批何时通过没有观察到，两次轮询之间流水线已经完成）。清单 sha256 `af321be48f5cbb024456a3a2defca1aedc31e713d55af40b3a075925b9d81548`（amd64 bundle `0d4dde09…81e9`、arm64 `66c4164a…d4d1`，下载后核对摘要一致），strategy maintenance，Host API 10，schema `19cabc85…c100` → `6c0c081d…ae59`。内置包的 `trust.pub` 仍是 `sup2api-plugins-2026`，与线上 `SUB2API_BUILTIN_TRUST_KEY` 相同。`next/plugins/released.json` 按 `05638760e` 重写（16 个插件）。
-- **发布前**：只读预检（数据库用户权限四项为真、近 30 天没有跨平台转换、没有分组设过请求体上限、`missing_price_policy` 为 reject、没有非内置插件、volcengine 没有在途任务），并在生产库副本上演练两次：第二次用生产主密钥、从网关 0.1.138 + 核心 0.1.303 的两节点集群起步、完全照网关手册“停机重新部署”，停机到主节点就绪 36.9 秒。所有者决定不做 `pg_dump`，回退依靠 Supabase 的自动备份。
-- **ovh 集群**（北京时间 2026-11-21 03:32–03:34，照网关手册“停机重新部署”）：`status` 无在途计划；03:32:09.8 停两个网关（sup2api-1 03:32:12.8、sup2api-ccp 03:32:13.5 退出，`Exited (0)`），`.env` 的 `GATEWAY_IMAGE` 换成 0.1.139；03:32:35.0 在 sup2api-1 执行 `redeploy -manifest https://releases/sup2api/af321be4….json`，0.9 秒返回，基线换成 0.1.304、`revision` 572→573、准入记录清空；03:32:42.2 主节点以 `serve -bootstrap` 启动，迁移 0106–0120 于 03:32:45 应用，03:33:08.3 `/readyz` 200；03:33:15.0 启动 sup2api-ccp，03:33:38.0 就绪；03:33:48.3 去掉 override 重建主节点，03:33:57.2 就绪。**停服**：api.prophey.ai `/readyz` 03:32:10.5→03:33:08.4 约 58 秒 503/502；重建主节点时 03:33:48.8→03:33:56.9 又有约 8 秒：clicodeplus 的 Caddy `fail_duration 30s` 这时还把刚就绪的本机节点记为失败、请求落到 ovh。从节点就绪后等满 30 秒再重建主节点可以避免这一段。
-- **核验**：两节点核心 0.1.304、网关 0.1.139，anthropic 0.4.0、codex 0.2.0、dynweight 0.6.0、gemini 0.4.0、mailer 0.1.5、moderation 0.13.0、openai 0.5.0 active、ready、restarts 0，newapi、sub2api、typesafe 0.1.0 只安装；7 次 rollout 都是 active。`schema_migrations` 120 条；`plg_*` schema 与旧角色（含 `plg_guard`）全部消失，新身份 `plg713988_dynweight`、`plg713988_moderation` 各自拥有 7、17 张表并以自己的身份连库，已卸载的 guard 的 6 张表归核心用户；抽查的 9 张插件表和 users、groups、accounts 等核心表，搬迁前后行数相同；PUBLIC 在库上的 `TEMPORARY` 已收回；volcengine 记入已退役键。审核与邮件设置可读（键与升级前相同），插件“数据库”页 200。经 api.prophey.ai 用临时密钥发了一个非流式、一个流式 `/v1/messages`（分组 9），都是 200、`billed`，密钥随后删除。强制检测核心 0.1.304、网关 0.1.139 无更新、无错误。主节点重建后和 sup2api-ccp 的日志无 ERROR；03:25–03:50 除这两个核验请求外无请求（392 关着，没有动）。主节点 bootstrap 那一次启动的日志随容器重建丢失，没有留存。clicodeplus 内核 6.1，Landlock 只有基础的文件层生效（`fs_truncate`、`tcp`、`scope`、`unix`、`udp` 各记一条 WARN）；ovh 内核 6.12，缺 `unix`、`udp` 两层。
-- **ec2pool**：这次没有动，也没有查看（上一次记录是核心 0.1.303）；升级时照同一手册停机重新部署（`next/deploy/rollback/protocol-binding-*` 在全部环境升级完成后已删除）。
-- 回滚：单向。核心不回退，出问题修复前进；必须回退时用网关 0.1.138、核心 0.1.303 和升级前的数据库备份一起恢复（Supabase 的备份按整个项目恢复，同一项目里的其他库会一起回到备份时刻）。
 
 这一批在分支 `feat/forwarding-v2` 上一起发布：核心 0.1.304、全部第一方插件的新版本（`hostCompat` 都是 `>=0.1.304 <0.2.0`）、`@sub2api/ui`、`@sub2api/host`、`@sub2api/vite-preset` 4.0.0，以及一处网关改动。插件线协议从 1 升到 2，Host API 从 9 升到 10；核心迁移 0106–0120（0106 账号的协议绑定，0107 请求体上限搬进网关设置，0108 模型名的列改成 `text`，0109 发布的节点结果加拒绝代码，0110 删除插件迁移记录函数，0111 删除 Claude OAuth 插件，0112 使用记录加图片 token 两列，0113 账号余额表改形，0114 余额单位列改为 `text`，0115 账号记最近一次测试的协议，0116 删除两个账号授权的授予行，0117 删除 growth 插件，0118 删除没有读者的 `plugin_monitor_receipts`，0119 删除 volcengine 插件，0120 删除 anthropic 的模型目录），没有新的插件迁移（已有脚本随插件数据库隔离加了前缀，搬迁后不重跑）。
 
@@ -1977,8 +1469,6 @@
 - **非内置插件升级后停用，直到装上新版本。** 内置插件随核心镜像升级（anthropic、openai、gemini、moderation、codex 启用；mailer、dynweight、newapi、sub2api、typesafe 只安装，见 `deploy/docker/build-go.sh` 的 `BUILTIN_PLUGINS`）。其余插件——relay、guard、payment，以及装过的 azure_openai、vertex、bedrock——的旧版本在新核心上加载被拒，它们的账号不可用、功能不运行，直到逐个装上新版本。**guard 停着期间它的请求检查静默不运行**：没加载的插件不注册钩子，请求照常放行，只有插件列表上能看到拒绝原因。
 - **审查里不再有账号授权**：`accounts.credentials`、`accounts.read` 已删除，声明账号类型只需 `platform.register`（CONTRACTS §124）；清单还写着它们的包按旧契约被拒（见上一条）。codex 的清单去掉了这两项和 `net`，anthropic 的清单去掉了没有代码用到的 `kv`，审查里少了它们。
 - **网关也要换。** 插件包不再依赖主节点是网关二进制的改动，单发核心不会生效（核心只改了 `package_gone` 的文案）。网关滚动更新期间不要上传插件：旧网关节点上的上传仍要推主节点，主节点换新后会被拒；旧网关的主节点取不到在新网关节点上传的包。全部换完再上传、启用。
-
-**回退**
 
 - **单向**：迁移 0110 删除了旧插件角色记录迁移用的两个 SECURITY DEFINER 函数，之后旧核心无法再给插件建角色，持有 `db.schema` 的插件在旧核心上起不来；新核心第一次启动还会收回旧的插件数据库角色，并把插件的表从 `plg_<key>` schema 搬进核心的模式（CONTRACTS §130.8）。所以回退只能把上一版核心和上一版整套插件一起重新部署，**并连同数据库回到升级前的备份**。
 - 其它迁移各自的说明（原文）：迁移 0107 只改数据，回到旧核心后请求体上限按默认 128 MB，调过的要在“环境变量”页重填；迁移 0108 不用撤，旧核心读写 `text` 列照常（旧核心自己会把模型名截到 200）；迁移 0106 不回填；迁移 0111 只在装过 Claude OAuth 的库上删东西，可以重跑。
@@ -2330,10 +1820,6 @@
 
 ### 核心 0.1.303：账号请求头覆盖（兼容 new-api）与参数覆盖补齐、通知测试同步发送、默认模型加上 gpt-6.2 / Claude Fable 5.2 / Gemini 3.5–4（`6d6b2caa3`，codex 0.1.11、openai 0.4.3、anthropic 0.3.4、gemini 0.3.2；迁移 0105，主节点优先）
 
-- **Release**：tag `core-v0.1.303`（`4414334c8`，即 `6d6b2caa3` 加本节说明）。第一次运行（run 44172908784）在门禁 `update coordination race checks` 失败：网关测试 `TestUpgradeWakeupsReconnectAfterRedisRestart`（-race 下 5 秒内没等到订阅重连）偶发失败，网关代码自 0.1.302 没有改动，同一提交 develop 的 next CI（run 44172888097）通过；jkjk02 没有重跑权限，于是删掉 tag 后在同一提交重推，第二次运行（run 44174717893）全过，`release` 环境已没有审批规则，北京时间 05:12:32 发布。清单 sha256 `d97809231015c5269addc248f406e8db3851bba4f2f222c4c8c97564a92100a8`（amd64 bundle `cf96d8c6…44c0`、arm64 `56eeb4b1…2b08`，与 GitHub 资产摘要一致），strategy maintenance，schema `50a07a21…2437` → `19cabc85…c100`。`next/plugins/released.json` 按 `4414334c8` 重写（anthropic 0.3.4、claude-oauth 0.2.5、codex 0.1.11、gemini 0.3.2、openai 0.4.3、relay 0.3.2）。
-- **ovh 集群**：Release 清单与 bundle 核对摘要后导入，预检 primary-first-v1、无阻断（expected_revision 570），计划 `3cb837e48d67124fdaff65c5641336d2` 05:13:20→05:14:23（ccp 先转发主节点、停止，主节点停机迁移启动，再启动 ccp 并恢复 local）；**停服**：ovh 3130 与 api.prophey.ai `/readyz` 503 05:13:34.0→05:13:43.0 约 9 秒；迁移 0105 于 05:13:38 应用（`accounts.header_override` jsonb 可空，129 个账号都为空）。内置同步 05:14:33–05:14:37 把 anthropic 升到 0.3.4、codex 0.1.11、gemini 0.3.2、openai 0.4.3。两节点核心 0.1.303，8 个插件 active、ready、restarts 0；强制检测核心 0.1.303 无更新、网关 0.1.138 无更新、无错误。日志：sup2api-ccp 无 ERROR；sup2api-1 只有 05:13:34.4 旧核心排空退出时的一条 river `PeriodicJobEnqueuer: Error starting transaction`（`context canceled`），新核心起来后无 ERROR；05:00–05:30 无请求（392 关着）。
-- **ec2pool**（单节点）：预检 primary-first-v1、无阻断（expected_revision 9），计划 `4e649809f536490fe8b9dc0f9da79522` 05:15:28→05:15:34，`/readyz` 503 05:15:31.3→05:15:35.3 约 4 秒；迁移 0105 于 05:15:33 应用。核心 0.1.303，anthropic 0.3.4、codex 0.1.11、gemini 0.3.2、moderation 0.12.1、openai 0.4.3 active、ready、restarts 0（05:15:37 内置同步；dynweight、mailer、volcengine 仍只安装未启用）；两个 codex 账号（`codex_device`，id 2、3）active、可调度；强制检测无更新；日志无 ERROR。
-- 回滚：schema 已变（迁移 0105），核心不回退到 0.1.302，出问题修复前进；插件只升不降。
 - 内置集合里 anthropic 0.3.3→0.3.4、codex 0.1.10→0.1.11、gemini 0.3.1→0.3.2、openai 0.4.2→0.4.3，其余（dynweight 0.5.11、mailer 0.1.4、moderation 0.12.1、volcengine 0.12.8）不变。claude-oauth 0.2.5、relay 0.3.2 不在内置集合，随源码记入 `released.json`，线上没有安装。网关、runtime-contract 没有改动，不发新网关（仍 0.1.138）。
 - **控制台版本徽标**：打开徽标时重新读取版本和更新检测，两者都返回后才提供一键更新；点更新前先复查，这一版本已不可用时不发请求，只提示当前状态。此前跨过一次服务端升级仍开着的页面，会继续提供已经装上的更新。
 
@@ -2370,23 +1856,12 @@
 
 ### 核心 0.1.302：通知投递错误看得懂、复制 API Key 不再二次验证（`0295123ea`，mailer 0.1.4；无迁移，滚动）
 
-- **Release**：tag `core-v0.1.302`（`92ca8c469`，即 `0295123ea` 加本节说明）自动构建（run 44155847574），北京时间 03:35:40 发布。清单 sha256 `188dc02f01e331299f100dcccc4226a08c32e784415c515637e5f69d88c8ec78`（amd64 bundle `ba765c82…d5d9`、arm64 `38519cf8…900e`，与 GitHub 资产摘要一致），strategy rolling，schema 仍 `50a07a21…2437`；内置集合只有 mailer 由 0.1.3 升到 0.1.4。网关没有改动，仍 0.1.138。`next/plugins/released.json` 按 `92ca8c469` 重写（mailer 0.1.4）。
-- **ovh 集群**：Release 清单与 bundle 核对摘要后导入，预检 rolling-v1、无阻断（expected_revision 568），计划 `d218afa5ca5672abb9ba55a24f0c3889` 03:40:38→03:41:43（先 ccp 后 ovh），ovh 3130 与 api.prophey.ai `/readyz` 全程 200。两节点核心 0.1.302，8 个插件 active、ready、restarts 0；mailer 在节点就绪后由内置同步升到 0.1.4（03:41:58，`plugin.upgrade` 0.1.3→0.1.4，原有 net 授权沿用）。通知记录 3（03:41:37 控制台“发送测试”创建，经 sup2api-ccp）重试后 last_error 为“SMTP host mail.codingplus.ai does not exist, correct it in the mailer settings / 找不到 SMTP 服务器 mail.codingplus.ai（域名不存在），请在邮件插件设置里改正: dial tcp …: no such host”，不再带 `internal: … plugin mailer: Unknown:` 前缀；旧记录 1、2 保留旧文字。SMTP 设置没有动。强制检测核心 0.1.302 无更新、无错误；两节点日志无 ERROR；03:30–03:50 无请求（392 关着）。
-- **ec2pool**（单节点）：计划 `ee9a061b7c1c6546f64cef3aba926e19` primary-first-v1 03:44:02→03:44:09，`/readyz` 503 03:44:05.8→03:44:09.8 约 4 秒。核心 0.1.302，anthropic、codex 0.1.10、gemini、moderation、openai active、ready、restarts 0（dynweight、mailer、volcengine 仍只安装未启用，mailer 0.1.4 包已存入）；两个 codex 账号（`codex_device`，id 2、3）active、可调度；强制检测无更新；日志无 ERROR。
-- 回滚：核心回 0.1.301（清单 `8fb8ddbd…b0b6`），ovh 集群 rolling、ec2pool 主节点优先；插件只升不降，mailer 留在 0.1.4。
-
 - **mailer 0.1.4：投递失败说明是哪一步、该查什么**（CONTRACTS §74.4）：SMTP 服务器域名不存在时，通知记录显示“找不到 SMTP 服务器 <host>（域名不存在），请在邮件插件设置里改正”；连不上、服务器不应答（含 TLS 握手失败）、STARTTLS 失败、登录失败、发件地址被拒也各有中英文说明，后面接底层错误。端口 465 没选“全程 TLS”、端口 587 选了“全程 TLS”时附上提示（这种组合以前只会等到超时）。
 - **核心**：插件自己返回的投递错误原样记入通知记录，不再带 `internal: internal error: plugin mailer: Unknown:` 前缀；错误截断到 1000 字节时在字符边界截断，中文错误不会写坏。
 - **控制台**：系统设置 → 通知的投递记录完整显示错误并换行，不再截断成一行（以前只看得到 `internal: internal error: plugin mailer: Unknown: dial t…`）。
 - **复制 API Key 不再二次验证**：在“我的 API Key”里复制、查看自己的 Key（`POST /me/api-keys/:id/reveal`）不再要求二次验证，仍只能操作自己的 Key，每次照常记 `apikey.reveal` 审计。权限 `apikey:self:manage` 不再标记高危和二次验证，二次验证范围里去掉 `apikey.reveal`（CONTRACTS §80.2）。
 
 ### 核心 0.1.301：删除 custom 插件、答完后才断开的请求按成功计费、插件可读取系统设置并感知变更、最大并发移入限流（`e0a985c81`，codex 0.1.10、dynweight 0.5.11；迁移 0104，主节点优先）
-
-- **Release**：上游 PR #46 合并为 `e0a985c81`（next/ CI 全过；旧 backend 的 backend-security、shell 两项与 #44、#45 一样失败，不涉及 next/），tag `core-v0.1.301` 自动构建（run 44132030346，用户在项目线程原话同意提上游同步 PR、推 tag、批准 release 环境，release 环境由我代批），北京时间 01:17:03 发布。清单 sha256 `8fb8ddbd75afb13eceaa6041f10bfc145249ed2aa7021df4a9add3369611b0b6`（amd64 bundle `3e632f88…8684`、arm64 `7c27ff05…6e57`），strategy maintenance，schema `ab35f2f6…187d` → `50a07a21…2437`；内置集合 anthropic 0.3.3、codex 0.1.10、dynweight 0.5.11、gemini 0.3.1、mailer 0.1.3、moderation 0.12.1、openai 0.4.2、volcengine 0.12.8，不再有 custom。网关、runtime-contract 没有改动，不发新网关（仍 0.1.138）。`next/plugins/released.json` 按 `e0a985c81` 重写（codex 0.1.10、dynweight 0.5.11）。原计划的核心 0.1.299、0.1.300 没有发布，版本号跳过。
-- **发布前**：两个集群 custom 账号都是 0（`plugin_key = 'custom' AND deleted_at IS NULL`，连已删除的也没有）。new-api 渠道 392 自 11-17 15:43:47 起由管理员手动关闭（用户定不动、不恢复），发布前后都没有动；不备份数据库。
-- **ovh 集群**：Release 清单与 bundle 核对摘要后导入，预检 primary-first-v1、无阻断（expected_revision 566），计划 `f6f50d8a3fa6cd5ad048d3462099583e` 01:18:22→01:19:27（ccp 先转发主节点，主节点停机迁移启动，再恢复 ccp）；**停服**：ovh 3130 与 api.prophey.ai `/readyz` 503 01:18:37.0→01:18:46.0 约 9 秒；迁移 0104 于 01:18:41 应用（`plugin_key_retirements` 记入 custom，plugins 无 custom 行）。两节点核心 0.1.301，8 个插件 active、ready、restarts 0（codex 0.1.10、dynweight 0.5.11）；`/account-types` 没有 custom 类型；强制检测无更新、无错误；日志无 ERROR；392 关着，期间没有请求。
-- **ec2pool**（单节点）：计划 `bf6597af4f50491e9567509e33d397d8` primary-first-v1 01:20:07→01:20:13，`/readyz` 503 01:20:09.7→01:20:13.7 约 4 秒；迁移 0104 于 01:20:12 应用。核心 0.1.301，codex 0.1.10 active（dynweight、mailer、volcengine 仍只安装未启用）；两个 codex 账号（`codex_device`）active、可调度；无 custom 类型；日志无 ERROR。上线后 codex-test 还没有新请求，缓存比例待复查（上线前 11-17 21:56–22:13 共 22 次，cache_read/input 26.6%）。
-- 回滚：迁移 0104 单向，不回退核心，出问题修复前进（插件只升不降）。
 
 - **升级前**：每个集群先在控制台删除 custom 类型的账号（“自定义上游（OpenAI/Anthropic/Gemini 兼容）”，账号类型 `custom_*`）。新版不再认识这些类型，迁移 0104 卸载插件后它们只显示为插件已卸载。升级前只读核对：`SELECT count(*) FROM accounts WHERE plugin_key = 'custom' AND deleted_at IS NULL;` 应为 0。
 - **删除内置插件 custom**（CONTRACTS §106）：接任意 OpenAI、Anthropic、Gemini 兼容接口，改用内置 openai、anthropic、gemini 插件的 API Key 账号并填 Base URL，协议转换由平台做。新建账号不再有“自定义上游”一组。`custom` 键不能再安装（任何来源、任何签名都返回 403 `plugin_key_reserved`）。
@@ -2413,26 +1888,14 @@
 
 ### 网关 0.1.138：停用的节点不进升级计划，删节点不再要求停止确认（`0bbda1192`）
 
-- **Release 与上线**：上游 PR #45 合并为 `0bbda1192`（next/ CI 全过；旧版 backend 的 backend-security、shell 两项与 PR #44 一样失败，不涉及 next/），tag `gateway-v0.1.138` 与 `core-v0.1.298` 一起构建（run 44101318342、44101327224），release 环境由我代批（用户在决策卡上同意这次发布），北京时间 22:35:11 发布。网关清单 sha256 `0761e99c…104c`，amd64 二进制 `82baa5c2…51f4`；ovh 从同一提交构建的镜像（`sha256:f2951276…a2f`）里的二进制与之相同。逐个节点手动换：ccp 22:36:26 让出、22:37:03 就绪（`.env.bak-gw137`），ovh 22:37:19 让出、22:37:27 就绪，ec2pool（单节点）22:37:44 重建、22:37:49 就绪。之后 `updater.nodes` 三个节点 0.1.138。
-
 - **预检跳过停用节点**：手动停用的节点（例如两节点集群改成单节点后留下的那一台）不再列入核心升级计划，此前它会进入计划并让计划在它的第一步暂停（`planned node is disabled`）。没有任何启用节点时预检报 `no_nodes`。
-- **`remove-node` 不再要求 `stopped`**：只要节点已停用且 5 分钟内没有心跳就能删除。`stopped` 只由升级计划的停止步骤写入，手动停容器或停用都不写，所以 ec2pool 的 node-b 这类节点以前删不掉。
+- **`remove-node` 不再要求 `stopped`**：只要节点已停用且 5 分钟内没有心跳就能删除。`stopped` 只由升级计划的停止步骤写入，手动停容器或停用都不写，所以单节点环境的 node-b 这类节点以前删不掉。
 
 ### 核心 0.1.298：codex 登录方式改名为“设备码”和“Codex”、网关托管的核心自动信任内置插件签名密钥（`0bbda1192`，codex 0.1.8；无迁移，滚动）
 
-- **Release**：22:35:59 发布，清单 sha256 `108d2c7d0115cccdb9f83839be85045ea8ca26fedf6a4fbd9e415e8cff2ff9d7`（amd64 bundle `698a2d21…07a4`、arm64 `09059b7a…d1b0`），strategy rolling，schema 仍 `ab35f2f6…187d`。`next/plugins/released.json` 按 `0bbda1192` 重写（codex 0.1.8）。
-- **ovh 集群**：Release 清单与 bundle 核对摘要后导入，预检 rolling-v1、无阻断（expected_revision 564），计划 `1fc58f57c4c85ed5a179e53a4cc10468` 22:38:23→22:39:32（先 ccp 后 ovh），`/readyz` 全程 200。两节点 9 个插件 active、ready，codex 0.1.8；codex 账号类型的认证方式为“设备码”“Codex”（英文 Device Code、Codex）。5xx 0，日志无 ERROR；392 仍是关闭状态，没有动。
-- **ec2pool**（单节点）：计划 `5598fc2899a37cbd5f7212e118ad618d` primary-first-v1 22:40:05→22:40:11，`/readyz` 503 约 4 秒；codex 0.1.8。随后删掉 0.1.297 时在 compose 手动补的 `SUB2API_BUILTIN_TRUST_KEY`，22:40:36 重建 node-a（约 6 秒），日志没有 `unknown signing key`，内置插件照常（这次各内置插件版本都已存在，没有触发新的上传验签）。
-- 回滚：核心回 0.1.297（清单 `64bc544f…c431`），ovh 集群 rolling、ec2pool 主节点优先；插件只升不降，codex 留在 0.1.8；网关回 0.1.137 用各节点 `.env` 备份再让出、重建（ec2pool 回 0.1.297 核心时要把 `SUB2API_BUILTIN_TRUST_KEY` 加回 compose，备份 `compose.yml.bak-with-trustkey`）。
-
-- **网关托管的核心自动信任内置插件签名密钥**：未设 `SUB2API_BUILTIN_TRUST_KEY` 时，核心从内置插件目录的 `builtin/trust.pub` + `trust.keyid`（镜像和 Release 包都带）读取签内置包的密钥并始终信任，镜像入口脚本里同样的推导删除。此前网关托管的核心不走镜像入口脚本，compose 不手动配这个变量就会拒绝 Release 内置包（`unknown signing key sup2api-plugins-2026`），内置插件停在旧版本：ec2pool 升到 0.1.297 时 codex 停在 0.1.6，当时是手动在 compose 里补的变量，升级到本版后可以去掉。
+- **网关托管的核心自动信任内置插件签名密钥**：未设 `SUB2API_BUILTIN_TRUST_KEY` 时，核心从内置插件目录的 `builtin/trust.pub` + `trust.keyid`（镜像和 Release 包都带）读取签内置包的密钥并始终信任，镜像入口脚本里同样的推导删除。此前网关托管的核心不走镜像入口脚本，compose 不手动配这个变量就会拒绝 Release 内置包（`unknown signing key sup2api-plugins-2026`），内置插件停在旧版本：单节点环境升到 0.1.297 时 codex 停在 0.1.6，当时是手动在 compose 里补的变量，升级到本版后可以去掉。
 
 ### 核心 0.1.297：codex 用量窗口以响应头为准、新增 Sign in with Codex、删除 Sign in with ChatGPT（`f40c7831d`，codex 0.1.7；无迁移，滚动）
-
-- **Release**：上游 PR #44 合并为 `f40c7831d`，tag `core-v0.1.297` 自动构建（run 44085237135，用户提前批准，release 环境由我代批），北京时间 20:59:56 发布。清单 sha256 `64bc544f5b13d683d4565cb4fb5a0fefc60369ed6f0e434457285e857710c431`（amd64 bundle `7222fad2…bfa5`、arm64 `f3f4441a…a09b`），strategy rolling，schema 仍 `ab35f2f6…187d`。`next/plugins/released.json` 按 `f40c7831d` 的插件重写（codex 0.1.7 等）。
-- **ovh 集群**：Release 清单与 bundle 核对摘要后放进 ovh 发布目录导入，预检 rolling-v1、无阻断（expected_revision 562），计划 `d3602f6e87e5df4a901786b57ab988e0` 21:02:05→21:03:14（先 ccp 后 ovh），`/readyz` 全程 200；两节点 9 个插件 active、ready，codex 0.1.7，账号类型只剩 `codex_device`、`codex_oauth`；集群上没有 codex 账号，被动用量快照未实测。392 仍是关闭状态，没有动。
-- **ec2pool**（单节点）：20:40:17 经控制台接口软删除 `chatgpt_siwc` 账号 id 1（`gpt-plus-1117-01`，用户要求不保留）。预检发现计划仍含已停用的 node-b（网关 0.1.137 会把停用节点放进计划，见网关 0.1.138），经用户同意把 `updater.nodes` 里 node-b 一行改为 `stopped=true` 后 `remove-node`，再预检只剩 node-a；计划 `64d9594ce44007181b36ac7dafa1749c` primary-first-v1 21:16:24→21:16:30，`/readyz` 503 约 4 秒。内置插件随后因 `unknown signing key "sup2api-plugins-2026"` 没有升级（网关托管时没人设 `SUB2API_BUILTIN_TRUST_KEY`，见核心 0.1.298），在 `/opt/sup2api-gw/compose.yml` 补上该变量重建 node-a（21:17:45，约 5 秒）后 codex 升到 0.1.7、`chatgpt_siwc` 类型消失。详见 [ec2pool 部署记录](next/deploy/gateway/ec2pool/README.md)。
-- 回滚：核心回 0.1.295（ovh 集群，清单 `b62f6c8b…0721`）或 0.1.296（ec2pool，`9fbbdae1…cf90`），rolling / 主节点优先计划；插件只升不降，codex 留在 0.1.7。
 
 - **升级前**：每个集群先在控制台删除已有的 Sign in with ChatGPT 账号（类型 `chatgpt_siwc`），新版不再认识这个类型。
 - **额度响应头可按窗口时长命名**（CONTRACTS §105）：manifest `quota.headers[].windowMinutes` 指向携带窗口分钟数的响应头，窗口名按时长生成（300 → `5h`、10080 → `7d`），供 codex 每次响应按 `x-codex-*` 头更新用量窗口。
@@ -2440,20 +1903,12 @@
 
 ### 核心 0.1.296：codex/OpenAI 流式应答正确计费、OpenAI 端点可不带 `/v1`、新模型列表（`cf4718dcb`，codex 0.1.6、openai 0.4.2；无迁移，滚动）
 
-- **Release**：上游 PR #43 合并为 `cf4718dcb`（代码在 `179142ae6` 已同步），tag `core-v0.1.296` 推送后自动构建（run 44070757390，用户提前批准，release 环境由我代批），北京时间 19:25:10 发布。清单 sha256 `9fbbdae1f86286fa0b72498f74fb61352403805bc9d7ce4aa46d2f13bc7bcf90`（amd64 bundle `5a59c505…2777`、arm64 `b9a5aea7…cac4`），strategy rolling，schema 仍 `ab35f2f6…187d`。
-- **ec2pool 上线**（用户要求把 ec2pool 改成网关托管的 docker compose）：原来是非托管的 `deploy/single`（`/opt/sup2api`，app、app-2 两个核心，已跑 `179142ae6`），改为 `/opt/sup2api-gw` 的网关集群（网关 0.1.137，沿用原来的 PostgreSQL、Valkey 与开发插件市场；先按两节点同机运行，随后按用户要求改为单节点 node-a），以 Release 0.1.296 为基线 `init`。19:25:47 停旧 app、app-2，复制 11 个插件包到 node-a 的 `plugin-blobs/`，19:26:05 node-a 就绪、19:26:09 node-b 就绪；入口 `127.0.0.1:18080` 不变，宿主机 Caddy 没改。6 个启用插件两节点 active、ready。详见 [ec2pool 部署记录](next/deploy/gateway/ec2pool/README.md)。
-- **ovh 集群（ovh + clicodeplus）仍是核心 0.1.295、网关 0.1.137，没有装 0.1.296**（要装时可在控制台一键更新或按部署记录手动）。
-
-- **修复：Sign in with ChatGPT 账号的流式请求不计费**（用户 11-17 报告，ec2pool 实测）：上游对 `stream:true` 返回 SSE 正文却标 `Content-Type: application/json`，网关按 JSON 处理，token、首字时间都记 0、计费状态 `free`，而且整段缓冲到结束才发给客户端。现在流式请求的 2xx 应答若正文以 SSE 字段开头就按事件流转发与计量（CONTRACTS §104.1）。已有的 0 token 记录不会补算。
+- **修复：Sign in with ChatGPT 账号的流式请求不计费**（用户 11-17 报告，单节点环境实测）：上游对 `stream:true` 返回 SSE 正文却标 `Content-Type: application/json`，网关按 JSON 处理，token、首字时间都记 0、计费状态 `free`，而且整段缓冲到结束才发给客户端。现在流式请求的 2xx 应答若正文以 SSE 字段开头就按事件流转发与计量（CONTRACTS §104.1）。已有的 0 token 记录不会补算。
 - **OpenAI Responses 缓存写入**：`input_tokens_details.cache_write_tokens` 计为缓存写入，按价格的 `cc` 计；价格没有 `cc` 的模型仍按输入价计（`inclusive` 语义下未计价的缓存写入留在输入里，CONTRACTS §104.3）。TPM 与实时 token 统计不含缓存写入，OpenAI 请求的这两个数会比以前略小。
 - **OpenAI 端点不带 `/v1`**：`POST /responses`、`/chat/completions`、`/embeddings` 与 WebSocket `GET /responses` 自动按 `/v1/...` 处理，适配 base URL 没写 `/v1` 的客户端；只对 openai 平台（CONTRACTS §104.2）。
 - **openai 0.4.2**：API Key 账号默认模型补上上述 8 个新模型。
 
 ### 网关 0.1.137：删除只给网关 0.1.135 留的 `signed_manifest` 列（首个由 GitHub Actions 发布的网关，`3c8cbbda9`）
-
-- **Release**：上游 PR #41（`eec4bb0d3`）、#42（`3c8cbbda9`，修两个门禁测试）合并后，在 `3c8cbbda9` 打 tag：`gateway-v0.1.137`（run 44054676233）与 `core-v0.1.295`（手动 run 44054717060，`schema_before` = 线上 0.1.294 的 `ab35f2f6…187d`），release 环境由用户批准，北京时间 17:44:50、17:45:15 发布。网关清单 sha256 `383be985…08e7`（amd64 二进制 `fc74f2f2…2618`），核心清单 sha256 `b62f6c8b04628ff00a155506737ce5103a7ff8b3d5f555222b224636a3720721`（amd64、arm64 两个 bundle）。第一次门禁失败（growth `TestManifestValid`、网关 handoff 测试用了 runner 上改名后拒跑的 `echo`），修好后删掉两个 tag 重打。
-- **上线（用户要求逐个节点手动处理，没有用一键更新）**：网关镜像 0.1.137 在 ovh 从 `3c8cbbda9` 构建，二进制 sha256 与 Release 的 `fc74f2f2…2618` 一致；ccp 18:23:27 让出、18:24:05 就绪，ovh 18:24:21 让出、18:24:30 就绪（`.env.bak-gw136`），`signed_manifest` 列随后删除。核心用 Release 的清单与 bundle（摘要核对）放到 ovh 的发布目录导入，预检 rolling-v1、无阻断（expected_revision 560），计划 `4d9d574cffbb3aa86a3f7238c1f80b2e` 18:25:31→18:26:37 completed（先 ccp 后 ovh），`/readyz` 全程 200；9 个插件两节点 active、ready、restarts 0；之后在线检测两条线都没有更新。392 仍是管理员关闭状态，没有动；期间没有请求，5xx 0。
-- 回滚：核心用 0.1.294 清单 `013a7736…` 建 rolling 计划；网关把 `.env` 换回 `.env.bak-gw136` 后让出、重建（0.1.136 不读 `signed_manifest`）。ec2pool（非托管单机）没有动。
 
 - 两个节点都已运行不验签的网关 0.1.136，`updater.releases.signed_manifest` 不再有人读，网关启动时删除它，同时删掉 0.1.136 里把签名发布记录转成清单原文的一次性转换（线上已转换过）。还在 0.1.135 或更早的网关要先手动换到 0.1.136，再一键更新。
 - 这是第一个由 GitHub Actions 按 tag `gateway-v0.1.137` 构建、发在 Sub2API-Devs/sup2api Release 上的网关，线上可以在控制台“系统设置→在线更新”一键滚动更新。
@@ -2464,20 +1919,14 @@
 
 ### 核心 0.1.294：角色复制改为“合并”和“覆盖”（`1ca4d32de`，滚动，无迁移；只改控制台，网关保持 0.1.136，内置插件与 0.1.293 相同）
 
-- **上线**：北京时间 16:22:48–16:23:54，计划 `8c9ca53ba5fb7a415d37bc913003ed64` rolling-v1 completed（清单 `013a7736…b918`，不签名，由网关 0.1.136 的 sub2api-release 生成），`/readyz`（ovh 3130 与 api.prophey.ai）全程 200。new-api 渠道 392 维持管理员 15:43:47 手动关闭的状态，没有动；不备份数据库。392 关着，15:52 之后没有请求，5xx 为 0；两节点日志 0 个 ERROR。核验：两节点核心 0.1.294；控制台 `/roles` 与其静态资源 200。**回滚**：用 0.1.293 清单 `cd41acb0…096b` 建 rolling 计划（schema 相同）。
 - 用户 11-17 要求：“从角色复制”只保留两种方式，**合并**（保留现在的勾选，再把对方有的加进来）和**覆盖**（勾选变成跟对方一模一样），去掉交集；文案改得口语一些。覆盖时当前角色已经蕴含的来源范围直接取，可以收窄；来源里操作者不能授出的、关键权限和已移除的权限照旧不勾、在编辑器里列出，当前被它们蕴含的较窄范围保留。
 - 角色页保存（权限或可分配清单）被“上级会管不了下级”（`owner_cannot_manage`，0.1.292）拒绝时，原因留在编辑器提示里并写出是哪个用户（#id），不再只弹一条很快消失的提示（CONTRACTS §103.3）。规则见 CONTRACTS“角色页从角色复制”。
 
 ### 网关 0.1.136（核心随 0.1.293，`eaf21e48`）：发布清单不再签名，只校验摘要（无核心迁移，滚动；网关手动换镜像）
 
-- **上线**：北京时间 16:07:58–16:10:42。先手动换网关 0.1.136（镜像 `0e1cc8f9…`）：ccp 16:07:58 让出、16:08:01 排空、16:08:36 就绪；ovh 16:08:49 让出、16:08:58 就绪。新网关启动时 `updater.releases.manifest` 转成 `bytea`，已有发布的摘要与原文 sha256 一致，基线 0.1.292（`54bc00a9…`）照常。两节点都是 0.1.136 后用新网关导入不签名清单 `cd41acb0068c0588bf566c470a0775d1d5def9b8be6e85627fdf5855dae8096b`（预检 rolling-v1、无阻断，expected_revision 556），计划 `c72a712f4433b33b07698fc4aadc42f7` rolling-v1 completed（16:09:34→16:10:42，先 ccp 后 ovh），`/readyz`（ovh 3130 与 api.prophey.ai）全程 200。内置插件与 0.1.292 相同，9 个插件两节点 active、ready、restarts 0。
-- 渠道与备份：没有关 392，也没有备份数据库。392 在发布前（15:43:47）已被人工关闭（`manual operation`），之前 15:10 起账号 126、127 有成批 502（upstream request failed），与本次发布无关；发布期间 sup2api 没有请求，5xx 0。
-- 核验：`GET /system/update-check` 两条线带 `reason_code: no_release`，控制台“设置 → 在线更新”显示中文原因；节点页两节点核心 0.1.293、网关 0.1.136；两节点日志无 ERROR。
-- 回滚：核心用 0.1.292 清单 `54bc00a9…a682` 建 rolling 计划（schema 相同）。基线已换成不签名的 0.1.293，网关不能再回到 0.1.135；网关出问题修复前进（之后可一键更新）。部署细节见 [OVH 部署记录](next/deploy/gateway/ovh/README.md)。
-
-- **发布清单不再签名，只校验摘要**（用户决定；网关二进制、发布工具与流水线变更，随下一个网关版本生效；CONTRACTS §33、§102.10）：核心与网关清单以普通 JSON 发布，发布摘要是清单原文的 sha256，离线导入（`import -manifest`）用同一格式。网关信任配置的更新源（HTTPS 访问的 GitHub 仓库或配置的 HTTPS 地址；离线导入是 `release_origin`），清单和每个安装物按摘要与大小校验：防得住下载途中或镜像上的损坏与替换，防不住仓库、账号或来源本身被攻破。删除签名信封 `rc.SignedManifest` 与验签、网关配置 `trusted_keys`（写了也不读）、内置公钥目录 `release/trusted/`（含 `sup2api-ovh-2026`）、`sub2api-release keygen` 与 `--key`/`--key-id`；流水线的 `sign` 任务改名 `package`，不再需要 `SUB2API_RELEASE_SIGNING_KEY`、`SUB2API_RELEASE_KEY_ID`（可从环境 `release` 删除）。内置插件包仍用插件密钥签名，核心线仍要 `SUB2API_PLUGIN_SIGNING_KEY`、`SUB2API_PLUGIN_KEY_ID`：内置包导入集群插件库后，各节点（包括回滚到的旧核心）加载时重新验签，信任级别也来自签名。控制台的更新源说明改为“只填信任的仓库或地址”，不再提签名。
+- **发布清单不再签名，只校验摘要**（用户决定；网关二进制、发布工具与流水线变更，随下一个网关版本生效；CONTRACTS §33、§102.10）：核心与网关清单以普通 JSON 发布，发布摘要是清单原文的 sha256，离线导入（`import -manifest`）用同一格式。网关信任配置的更新源（HTTPS 访问的 GitHub 仓库或配置的 HTTPS 地址；离线导入是 `release_origin`），清单和每个安装物按摘要与大小校验：防得住下载途中或镜像上的损坏与替换，防不住仓库、账号或来源本身被攻破。删除签名信封 `rc.SignedManifest` 与验签、网关配置 `trusted_keys`（写了也不读）、内置公钥目录 `release/trusted/`（含 `旧发布公钥`）、`sub2api-release keygen` 与 `--key`/`--key-id`；流水线的 `sign` 任务改名 `package`，不再需要 `SUB2API_RELEASE_SIGNING_KEY`、`SUB2API_RELEASE_KEY_ID`（可从环境 `release` 删除）。内置插件包仍用插件密钥签名，核心线仍要 `SUB2API_PLUGIN_SIGNING_KEY`、`SUB2API_PLUGIN_KEY_ID`：内置包导入集群插件库后，各节点（包括回滚到的旧核心）加载时重新验签，信任级别也来自签名。控制台的更新源说明改为“只填信任的仓库或地址”，不再提签名。
 - **网关 schema**：`updater.releases.manifest` 由 `jsonb` 改成清单原文（`bytea`），只转换一次：已登记的签名发布取信封里的 payload（当初算摘要的那份字节），所有摘要不变，线上基线核心 0.1.292（`54bc00a9…a682`）照常作为基线。`signed_manifest` 改为可空、不再读写，只留给 0.1.135 在换网关期间或回滚后启动以前登记的发布；全部节点换上新网关后，下一个网关版本删除它。
-- **从网关 0.1.135 过渡**：0.1.135 只认签名清单，装不了不签名的发布（核心一键更新也由网关校验，同样装不了），所以第一个不验签的网关要手动换镜像：先从节点 ccp、再主节点 ovh，每个节点先 `sub2api-gateway yield`，等 `/readyz` 503 且在途请求为 0 再重建容器（与 0.1.135 上线时相同）。新网关启动时转换 schema；之后核心与网关都能一键更新。新旧网关混跑期间两边都不要导入或应用更新：新网关导入的发布不带签名，0.1.135 读到这样的行会报错（发布列表整体 500）；0.1.135 导入的行按它重新序列化的字节存，与摘要对不上，新网关装不了，只能手动删行。网关回滚到 0.1.135 只在基线还是签名发布（如 0.1.292）时可行，回滚后发布列表因不签名的行报错；基线换成不签名的核心（0.1.293）之后就不能再回到 0.1.135，只能修复前进。节点本地 `manifests/<digest>` 里旧的签名信封会被新网关的清理当成空清单，上一版的 bundle 会被删掉，回滚核心时重新下载。
+- **从网关 0.1.135 过渡**：0.1.135 只认签名清单，装不了不签名的发布（核心一键更新也由网关校验，同样装不了），所以第一个不验签的网关要手动换镜像：先从节点、再主节点，每个节点先 `sub2api-gateway yield`，等 `/readyz` 503 且在途请求为 0 再重建容器（与 0.1.135 上线时相同）。新网关启动时转换 schema；之后核心与网关都能一键更新。新旧网关混跑期间两边都不要导入或应用更新：新网关导入的发布不带签名，0.1.135 读到这样的行会报错（发布列表整体 500）；0.1.135 导入的行按它重新序列化的字节存，与摘要对不上，新网关装不了，只能手动删行。网关回滚到 0.1.135 只在基线还是签名发布（如 0.1.292）时可行，回滚后发布列表因不签名的行报错；基线换成不签名的核心（0.1.293）之后就不能再回到 0.1.135，只能修复前进。节点本地 `manifests/<digest>` 里旧的签名信封会被新网关的清理当成空清单，上一版的 bundle 会被删掉，回滚核心时重新下载。
 - 网关 0.1.136 同时带上 0.1.292 已写的检测原因代码 `reason_code`（控制台按代码显示中文/英文原因）。
 
 ### 核心 0.1.293：角色从其他角色复制授权（`eaf21e48`，只改控制台，无迁移，滚动；与网关 0.1.136 同批上线）
@@ -2486,7 +1935,6 @@
 
 ### 核心 0.1.292：代理供应商、team 范围、账号所属（`e3f5d36aa`，迁移 0103，primary-first 停服；网关保持 0.1.135，内置插件与 0.1.291 相同）
 
-- **上线**：北京时间 15:09:58–15:11:03，计划 `09029830db9caf041b0e90f3e5917920` primary-first-v1 completed（清单 `54bc00a9…a682`，maintenance）；**停服约 10 秒**（`/readyz` 503：api.prophey.ai 15:10:12.9→15:10:23.0，ovh 3130 15:10:12.7→15:10:22.7）；迁移 0103 于 15:10:17 应用，schema `d78ba831…333c` → `ab35f2f6…187d`。new-api 渠道 392 没有关（用户在决策卡上选“发布，不关 392”），不备份数据库。升级前预检 ①②③ 都干净：没有 key 为 `supplier_agent` 的自定义角色，没有能分配供应商的自定义角色，user、supplier 的核心授予与默认值相同（supplier 由升级补上 `usage:account:read:own`）。5xx：发布前 14:40–15:09:58 共 2496 次 0 个，计划期间 42 次 0 个（15 个 499 是停服时客户端断开），之后 0 个。核验：两节点核心 0.1.292；`schema_migrations` 有 `0103_user_owner.sql`；内置角色 `supplier_agent` 已建（20 条核心授予，含 `account:read:team`、`usage:account:read:team`、`user:read/create/update:team`）；129 个账号的 `owner_id` 全部回填（空值 0，`created_by` 本来就没有空的）；9 个内置插件不变。**回滚**：不能回退（网关拒绝跨 schema，0.1.291 也拒绝带 0103 记录的库），线上出问题修复前进。
 契约见 CONTRACTS §103。
 
 - **账号所属**：账号新增“所属”（`accounts.owner_id`），表示账号属于哪个用户。新建时就是创建者，管理员可以用 `PUT /accounts/:id/owner` 改成别的用户（新权限 `account:owner:update`，admin 自动获得，operator、供应商没有；审计 `account.owner`）。“创建者”只记录谁建的，不再决定归属：供应商的“自己的账号”、账号列表“只看我的”、管理员停用锁定、插件账号路由都改按所属判断，管理员把账号改给别人后，原创建者就看不到、改不了它。账号 JSON 加 `owner_id`、`owner_email`，列表可按 `owner_id=` 筛选。代理不变，仍按创建者。
@@ -2503,21 +1951,15 @@
 
 **迁移 0103**（`0103_user_owner.sql`，可重跑，只加列、约束和索引）：`users.owner_id`（外键、不能指向自己、部分索引）、`users.owner_path`（`bigint[] NOT NULL DEFAULT '{}'`，按 `owner_id` 递归算出已有行的路径，只改不同的行，重跑结果相同；最后一个必须等于 `owner_id` 的约束；GIN 索引）与 `accounts.owner_id`（外键、部分索引），`accounts.owner_id` 按 `created_by` 回填，重跑只补仍为空的行，不改已改过的所属。
 
-**发布**：核心 0.1.292 带迁移 0103，走 `primary-first-v1`：旧核心建账号不写 `owner_id`，迁移之后不能再有旧核心建账号，所以不用滚动升级。0103 只加列、约束、索引，算出用户的上级路径（线上还没有上级，全是空路径）并回填 `accounts.owner_id = created_by`（只填空的，重跑不改已改过的所属，也不改账号的其他列和额度快照）；5 万用户、2 万账号的合成库上整个迁移约 0.36 秒（几乎都是回填），用户路径的计算、约束与 GIN 索引在 5 万用户上另加约 0.06 秒，已迁移的库重跑约 10 毫秒。**升级前预检**（在主库上执行，任何一项有结果先处理再建升级计划）：① `SELECT id, key FROM roles WHERE key = 'supplier_agent' AND NOT builtin;` 有行时，新核心在迁移之后启动同步失败（`builtinKeyConflict`，日志给出改名 SQL），主节点起不来、集群停在维护：先在线上改名，`BEGIN; UPDATE authz_meta SET version = version + 1, policy_version = policy_version + 1 WHERE id = 1; UPDATE casbin_rule SET v0 = 'r:supplier_agent_custom' WHERE ptype = 'p' AND v0 = 'r:supplier_agent'; UPDATE casbin_rule SET v1 = 'r:supplier_agent_custom' WHERE ptype = 'g' AND v1 = 'r:supplier_agent'; UPDATE roles SET key = 'supplier_agent_custom' WHERE id = <id>; COMMIT;`（授予与持有者跟着走；已经卡在维护时同样改名后 `sub2api-gateway resume`）；② `SELECT r.key FROM roles r JOIN role_assignable_roles ra ON ra.role_id = r.id JOIN roles s ON s.id = ra.assignable_role_id WHERE s.key = 'supplier' AND NOT r.builtin;` 列出能分配供应商的自定义角色：升级后 supplier 多了 `usage:account:read:own`（`rev` 2），持有这些角色的人自己没有它就不能再分配、管理供应商（`within`），要给该角色加 `usage:account:read:own`（admin、operator 已自带）；③ user、supplier 角色的核心授予与默认值不同时：supplier 有人持有，升级时补回缺少的全部默认权限（包括管理员删掉的，审计 `authz.sync.grant` `defaults_rev = 2`），多出的授予保留；代理供应商的核心权限按代码默认值，持有者的授予超出它（user、supplier 多出的权限或别的角色）时代理管不了这些用户（403 `missing`），需要时给 supplier_agent 加上同样的权限。**回退**：托管部署不能经升级计划回到 0.1.291（网关拒绝跨 schema），0.1.291 核心也拒绝带 0103 记录的库（`database includes migrations unknown to this core`），线上出问题修复前进。非托管部署实测 0.1.291 能在迁移过 0103 的库上照常运行（新列可空或有默认值，旧核心建用户不碰上级，按 `created_by` 判断，改过所属的账号回到创建者名下）；这期间旧核心新建的账号 `owner_id` 为空，再升到 0.1.292 前删掉 `schema_migrations` 里的 `0103_user_owner.sql`，启动时重跑 0103 补上。
-
 ### 核心 0.1.291 + 网关 0.1.135：删除为网关 0.1.133 与回退到 0.1.288 保留的代码，修正升级预检误报（`a0eac3c38`，滚动；无核心迁移，内置插件与 0.1.290 相同）
 
 0.1.290 已在所有节点上线（核心 0.1.290、网关外壳 0.1.134），升级前的备份已删除，不能再回到 0.1.288。按“迁移完成后不留兼容代码”，删除只为外壳 0.1.133、核心 0.1.288 和这次回退保留的部分（CONTRACTS §101.3）。
 
-- **上线**：北京时间 03:55:33–03:58:27。核心：计划 `8041bf318cb8884029391dee3061d87f` rolling-v1 completed（清单 `5a0fff61…3824`，03:55:33→03:56:41，先 ccp 后 ovh），`/readyz`（ovh 3130 与 api.prophey.ai）全程 200。网关：镜像 `sup2api-gateway:0.1.135` 逐个节点手动更换（先从节点 ccp 03:57:15–03:57:53，再主节点 ovh 03:58:10–03:58:27），每个节点先 `sub2api-gateway yield` 等 `/readyz` 503 且在途请求为 0 再重建容器；两节点 `updater.nodes.gateway_version` = 0.1.135、`self_update` = true。
-- new-api 渠道 392 没有关（滚动发布，用户 11-12 要求）；不备份数据库。03:30–04:08 的请求 5xx 为 0（发布前 243 次、滚动与换网关期间 17 次、之后到 04:08 共 45 次）。
 - 首次更新检测（03:59:27，默认来源 GitHub `Sub2API-Devs/sup2api`）两条线都返回“the update source has no stable core/gateway release”：还没有 `core-v*`、`gateway-v*` Release，节点也没有发布流水线的公钥，属预期。
-- 回滚：核心用 0.1.290 清单 `8823ac9e…bb32` 建 rolling 计划（schema 相同）；网关把节点 `.env` 的 `GATEWAY_IMAGE` 改回 `sup2api-gateway:0.1.134` 后同样先让出再重建（0.1.134 启动时把空的 `cpu_percent` 列加回来，不影响服务）。部署细节见 [OVH 部署记录](next/deploy/gateway/ovh/README.md)。
 
 - **托管核心必须有管理 socket 令牌**：`SUB2API_MANAGED=true` 时没有 `SUB2API_UPDATER_TOKEN_FILE`、文件读不到或内容不是 64 位十六进制，核心启动失败；转发升级接口与插件包读写总是带令牌，不再有“没有令牌就不带”的分支。非托管核心既不读这个变量也不读 `UPDATER_SOCKET`：升级接口返回 503 `updater_unavailable`，插件包存本地目录。线上的外壳 0.1.134（以及之前的 0.1.133）总是传这个变量并在启动核心前写好令牌文件，不需要改配置。
 - **核心不再声明 `drain.graceful`**：`runtimecontract.Hello` 去掉 `capabilities` 与 `CapabilityGracefulDrain`，只有外壳 0.1.133 看它。`DrainRequest.graceful` 照旧：外壳 0.1.134 起按需要发送，核心照样让在途请求跑完。
 - **网关外壳 schema 删除 `updater.nodes.cpu_percent`**（`DROP COLUMN IF EXISTS`）：只有外壳 0.1.133 读写这一列，0.1.134 不读。外壳启动核心时总是传令牌文件路径，不再判断它是否为空。
-- **删除 0.1.290 的发布与回退手册**：`next/deploy/rollback/0.1.290-release.md`、`0.1.290-casbin-down.md/.sql`、`0.1.290-session-down.md`、`0.1.290-effective-permissions.sql` 只服务那次已完成的单向升级，删除（原文用 `git show 91e0c26bc:next/deploy/rollback/<文件名>` 读取）；只为它们存在的测试 `TestEffectivePermissionsScript`、`TestCasbinRuleOneWay` 与从 0.1.288 升级的 `TestManagedUpgradeFromProductionResumesWithTheSamePermit` 一并删除，后者固定的线上 schema 契约改为 0.1.290 的（迁移到 0102，`d78ba831…333c`，`TestReleasedMigrationsKeepTheProductionSchema`）。回到 0.1.285 的 `0.1.286-authz-down.md/.sql` 与 `TestAuthzHardeningRollback` 同样不再适用，一并删除，`next/deploy/rollback/` 现在为空（下一次单向发布再建）。已应用的迁移 0097、0098、0100–0102 的注释里仍写着这些文件名（迁移文件不能再改）。
 - `next/deploy/gateway/.env.example` 去掉外壳 0.1.134 起不再读取的 `SUB2API_ALLOW_TOKENLESS_MANAGEMENT`。
 - **rolling-v1 不再检查节点的 `rolling` 标记**（网关）：外壳 0.1.133 起都登记 `rolling=true`，资格只看签名策略、schema 不变与至少两个节点在服务。0.1.135 照常写 true、不再读；列保留，换外壳期间的 0.1.134 协调者还读它。
 - **升级预检不再把刚启动的托管核心当成未托管**（网关）：预检、回退到基线和迁移屏障共用的“未托管核心”检查用心跳缓存的节点目录核对 Redis 里的核心登记，而这份快照早于本节点这次心跳写入的新 `core_boot_id`，核心重启后可能要再过一个心跳才不误报 `unmanaged or unrecognized active core`。改为从 PG 读启用节点的 `core_boot_id`；核心在 Redis 登记后、外壳下一次心跳前仍会被报出，误报不超过一个心跳（外壳 0.1.132 起有这个问题）。
@@ -2528,22 +1970,11 @@
   - 网关 schema（启动时幂等追加，无核心迁移）：`updater.clusters` 加检测开关（默认打开）、来源类型、URL、加密密钥列，原来表示“关闭”的空 `update_repository` 改成默认仓库，所以换上本版网关后所有集群都开始检测，不想检测要在设置里关掉；新表 `updater.update_checks`；`updater.nodes` 加 `gateway_version`、`self_update`；`updater.releases` 加 `line`、`source_assets`、`source_locator`：下载时按导入时的来源定位校验，开关检测、重存令牌不影响进行中的计划，改了仓库或 URL 后之前导入的发布要重新一键更新。
   - 网关：新子命令 `sub2api-gateway version`；新配置 `allow_private_update_sources`（`url` 来源允许内网地址）；已安装的网关放在 `<root>/gateway/<版本>/`，`<root>/gateway/current` 指定启动哪一版（换了更新的镜像时镜像自带的版本优先，只记 INFO）。第一次换上本版网关仍按镜像手动换；之后各节点都报告版本并能自更新时才出现网关的一键更新。`release_origin` 与 `import -manifest` 保留给离线发布。
 
-**发布**：两条线互不依赖，顺序不限。核心 0.1.291 没有迁移，可以在外壳 0.1.134 下走 `rolling-v1`；外壳 0.1.134 照常发 `graceful`、传令牌文件。网关 0.1.135 按部署记录逐个节点更换，它照常驱动核心 0.1.290（外壳不检查 `capabilities`，多出的字段忽略）；换外壳期间 0.1.134 重启时会把空的 `cpu_percent` 加回来，之后的 0.1.135 启动时再删掉，都不影响服务。
-
 ### 核心 0.1.290 + 插件 + 网关 0.1.134：插件权限声明、Casbin 权限存储、Valkey 控制台会话、GORM、删除 CCGateway（`e3906cc68`，迁移 0099–0102，单向，停服发布，所有人重新登录）
-
-- **上线**：北京时间 00:25:42–00:26:44，计划 `c50106034b2ed8086cdecf03deb4e6a4` primary-first-v1 completed（清单 `8823ac9e…bb32`）；**停服约 9 秒**（`/readyz` 503：api.prophey.ai 00:25:58.3→00:26:07.3，ovh 3130 00:25:58.2→00:26:08.2）；迁移 0099–0102 于 00:26:02 应用（连接池打开到 schema 校验通过约 0.35 秒）。内置插件 00:27:18 全部升到新版本（见下文“插件版本”）。之后两节点换上网关外壳 0.1.134（ccp 00:28:06–00:28:42，ovh 00:29:00–00:29:09），compose 去掉 `SUB2API_JWT_SECRET`。
-- **渠道与备份**：用户选择“先关 392，切完恢复”：new-api 渠道 392 00:18:04 在控制台关闭，00:30:10 恢复；关闭期间 sup2api 无流量。用户选择“备份一次，确认后删”：00:24:20–00:25:27 在 ovh 全库 `pg_dump`（含 events，497 MB），确认发布无误后删除。
-- **核验**：有效权限升级前后逐行相同（82 行）；casbin `p` 103、`g` 10，超管 1 个；JWT 三张表、CCGateway 的表和插件行已删除（ccgateway 记入 `plugin_key_retirements`，104 个已软删除账号与 46388 条使用记录保留）；失败策略 revision 6→7，去掉 8 个只有 CCGateway 会回的关键词；超管登录拿到 `s2s_` 令牌、没有 refresh token，`POST /auth/refresh` 404，登出后 401；00:30:10 起 5xx 只有 1 次上游 529。
-- 发布前在 11-16 22:10 的生产副本上完整演练（迁移 0.8 秒、0102 重跑不变、全套冒烟通过）。部署细节见 OVH 部署记录。
 
 一个发布单元，从线上 0.1.288（schema 0098）直接升级，四个迁移在同一次升级里依次执行。插件权限这部分开发时按 0.1.289 规划，**0.1.289 没有单独发布**。全部内置插件的 `hostCompat` 都是 `>=0.1.290 <0.2.0`；清单检查不再按用到的功能核对 `hostCompat`/`hostUICompat` 的核心下限，SDK 也不再为旧核心降级或报 `Unimplemented`（0.1.290 之前的核心不会与它同时运行）。步骤见当时的发布手册（已删除，`git show 91e0c26bc:next/deploy/rollback/0.1.290-release.md`）。
 
-**发布**：单向，停服。发布前在生产副本上演练，用当时的 `0.1.290-effective-permissions.sql`（已删除，`git show 91e0c26bc:next/deploy/rollback/0.1.290-effective-permissions.sql`）逐个用户比较升级前后的有效权限，结果必须完全相同。托管部署在建升级计划**之前**备份整个数据库，然后建 `primary-first-v1` 计划：各从节点先把入口转发到主节点再停掉核心，主节点最后进入维护（停服从这里开始）、停掉旧核心，带迁移许可启动新版本，执行 0099–0102 并恢复服务（停服到这里结束），最后从节点启动新版本。计划从停从节点到迁移之间不停顿，备份之后、维护开始之前的写入在回退时会丢失。非托管部署先停掉全部节点（顺序不限），再备份，然后启动一个节点执行迁移，再启动其余节点。上一版签发的登录全部作废，所有人重新登录。事务级 advisory 锁的 id 全部换了（见下文“数据库访问改用 GORM”），新旧核心同时运行时彼此不互斥，所以只能停服升级：0.1.288 与 0.1.290 的核心任何时候都不能同时连着同一个库。
-
 **升级停在中途**（例如 0100 因为多个超管被拒，此时 0099 已提交）：托管部署里 0.1.288 和 0.1.290 都不在这个库上提供服务，集群停在维护状态；按报错修复数据后，用同一个计划继续（`sub2api-gateway resume`），或者从备份恢复。
-
-**回退**：目标是 0.1.288，只能从升级前的备份恢复，升级后的写入全部丢失；Valkey 不用清理。网关外壳也一起回到 0.1.288 时的版本（镜像、compose 和 `.env`，和数据库一起备份）；本次的外壳不能运行 0.1.288，升级计划在原来的外壳下执行，完成后再换外壳。没有反向脚本，也没有运行时开关；网关不允许跨 schema 回退，线上出问题首选修复前进。
 
 #### 插件权限声明与角色分配（迁移 0099）
 
@@ -2628,7 +2059,7 @@
 
 用户决定：CCGateway 插件不再使用，整体删除，代码只留在 Git 历史里（最后的源码 `317b0c331`，例如 `git show 317b0c331:next/plugins/ccgateway/manifest.json`）。契约见 CONTRACTS §101.5。
 
-- **删除的代码**：插件 `plugins/ccgateway`（含 companions：engine、worker、controller-go、guard、contracts、cli-mods、xray-egress，以及 `cli-reverse`）、核心模块 `internal/ccgateway`、`remotedocker`，以及只为它服务的 `helperhistory`（辅助历史）、`providerresources`（文件资源与技能）、`fallbackcredits`（回退额度凭证）和网关里对应的资源引用、辅助历史与回退额度处理；控制台的 CCGateway 页面，账号编辑器里的 Claude Code 授权与重新授权面板、容器语言与时区、特性策略和“自动配置模型”开关，账号列表的“容器已停止”提示，插件账号操作对 CCGateway 回包（`key`、`refreshed`）与原因码的专门处理（现在统一提示“已完成”或错误信息）；镜像构建脚本 `build-ccgateway-images.sh`、工作流 `ccgateway-images.yml`、构建参数 `REQUIRE_CCGATEWAY_IMAGES`、`sub2api-plugin pack --images`；`deploy/gateway/ovh` 的 `verify-ccgateway.py`、`verify-account-runtimes.py`；`docs/ccgateway-*`、`docs/CCGATEWAY-*.md` 与它专用的审计记录；只给它的 `-infinity` 时间列用的 `store.InfTime`。上游响应头的转发白名单是通用行为，保留为 `core.ProviderHeaders`。
+- **删除的代码**：插件 `plugins/ccgateway`（含 companions：engine、worker、controller-go、guard、contracts、cli-mods、xray-egress，以及 `cli-reverse`）、核心模块 `internal/ccgateway`、`remotedocker`，以及只为它服务的 `helperhistory`（辅助历史）、`providerresources`（文件资源与技能）、`fallbackcredits`（回退额度凭证）和网关里对应的资源引用、辅助历史与回退额度处理；控制台的 CCGateway 页面，账号编辑器里的 Claude Code 授权与重新授权面板、容器语言与时区、特性策略和“自动配置模型”开关，账号列表的“容器已停止”提示，插件账号操作对 CCGateway 回包（`key`、`refreshed`）与原因码的专门处理（现在统一提示“已完成”或错误信息）；镜像构建脚本 `build-ccgateway-images.sh`、工作流 `ccgateway-images.yml`、构建参数 `REQUIRE_CCGATEWAY_IMAGES`、`sub2api-plugin pack --images`；线上部署目录的 `verify-ccgateway.py`、`verify-account-runtimes.py`；`docs/ccgateway-*`、`docs/CCGATEWAY-*.md` 与它专用的审计记录；只给它的 `-infinity` 时间列用的 `store.InfTime`。上游响应头的转发白名单是通用行为，保留为 `core.ProviderHeaders`。
 - **账号生命周期契约一并删除**（CCGateway 是唯一的实现者，CONTRACTS §59、§101.5）：插件 RPC `OnAccountLifecycle` 与 `AccountPatch` 等消息、`pluginsdk.AccountLifecycle`、清单的 `accountTypes[].lifecycle`（账号预备、生命周期动作、删除时保留资源）与 `defaultModelsBySubscription`；账号订阅类型、“自动配置模型”（`auto_models`）、保存前插件改账号与插件只读扩展；额度查询的运行时目标（`runtime_operation`）。清单 `ui.accountActions` 的插件账号操作不受影响。没有插件声明过 `lifecycle`，内置插件不用改。
 - **接口**：`/api/v1/system/ccgateway/*` 全部 404；`POST /accounts` 不再接受 `ccgateway_runtime`、`cc_feature_policy`；账号视图去掉 `runtime_parked`、`cc_feature_policy`、`rate_limit_tier`；使用记录详情去掉 `request_log_account_id`；二次验证去掉 `host.install` 范围、二次验证会话与错误码 `verification_expired`。生命周期部分：`POST /account-types/:plugin_key/:type/preparations`、`GET|POST /account-preparations/:key/:action`、`PUT|DELETE /account-preparations/:key`、`GET /accounts/:id/actions`、`POST /accounts/:id/actions/:plugin_key/:action_id` 404；`POST /accounts` 不再接受 `preparation_key`，`POST`/`PATCH` 不再接受 `auto_models`，删除账号（单个与批量）不再接受 `retain_resources`；账号视图去掉 `subscription_type`、`auto_models`、`lifecycle_sync`、`actions`，账号类型去掉 `lifecycle`、`default_models_by_subscription`；额度查询不再回 409 `runtime_not_ready`；错误码 `too_many_drafts` 删除。
 - **内置插件**：`ccgateway` 不再随镜像内置（线上 0.1.133，已启用）。核心不会再安装或运行它；迁移 0102 删除插件行，所以不会留下从包存储启动的旧版本。
@@ -2642,7 +2073,6 @@
   - **保留**：`plugin_key = 'ccgateway'` 的账号（线上 104 个，都已软删除）及它们的分组关系、使用记录、余额流水和审计日志；插件的执行记录、历史与出口日志（卸载任何插件都保留）。账号在控制台显示为插件已卸载，需要时由管理员删除；使用记录照常读出。
 - **不能再安装**：`ccgateway` 列入已删除插件键，任何来源、任何签名的包都装不上（403 `plugin_key_reserved`）；官方签名的 0.1.133 包的 `hostCompat` 覆盖 0.1.290，没有这一条就能装回来，但核心一侧已经没有它需要的部分。
 - **插件包上限**：从 1 GiB（压缩）/ 2 GiB（解包）降到 64 MiB / 256 MiB（另限 2000 个文件），约为现在最大的内置插件包（moderation，压缩约 16 MiB、解包约 45 MiB）的 4 倍；核心（`SUB2API_PLUGIN_MAX_PACKAGE_BYTES` 的默认值）、网关外壳（`plugin_max_bytes` 的默认值）与打包工具共用 `runtime-contract` 里的同一组常量。包下载、经外壳的传输与外壳从其他节点拉包的超时从 30 分钟降到 10 分钟（`runtime-contract` 的 `PluginPackageTransferTimeout`）。
-- **发布前**：在生产副本上执行发布手册（已删除，`git show 91e0c26bc:next/deploy/rollback/0.1.290-release.md`）的只读核对，记下各项行数。**发布后**（需要用户同意）：停止并删除 ovh 上的 `ccg-controller`、`ccg-guard`、`ccg-state`、`ccg-shared-egress` 容器，步骤同一文件。
 
 #### 删除旧版本兼容
 
@@ -2678,8 +2108,6 @@
 - **Claude 默认 max_tokens 改为可开关的内置参数覆盖**：网关设置的“Claude 默认 max_tokens”从必填、强制生效的 `claude_default_max_tokens` 改为 `claude_max_tokens {enabled, models}`，默认关闭。开启后相当于给每个 Anthropic 账号的调用加一条参数覆盖：请求体没有 `max_tokens` 时按客户端模型取值，否则用 `default`；客户端给了的值不改；账号自己的参数覆盖在它之后执行，可以再改（CONTRACTS §84.1）。关闭时原生 Anthropic 请求原样转发；转换到 Anthropic 的请求因为 `max_tokens` 是协议必填字段，仍按协议补 8192。线上原来没有存过自定义值（一直是默认 8192），所以关闭状态下行为不变。
 - 滚动期间如果在旧核心（0.1.284）的控制台保存网关设置，会丢掉新开关（旧核心不认识 `claude_max_tokens`），属于正常现象；滚动完成后再改即可。
 - 内置插件集合 = 线上正在运行的版本（moderation 0.11.1、dynweight 0.5.7 等），develop 上未发布的 moderation 0.11.2、dynweight 0.5.8 不随本次发布。
-- 北京时间 05:21:39–05:23:39 滚动升级（计划 `db8e5317`，约 120 秒，先 ccp 后 ovh），不停服、没关 new-api 渠道、不备份数据库。
-- 回滚：滚动回 0.1.284（同一 schema），见 OVH 部署记录。
 
 ## 2026-11-13
 
@@ -2689,8 +2117,6 @@
 - **理由上限 500 → 2000 字**：LLM 问题集与 agent 审核员共用 `clipReason`，超出时末尾加“…”。线上近 3 天理由最长 173 字，正常不会截断。
 - **审核范围为空 = 只审输入**：`flows.scope` 为 NULL 或无效值时按 input（system / developer / user 文本、用户图片和文档）执行，缓存指纹随之变化。线上两个流程已在发布前通过管理接口显式设为 input。
 - 封禁列表的原因点击展开全文；兼容下限提到 `hostCompat >=0.1.281`、`hostUICompat ^3.13`（用到 UI 3.13 的单元格展开行）。
-- 北京时间 15:09:32 单独升级插件（rollout 268，约 5 秒，两节点同时切换），不停服、没关渠道、不备份数据库。
-- 回滚：在 `stage/moderation-0.11.1/` 执行 `rollout.py upload-prev` 再 `rollout.py rollback`（回到 0.11.0，无数据变更）。
 
 ### moderation 0.11.0（`509655d10`，只升级插件，核心 0.1.284 不动；插件迁移 0013 删表删列）
 
@@ -2698,8 +2124,6 @@
 - **固定名单只看观察名单**：“只后台审核 / 总是先审”的用户就是观察名单里的锁定条目，直接在观察名单里加锁、解锁；设置里的 `allowlist_user_ids` / `blocklist_user_ids` 删除（首次启动时逐条导入，线上两个名单为空）。
 - **封禁窗口改为秒级**：新键 `ban_window_seconds`，用“数值 + 单位”控件；旧的小时值自动折算。
 - 审核范围“除网关自己的输出外全部”一档不做（需要核心新增响应钩子，改动面大），CONTRACTS 写明理由。
-- 北京时间 08:26:55 单独升级插件（rollout 267，约 5 秒，两节点同时切换），不停服、没关渠道；随后用管理接口保存一次设置，删除 13 个已存旧键，其余 15 个值不变。
-- 回滚：先导出锁定条目，再把 moderation 退回 0.10.0（0.10.0 不读被删的表和列），最后把名单与封禁窗口写回旧设置键，见 OVH 部署记录。
 
 ### 核心 0.1.284 + moderation 0.10.0（`75780e65a`，滚动；核心无迁移，插件迁移 0011/0012 只加列）
 
@@ -2712,15 +2136,11 @@
 - **匹配来源**：审核记录写入流程是怎么匹配到的（账号 / 任意分组账号 / 分组 / 默认 / 回退及原因）和处理方式来源；绑定的流程停用或未发布时，绑定页和概览给出提示，不再静默回退。
 - **自动升为拦截级**：新增规则“在指定时间窗口（秒 / 分 / 时）内违规 N 次，自动升为拦截级”，默认关闭；按 watch_days 到期，名单历史记为 auto_escalate。
 - 修复：自动观察不再把“只后台审核”的用户加入观察名单；判定缓存天数可以设为 0（关闭缓存）。
-- 北京时间 06:42:50–06:44:03 滚动升级核心（计划 `27d93d22`），内置同步 06:44:14–06:44:20 把 moderation 从 0.9.3 升到 0.10.0（rollout 266，迁移 0011/0012 随之执行）；不停服、没关渠道，前后都没有 5xx。
-- 回滚：核心滚动回 0.1.283；moderation 重新上传 0.9.3 后回滚（迁移只加列，0.9.3 可直接运行），细节见 OVH 部署记录。
 
 ### moderation 0.9.3（`ed988819c`，无迁移，核心 0.1.283 不动）
 
 - **默认拦截提示改为英文**：请求被拦截时返回给客户端的错误信息（错误码 `moderation_blocked`）默认改为 “Your request was blocked by content moderation. Please revise your input and try again.”（原来是“提示词审核未通过，请调整输入后重试”）。设置页“拦截提示”的默认值和拦截响应预览同步变化。
 - 已保存的值原样使用，不做迁移：线上如果存的是旧中文，需要在设置页手动改掉或清空（清空即用新默认）。
-- 能力、授权、迁移、其它配置都不变。北京时间 00:07:50 单独升级插件（rollout 265，约 4 秒），不停服、没关渠道。
-- 回滚：moderation 回 0.9.2（先重新上传 0.9.2 的包）。
 
 ## 2026-11-12
 
@@ -2728,15 +2148,11 @@
 
 - **均衡负载去掉“默认”策略**：控制台的“调度策略”一行（默认 / 流量）去掉了，流量均衡始终开着。没保存过设置的部署，默认按“会话数”做流量均衡（以前默认什么都不做）。以前存成“默认”且没开上限负载的设置，指标按会话数、模型限额关；开了上限负载的保留原来的选择。设置行仍写 `mode: "traffic"`，旧核心也能读（CONTRACTS §89，设计 `next/docs/DESIGN-2026-11-12-BALANCE-DROP-DEFAULT.md`）。只有一个候选账号时不再读用量。
 - 线上设置不变：仍是“流量 + RPM”，上限负载关。内置插件不变。
-- 北京时间 22:16:13–22:25:12 滚动升级，约 9 分钟，两节点轮流让出，不停服、没关渠道，发布中和发布后都没有 5xx。
-- 回滚：滚动回 0.1.282（同一 schema，细节见 OVH 部署记录）。
 
 ### 核心 0.1.282（`8c9b189a2`，无迁移，滚动）
 
 - **分组定价第二轮复审修复**：价格试算接口要 `price:read` 加 `group:read`，按用户试算再要 `user:read`、按用户组试算再要 `segment:read`；试算用量限制在 0 到 1e12；试算的价格取自同一份价格快照。结算的待结算输入合并成一处；自定义价格缺历史表达式又带附加分项时记为 failed，不再按错的价格扣费。用户组的“专属价数”只算分组在售的模型。网关鉴权复用同一段 SQL。
 - 控制台修复一批（表格不可展开时“展开”不做任何事等），UI 仍是 3.13。内置插件不变。
-- 北京时间 21:04:31–21:14:51 滚动升级，约 10 分 20 秒，两节点轮流让出，不停服、没关渠道，前后都没有 5xx。
-- 回滚：滚动回 0.1.281（同一 schema，细节见 OVH 部署记录）。
 
 ### 核心 0.1.281（`5b660cce6`，迁移 0095/0096，停服约 15 秒）
 
@@ -2744,8 +2160,6 @@
 - 用量记录冻结计价方式，新增 `base_cost`（按全局价、倍率 1 的金额），使用明细显示倍率和标价来自哪一层。
 - **客户端中途断开**按策略计费，提示词不会被计两次（`bd584a377`）。调度均衡新增“会话数”指标（`108f00927`，CONTRACTS §89）。
 - 控制台 UI SDK 3.13；插件用到新组件时声明 `hostCompat >=0.1.281`。内置插件不变。
-- 北京时间 19:02:32–19:03:40 停服升级（primary-first-v1），两入口约 14–15 秒返回 503；new-api 渠道 392 在 18:59:21–19:08:48 关闭。
-- 回滚：先清空 `provider_helper_usage_outbox`，再按 0.1.280 的清单建反向计划；0095/0096 新增的表和列 0.1.280 会忽略，不用删（细节见 OVH 部署记录）。
 
 ### 核心 0.1.280 + moderation 0.9.2（`531e6f4e3`，无迁移，滚动）
 
@@ -2753,8 +2167,6 @@
 - **控制台**：账号编辑器的分组（标签 + “添加分组”）和代理、批量编辑账号的分组和代理、用户“分配分组”弹窗、删除带 API Key 的分组时选目标分组，都换成选择器。账号编辑器的转换策略提示按已选分组取信息。价格试算的示例按钮在窄屏换行。
 - **提示词审核（moderation 0.9.2）**：手动封禁、添加观察的用户，绑定和命中预览的分组与账号（分组候选含默认分组 #0；账号不在所选分组时给出警告，这样的绑定不会命中请求），分析提示词、流程筛选、性能卡片的分组，都改用选择器；设置页的白名单、黑名单显示为“邮箱 #id”标签加“添加用户”选择器。绑定列表的账号名称按 ID 反查，不再拉全部账号。接口、能力、权限、迁移不变，设置表单只改了白名单、黑名单两个字段的控件，升级不需要重新批准。
 - 控制台 UI SDK 3.12：新增 `EntityMultiPicker`（核心组件，也是插件的 `host.components.EntityMultiPicker`），`EntityPicker` 加 `exclude`，设置表单部件 `entity-select`（数组多选、标量单选）；插件用到时声明 `hostUICompat: "^3.12"`、`hostCompat >=0.1.280`（COMMON-CONTROLS §6、CONTRACTS §96.7）。
-- 北京时间 17:48:26–17:58:11 滚动升级，约 9 分 45 秒，两节点轮流让出，不停服、没关渠道；完成后内置同步把 moderation 从 0.9.1 升到 0.9.2（17:58:23–17:58:27）。
-- 回滚：先把 moderation 退回 0.9.1（要先重新上传旧包），再回 0.1.279（无迁移，按滚动方式，细节见 OVH 部署记录）。
 
 ### 核心 0.1.279 + moderation 0.9.1 + dynweight 0.5.7（`a01c79d51`，无迁移，滚动）
 
@@ -2764,23 +2176,17 @@
 - **手机上时间范围显示完整**：全站日志、使用日志的时间按钮在手机宽度下分两行显示起止时间到秒，不再只显示“今天”。
 - **提示词审核（moderation 0.9.1）**：审核记录的用户、分组、API Key 筛选和观察名单的用户筛选改用同一个选择器。**动态权重（dynweight 0.5.7）**：有效权重、权重事件页的账号、分组、模型筛选和配置弹窗里选账号、分组的地方改用同一个选择器。两个插件都只改界面，接口、能力、权限、迁移和设置不变，升级不需要重新批准。
 - 新增只读接口 `GET /api/v1/lookup/{kind}`（users、groups、api-keys、accounts、models、proxies；CONTRACTS §96），按名称或 ID 查找、按 ID 取名称，权限沿用各自列表的读权限。控制台 UI SDK 3.11（`EntityPicker`、可搜索 `SSelect` 的扩展）；插件用到时声明 `hostUICompat: "^3.11"`、`hostCompat >=0.1.279`。
-- 北京时间 05:12:55–05:14:07 滚动升级，约 72 秒，两节点轮流让出，不停服、没关渠道；完成后内置同步把 dynweight 从 0.5.6 升到 0.5.7、moderation 从 0.9.0 升到 0.9.1（05:14:18–05:14:25）。
-- 回滚：先把 moderation 退回 0.9.0、dynweight 退回 0.5.6（两个新版本都要求核心 0.1.279，要先重新上传旧包），再回 0.1.278（无迁移，按滚动方式，细节见 OVH 部署记录）。
 
 ### 核心 0.1.278（`978316fea`，无迁移，滚动）
 
 - **“无可用账号”能看到原因了**：请求选不出账号（529 “no available account”、429 “账号繁忙”）时，使用记录详情页多一块“账号调度记录”，列出分组里每个账号没被选用的原因（已停用、冷却中、模型列表不含请求的模型或请求引用的模型、限流、并发满等）；请求成功但途中因限流、并发满或失败切换跳过了账号时也会记。节点日志同时打一行带 request_id 的 WARN。以前这类请求只有一句话，查不到原因。
 - **使用日志、全站日志的时间选择到秒**：默认打开为“今天 00:00:00 ~ 当前时间加 1 小时”（和 new-api 的使用日志一样），按钮上直接显示完整起止时间，自定义可以选到时分秒。“使用日志”原来默认最近 7 天，现在也是今天。页面开着超过一小时后新请求会落在范围外，需要重新选时间。仪表盘、用量概览、钱包流水仍按天选。
 - 任务运行的推迟在一次拉取轮询内摊开，避免不该执行的节点一直占着一次运行。
-- 内置插件集合里的 dynweight 换成已上线的 0.5.6，没有重建任何插件。北京时间 01:15–01:17 滚动升级，约 75 秒，不停服、没关渠道。
-- 回滚：回 0.1.277（无迁移，按滚动方式，细节见 OVH 部署记录）。
 
 ### dynweight 0.5.6（`09d27fb16`，无迁移，核心 0.1.277 不动）
 
 - **弹窗直接保存**：动态权重配置页里调整项、分组、账号覆盖弹窗的主按钮改为直接保存（先校验，有警告时确认），保存成功才关闭；以前只改页面草稿，还要再点底部保存栏的“保存”，漏点就没存，看起来像“改了不生效”。有未保存的改动时离开页面会先确认。
 - **事件看得出按哪版配置、做了什么**：权重事件的说明里列出执行了哪些动作（`detail.steps`）和当时的配置版本（`detail.config_version`）；配置页显示当前版本和保存时间，回升过快抵消降权时给出提醒。`GET /config` 多返回 `updated_at`。
-- 能力、授权、迁移、配置格式都不变。北京时间 01:04:45 单独升级插件（rollout 261，约 4 秒），不停服、没关渠道。
-- 回滚：dynweight 回 0.5.5（先重新上传 0.5.5 的包）。
 
 ### 核心 0.1.277 + moderation 0.9.0（`777a57a61`，无迁移）
 
@@ -2789,16 +2195,12 @@
 - **请求 ID 也能查客户端请求 ID**：“请求 ID”一栏填客户端自己的 `X-Request-Id` 也能查到那条记录（选了时间范围时生效；不选时间只按我们的请求 ID 查，避免全表扫描）。CONTRACTS §95。
 - **提示词审核插件（moderation 0.9.0）**：各页表格每个单元格只占一行，次要信息放进提示、列设置里的可选列或详情；行操作收进“更多”菜单；每个表格都有列设置（手机上也有）；审核记录的筛选从 17 项改为 4 项常用 + 9 项更多筛选；模式徽章显示在顶栏。只改界面，能力、权限、迁移和设置都没变，不需要重新批准。
 - 控制台 UI SDK 3.10（`SFilterBar` 的 `#advanced`、`SFilterChips`、`SChipList`、`TableColumn.grow`、图标 `image`）。插件用到这些时声明 `hostUICompat: "^3.10"`、`hostCompat >=0.1.277`。
-- 北京时间 00:51–00:54 滚动升级，两节点轮流让出，不停服、没关渠道；完成后内置同步把 moderation 从 0.8.2 升到 0.9.0。
-- 回滚：先把 moderation 退回 0.8.2（先重新上传 0.8.2 的包；它对 0.1.276 也兼容），再回 0.1.276（无迁移，按滚动方式，细节见 OVH 部署记录）。0.9.0 要求核心 0.1.277，所以必须先退插件再退核心。
 
 ### 核心 0.1.276（`7892c7665`，迁移 0094）
 
 - **限流改为 20 段滚动计数**：账号和模型列表的 RPM、TPM、会话数，每个统计周期分成 20 段计数（60 秒的周期每段 3 秒），按最近 20 段判断是否超限，准入判断的开销不再随流量增长。新的 Redis 键是 `rl:account:<id>:rpmb`、`tpmb`、`spmb:<秒>`、`spms:<秒>`，都是 HASH。同一账号内的同一请求或同一连接只算一个会话（没有粘性键的 WebSocket 连接按连接计）。
 - **会话数可设统计周期**：账号编辑页“调度与限流”里的“会话数限制”一行，除了上限还可以设周期，按分钟或小时填写，范围 1 分钟到 24 小时，默认 1 分钟（与原来一致）。模型列表卡片和批量编辑也可以设。账号列表的限流格显示成 `4/8·5分` 的形式（已用/上限·周期）。CONTRACTS §71.1。
 - 迁移 0094：`accounts.spm_window_seconds`（int，非空，默认 60，约束 60–86400）。现有账号都是 60，行为不变。插件清单的公共配置项可以声明 `spm_window_seconds` 的默认值和锁定（SDK 校验）；内置插件没有改。
-- 北京时间 00:23:07–00:24:16 停服升级（primary-first-v1，有迁移不能滚动）：入口 api.prophey.ai 约 16 秒返回 503 或超时，ovh 3130 约 13 秒 503。new-api 渠道 392 这次没有关：00:05 关过一次，00:10 有人在控制台手动重新打开，用户回复“直接发布”。停服期间 392 有 4 次 503，new-api 重试到了其他渠道。
-- 回滚：反向导入 0.1.275 的清单（`bc618812…0316`）之前，要先删掉 0094 加的列和约束，以及 `schema_migrations` 里 0094 那一行。删掉后 schema 回到 0.1.275 的契约，就可以滚动回退了。详见 OVH 部署记录。
 
 ## 2026-11-11
 
@@ -2808,8 +2210,6 @@
 - moderation 三处小的行为变化：片段特别多的审核写到一半失败时，已写进 KV 的键从本节点内存里删掉并通知其他节点；流程异常率告警的 KV 失败按缓存的口径计数；片段键在 KV 里的有效期向上取整到整秒。
 - 核心：插件 KV 的校验规则只写一处（`sdk/protocol`），单键和批量调用、SDK 报同样的错；单键 `KVSet` 的有效期有了上界（过大的值原来会溢出成"不过期"，现在报错）；批量读超限时提前返回。SDK 拒绝负的有效期（原来不到 1 秒的负值会写成"不过期"）。现有插件没有传这类值的。
 - 内部：判定缓存的代码统一用词、合并重复的写入逻辑、注释每件事只讲一处；测试拆成五个文件，运行时间减半；文档去掉从未发布的中间版本。详见 `RELEASE-MODERATION-0.8.0.md` 第 8 节、CONTRACTS §72 的 0.8.2 条目和 §93。
-- 北京时间 23:16–23:25 滚动升级，两节点轮流让出，不停服、没关渠道；完成后内置同步把 moderation 从 0.8.1 升到 0.8.2。
-- 回滚：moderation 装回 0.8.1 即可（先重新上传 0.8.1 的包，内置同步只升不降）；核心回 0.1.274（无迁移）。
 
 ### 核心 0.1.274 + moderation 0.8.1（`ba75109f3`，无迁移）
 
@@ -2818,15 +2218,11 @@
 - 价格来源、价格编辑、价格同步页去掉了页头的「返回」按钮，插件详情去掉了「← 插件」一行：顶栏面包屑已有上级页面。
 - UI 契约 3.9.0（`provideTitleContext` 的第二个参数改为 `PageHeadSink`，CONTRACTS §94）；现有插件不用重新构建。
 - 带上此前已构建、未发布的 0.1.273：插件批量 KV 调用（`KVGetMany` / `KVSetMany` / `KVDeleteMany`，CONTRACTS §93，Host API 仍是 9）和 moderation 0.8.1（判定缓存改用批量调用，见 `RELEASE-MODERATION-0.8.0.md` 第 7 节）。0.1.273 没有单独上线。
-- 北京时间 21:20–21:28 滚动升级，两节点轮流让出，不停服、没关渠道。
-- 回滚：核心回 0.1.272（无迁移）；moderation 回 0.8.0 要先重新上传 0.8.0 的包再升级（内置同步只升不降）。
 
 ### moderation 0.7.4（`824a860a9`，无迁移，核心仍 0.1.272）
 
 - 提示词审核“概览”“测试”页在 360 像素及更窄的手机上不再横向滚动：并排卡片的最小列宽原来写死 360 / 340 / 260 像素，比窄屏的内容区还宽，现在不超过容器宽度，窄屏自动变成单列。宽屏不变。
 - 只改插件界面；接口、配置、迁移都不变。
-- 北京时间 03:42 单独升级插件（约 5 秒），核心没动，不停服、没关渠道。
-- 回滚：moderation 回 0.7.3。
 
 ### 核心 0.1.272 + moderation 0.7.3（`75f06b778`，无迁移）
 
@@ -2836,8 +2232,6 @@
 - moderation 0.7.3（只改界面样式）：手机上分数/分类标签、流程页的绑定分组在格子里换行显示完整，筛选栏按钮放不下时换行（英文界面观察名单页原来伸出屏幕）。宽屏不变。
 - moderation 0.7.2（模型拒绝 `temperature` 时去掉参数重发）此前从分支单独构建上线，这次并入 develop；0.7.3 在它之上只多了样式。
 - 只改控制台和 moderation 的样式；接口、Host API、UI 契约版本都不变，其余 9 个内置插件与 0.1.271 完全相同。
-- 北京时间 02:34–02:37 滚动升级，两节点轮流让出，不停服、没关渠道；moderation 02:36:50 两节点切到 0.7.3。
-- 回滚：核心回 0.1.271（无迁移），moderation 回 0.7.2。
 
 ### 核心 0.1.271（`4ec74abc7`，无迁移）
 
@@ -2847,8 +2241,6 @@
 - 英文界面密钥页的单复数（1 key / 2 keys）。
 - `/LOBE-ICONS-LICENSE.txt` 登记为控制台保留路径（0.1.270 漏登记，插件接口不能再占用这个路径）。
 - 只改控制台和 SDK 的一行路径名单；接口、Host API、UI 契约版本都不变，内置插件与 0.1.270 完全相同。
-- 北京时间 00:10–00:15 滚动升级，两节点轮流让出，不停服、没关渠道。
-- 回滚：回核心 0.1.270（无迁移）。
 
 ## 2026-11-10
 
@@ -2859,39 +2251,29 @@
 - **平台品牌色**：平台、账号、模型名按厂商配色并带厂商标记（账号、分组、使用日志、用量概览、模型价格、我的模型各页）；分组徽章不带平台图标。分组页不再显示“可服务的平台”，没有账号的分组在账号数前给出警告图标；分组详情的接入地址包含经协议转换可达的端点。表格里的问题说明改为警告图标加悬浮提示。
 - 接口：`GET /me/api-keys` 新增可选参数 `q`、`status`（`active`|`disabled`|`expired`）、`group_id`；不带参数时结果与之前相同，值非法返回 400。其余接口、Host API、UI 契约版本都不变，内置插件与 0.1.269 完全相同。
 - 滚动升级期间，旧核心会忽略新的筛选参数、返回全部密钥（不报错）；控制台对跨页全选的结果按当前筛选再过一遍，批量操作不会越出筛选范围。
-- 北京时间 22:22–22:33 滚动升级，两节点轮流让出，不停服、没关渠道。
-- 回滚：回核心 0.1.269（无迁移）。
 
 ### 核心 0.1.269 + codex 0.1.3（`4f8ab5b44`，无迁移）
 
 - **ChatGPT（Codex）官方用量重置次数**（docs/PLUGIN-CODEX.md §10）：Codex 设备码账号可查看 OpenAI 发放的官方重置次数（账号列表“余额”列的徽标、账号详情“官方重置”标签页），并用“使用官方重置”行操作消耗一次来清零已用满的用量窗口（需确认，不能撤回；没有可重置窗口时不扣次数）。新管理权限 `codex:reset`；codex 新增宿主权限 `accounts.auto_state`（重置成功后清除本插件设置的自动停用与冷却）。
 - 核心：宿主接口 `SendAccountRequest` 经账号代理发送插件请求，`CLEAR` 自动状态时顺带清冷却（CONTRACTS §91）；控制台 UI 3.8：插件可声明账号详情标签页、账号行操作和 `account.list.quota` 额度装饰，均可按 `accountTypes` 只对指定账号类型显示（§91b）。Host API 仍 9。
 - 其余 9 个内置插件与 0.1.268 完全相同。codex 0.1.3 要求核心 ≥0.1.269，内置同步等核心计划完成后才升级，两节点同时切换。
-- 北京时间 19:38–19:40 滚动升级，两节点轮流让出，不停服、没关渠道；codex 19:40:40 切到 0.1.3。
-- 回滚：回核心 0.1.268（无迁移），codex 退回 0.1.2。
 
 ### 核心 0.1.268（`b4b2caf0b`，无迁移）
 
 - **插件设置只从已安装插件进入**（CONTRACTS §90）：系统设置视图去掉“插件设置”组，剩网关、分组与定价、计费与通知、运行环境四组。已安装插件列表 CCGateway 一行的“设置”打开 `/system/ccgateway`、邮件等插件打开 `/plugins/<key>?tab=settings`，侧栏停在控制台视图并高亮“已安装插件”，面包屑“已安装插件 > …”。旧地址 `/settings?tab=plugin:<key>` 跳到 `/plugins/<key>/settings`，`/plugins/ccgateway/settings` 跳到 `/system/ccgateway`。
 - 只改前端与文档；内置插件与 0.1.267 完全相同（anthropic 仍 0.3.1）。
-- 北京时间 15:57–16:09 滚动升级，两节点轮流让出，不停服、没关渠道。
-- 回滚：回核心 0.1.267（无迁移）。
 
 ### 核心 0.1.267 + anthropic 0.3.1（`b278765d3`，无迁移）
 
 - **侧栏第四版**（CONTRACTS §90）：分组、模型价格搬进“系统设置”的新组“分组与定价”（`/groups`、`/prices`、`/prices/sources` 打开时侧栏是设置视图，面包屑以“系统设置”开头）；CCGateway 不再占系统菜单，只在系统设置“插件设置”组和已安装插件列表的“设置”按钮进入（`/system/ccgateway`）。管理员组平铺只剩账号、代理、动态权重、提示词审核，然后是用户、插件、火山方舟、系统四个子菜单和系统设置。
 - 去掉“平台”菜单（`/platforms` 跳到 `/accounts`，平台标识一律取 `/me/platforms`）、“余额流水”菜单（用户列表行菜单的“余额流水”仍可打开 `/ledger?user_id=…`）和 anthropic 插件的“模型目录”菜单。
 - anthropic 0.3.1：manifest 去掉 `ui` 与 `ui.menu` 宿主权限（只减不增，升级不需要管理员确认）；`GET /models` 管理接口保留。其余 9 个内置插件与 0.1.266 完全相同。
-- 北京时间 14:55–15:06 滚动升级，两节点轮流让出，不停服、没关渠道。
-- 回滚：回核心 0.1.266（无迁移），anthropic 退回 0.3.0。
 
 ### 核心 0.1.266（`4a34c1e8b`，无迁移）
 
 - **内置会话绑定规则只按协议匹配**（CONTRACTS §15.5）：`claude-code-session`（`anthropic.messages`）去掉 `models:["claude-*"]`，与 `openai-prompt-cache-key`（`openai.chat`、`openai.responses`、`openai.responses_ws`）一样不限模型、不限 User-Agent。无迁移：核心启动时内置同步把未改过（`customized=false`）的内置规则改写为新定义；管理员改过的保持原样，点“恢复默认”后同样不限模型。
 - 规则编辑框的模型、User-Agent 为空时占位显示“任意”（原先是 `claude-*`、`claude-cli` 示例，看着像已填值）。
 - 内置插件与 0.1.265 完全相同，插件都不重建。
-- 北京时间 13:37–13:45 滚动升级，两节点轮流让出，不停服、没关渠道。
-- 回滚：回核心 0.1.265（无迁移）。
 
 ### 核心 0.1.265 + dynweight 0.5.5（`83ddf09f4`，无迁移）
 
@@ -2899,24 +2281,18 @@
 - **系统设置换侧栏**：点“系统设置”后整个侧栏换成设置菜单（网关、计费与通知、插件设置、运行环境四组），顶部“返回控制台”回到进来前的页面；设置页里的第二列导航和手机下拉框去掉。设置页地址仍是 `/settings?tab=`；插件设置在 `/plugins/<key>/settings`（`/settings?tab=plugin:<key>` 跳过去）。
 - **CCGateway 独立页** `/system/ccgateway`，只在 ccgateway 插件启用时出现在菜单里；`/plugins/ccgateway/settings` 跳过去。`GET /me/menus` 形状和区 id 不变，SDK 不变。
 - 内置插件 dynweight 0.5.5：清单只把菜单 `section` 从 `system` 改回 `gateway`，其余内置插件与 0.1.264 完全相同。
-- 北京时间 05:22–05:26 滚动升级，两节点轮流让出，不停服、没关渠道；计划完成后内置同步把 dynweight 热切换到 0.5.5。
-- 回滚：回核心 0.1.264（无迁移）；dynweight 0.5.5 装在旧核心上菜单进网关区，可不降级。
 
 ### 核心 0.1.264 + dynweight 0.5.4（`d2af79927`，无迁移）
 
 - **侧栏三组**（CONTRACTS §90）：控制台（仪表盘、API 密钥、模型与价格、用量概览、使用日志，有全站权限再加全站概览、全站日志）、个人中心（钱包、个人设置，接插件的“我的”菜单）、管理员（账号、分组、模型价格、模型目录、提示词审核、余额流水、用户、插件子菜单，最后一项“系统设置”）。`GET /me/menus` 的形状和区 id 不变。
 - **系统设置**：平台、代理、角色与权限、已安装插件、插件市场、发布者、集群节点、定时任务、核心升级、审计日志并入 `/settings` 的外壳，左侧二级导航分 网关 / 计费与通知 / 用户与权限 / 插件 / 插件设置 / 系统 六组，各页地址不变，顶栏面包屑“系统设置 › 页面”。
 - 内置插件 dynweight 0.5.4：清单只把菜单 `section` 从 `gateway` 改成 `system`（动态权重进“插件设置”组），其余内置插件与 0.1.263 完全相同。
-- 北京时间 03:34–03:39 滚动升级，两节点轮流让出，不停服、没关渠道；计划完成后内置同步把 dynweight 热切换到 0.5.4。
-- 回滚：回核心 0.1.263（无迁移）；dynweight 0.5.4 装在旧核心上菜单进旧“系统”区，可不降级。
 
 ### 核心 0.1.263（`3c89d9f12`，无迁移）
 
 - **同优先级均衡负载**（CONTRACTS §89）：系统设置 → 调度策略 分为“故障策略 / 均衡负载”两个标签（`/settings?tab=failure&sub=balance`）。均衡负载四项：均衡策略（默认 / 流量）、基于上限负载调度、均衡指标（RPM / 并发 / TPM）、根据模型限速。只影响同一优先级内新会话和换号的挑选，已绑定的会话不迁移。
 - 新接口 `GET/PUT /settings/scheduling`，设置存 `settings` 表的 `scheduling` 行，缺行即默认值（全部关闭），默认值下调度结果与之前完全一致、不读 Redis。核心改变了层内占比时，`usage_logs.sched_decisions` 多一条 `"plugin":"core"`。
 - 内置插件与 0.1.262 完全相同，插件都不重建。
-- 北京时间 01:42–01:44 滚动升级，两节点轮流让出，不停服、没关渠道。
-- 回滚：直接回核心 0.1.262（无迁移；`scheduling` 行旧核心不读）。
 
 ## 2026-11-09
 
@@ -2932,30 +2308,24 @@
 - **账号界面**：操作改为文字按钮（全平台按钮统一为文字），限额数字四色显示，新建账号默认并发 0（不限）；账号编辑窗口各步骤固定同一尺寸。
 - **仪表盘**：统计改读小时汇总表 `usage_hourly`（迁移 0092，含 usage_logs 触发器），运营统计查询放宽超时。
 - 内置插件：openai 0.4.0、gemini 0.3.0、anthropic 0.3.0、custom 0.1.0（新，启用）、dynweight 0.5.3、moderation 0.7.1；ccgateway 0.1.132、codex 0.1.2、mailer 0.1.1、volcengine 0.12.6 不变。
-- 回滚：回 0.1.261 前要先把插件退回旧版、停用 custom，再撤掉 0092、0093 新增的表、列、触发器（见 OVH 部署记录）。
 
 ### 核心 0.1.261（`56efabffd`，无迁移）
 
 - 账号限额悬浮卡片的按模型明细全部从 Redis 读取，`GET /accounts/:id/rate-models` 不再查使用记录：网关每次结算时把本次 token（与 TPM 同口径）加到账号按 UTC 整点的哈希 `rl:account:<id>:tpd:<整点 unix 秒>`（field = 客户端模型，TTL 26 小时，仿 new-api 渠道的 TPD 哈希）；TPD 按请求时区的 0 点起累加各小时，模型名单取这些小时和最近一小时出现过的模型（按 TPD 最多 100 个）（CONTRACTS §68.7）。
-- 升级当天（11-09）的 TPD 从各节点换上新版本起算（北京时间 ccp 16:25:33、ovh 16:26:54），之前的用量不计入；次日起完整。
+- 升级当天（11-09）的 TPD 从各节点换上新版本起算（北京时间从节点 16:25:33、主节点 16:26:54），之前的用量不计入；次日起完整。
 - 卡片说明文字（中英文各一条）随口径更新。内置插件与 0.1.260 完全相同（codex 0.1.2）。
-- 北京时间 16:23–16:27 滚动升级，两节点轮流让出，不停服、没关渠道。
-- 回滚：直接回核心 0.1.260（无迁移）。
 
 ### 核心 0.1.260（`3a9c661ff`，无迁移）
 
 - 账号列表“并发/RPM/TPM/会话”列的悬浮卡片按模型显示明细（仿 new-api 渠道的 RPM / TPM / TPD / SPM 明细）：表头 模型 / 并发 / RPM / TPM / TPD / 会话，第一行是全部模型，其余按并发、RPM、TPM、TPD 倒序；卡片打开时每 2 秒刷新。TPD 是浏览器所在时区当天的非缓存输入加输出（来自使用记录）。
 - 网关每次尝试多登记一个不设上限的按模型并发槽位（`account-md:<model>`）和按模型的 60 秒窗口计数（`md:<model>`），只用于展示，不参与限流和调度；新接口 `GET /accounts/:id/rate-models?tz=`（CONTRACTS §68.7）。
 - 内置包里的 codex 换成线上已在用的 0.1.2，其他插件不变。
-- 北京时间 15:21–15:24 滚动升级，两节点轮流让出，不停服、没关渠道。
-- 回滚：直接回核心 0.1.259（无迁移）。
 
 ### 核心 0.1.259（`84f6121ed`，无迁移）
 
 - 账号列表改为按添加时间倒序（`created_at DESC, id DESC`），新账号排在最前；改优先级或权重不再让行换位置，控制台自动刷新时行保持不动。调度顺序与列表顺序无关，不受影响（CONTRACTS §18.2，`1439c016f`、`028b7e919`）。
 - 账号列表布局压缩（`84f6121ed`）：紧凑模式下额度单元格每个窗口一行，查询报错改成第一个窗口旁的警告图标，观测时间和被动标记移到各窗口的悬浮提示（详情页不变）；登录邮箱与账号名重复时不再多显示一行；整页只有一个创建人时隐藏创建人列；测试、编辑改为图标按钮；优先级、权重、最近测试列收窄，紧凑行左右边距 0.5rem。
 - 插件不变（moderation 0.7.0、dynweight 0.5.2、codex 0.1.1 等照旧）。
-- 回滚：直接回核心 0.1.258（无迁移）。
 
 ### 核心 0.1.258 + moderation 0.7.0 + dynweight 0.5.2（无核心迁移；moderation 插件迁移 0009）
 
@@ -2964,7 +2334,6 @@
 - 新钩子点 `gateway.attempt`（CONTRACTS §85）：选定账号后、发往该账号之前，每次尝试都执行一次（含换账号重试和 WebSocket 每一轮），插件能拿到账号 ID（`RequestMeta.account_id`），只能放行或拒绝。`gateway.request` 钩子可以回 `skip_attempt_hooks`，让核心跳过本插件这次请求的 attempt 钩子（`787bd4bdd`）。
 - moderation 0.7.0（内置包自动升级，插件迁移 0009 新表 `flow_accounts`）：审核流程除了绑定分组，还可以绑定账号（分组内某个账号，或任意分组的某个账号）。按最具体的绑定生效：分组+账号 → 账号 → 分组 → 默认分组 0。只按分组绑定的请求照旧在请求入口审核，按账号绑定的在选定账号后审核（`96edf882c`）。需要核心 0.1.258。
 - dynweight 0.5.2（内置包自动升级）：评估窗口最短 3 秒（与 new-api 一致），评估任务每 5 秒运行一次；关闭插件时立即重置所有已降权的权重；已不再调度的账号不再评估；基准权重变化后不丢弃新流量的第一个窗口；状态颜色改用组件色调，账号名称批量读取（`f80f85a01`、`a2792fd9a`、`0b24a961f`）。
-- 回滚顺序：先把 moderation 回退到 0.6.2（0.7.0 要求核心 0.1.258，账号绑定存放在 `flow_accounts`，0.6.2 不读它），再回退核心到 0.1.257（核心无迁移）；dynweight 可回 0.5.1。
 
 ### 核心 0.1.257 + dynweight 0.5.1 + codex 0.1.1（`dca8628ef`，迁移 0091）
 
@@ -3032,7 +2401,7 @@
 
 - 修复：账号原地升级 Worker + CLI 之后，如果容器被删掉需要重建，会因为找不到旧版本 CLI 而建不起来。
 
-### ovh 控制器宿主启用会话记忆 Valkey
+### 主节点控制器宿主启用会话记忆 Valkey
 
 - 新建的 CCGateway 账号把会话记忆存进宿主上的 Valkey：每个账号只能访问自己的数据，24 小时过期，过期后按历史重新计算；Worker 或容器重启不再丢记忆。现有账号不受影响。
 
@@ -3042,7 +2411,6 @@
 
 - 新账号的 CLI 换成 Claude Code 2.1.318，请求带上和官方一致的工具清单头；修复三方 WebSearch 的辅助请求被当成主线程、工具循环后压缩导致请求链断开的问题。老账号保持原版本。
 - 核心加会话记忆相关设置。
-- ovh 插件包存储超出新上限，删除了 ccgateway 0.1.0～0.1.125 的旧版本（已备份）。
 
 ### 核心 0.1.246（`03f641100`，迁移 0088）
 
