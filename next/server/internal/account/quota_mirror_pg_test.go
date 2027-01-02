@@ -226,8 +226,8 @@ func TestQuotaMirrorReloadScope(t *testing.T) {
 }
 
 // TestQuotaMirrorQuotaWriteKeepsDirectory: a passive quota write on this node
-// no longer drops the directory snapshots (MODEL-AVAILABILITY-PRECHECK-DESIGN
-// §7), and tells the other nodes with a quota message.
+// no longer drops the directory snapshots (CONTRACTS §44.7), and tells the
+// other nodes with a quota message.
 func TestQuotaMirrorQuotaWriteKeepsDirectory(t *testing.T) {
 	e := setup(t)
 	id := e.mkRawAccount("anthropic", "apikey", "passive", "sk-good-key-123", true)

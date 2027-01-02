@@ -19,7 +19,7 @@ set -eu
 SRC=$1
 OUT=$2
 KEYS=$3
-VERSION=${VERSION:-0.3.35}
+VERSION=${VERSION:-0.3.38}
 KEY_ID=${SUB2API_DEV_KEY_ID:-sub2api-dev}
 if [ -n "${BUILD_MAX_PROCS:-}" ]; then
   case "$BUILD_MAX_PROCS" in
@@ -111,9 +111,11 @@ ls -l "$OUT/market"
 # them and every package carries its runtimes.
 # moderation is the LLM prompt moderation hook (CONTRACTS §20):
 # enabled at install, but its mode defaults to off until configured.
-# codex adds the ChatGPT subscription account types (Codex device code and
-# Sign in with Codex, docs/PLUGIN-CODEX.md) on the built-in openai platform:
-# enabled at install; it does nothing until an operator authorizes an account.
+# codex adds the ChatGPT subscription account types (OAuth and device code,
+# docs/PLUGIN-CODEX.md, CONTRACTS §177.3) on the built-in openai platform as a
+# thin adapter to codex-hub (zero exec or net.direct permissions): enabled at
+# install; it does nothing until an operator connects a Codex Hub and adds an
+# account.
 # grok-build (key grok_build) adds the xAI Grok Build subscription account
 # types on the built-in openai platform and its grok_media platform
 # (docs/PLUGIN-GROK-BUILD.md): enabled at install; it does nothing until an

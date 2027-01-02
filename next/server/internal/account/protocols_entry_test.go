@@ -10,7 +10,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/httpapi"
 )
 
-// The console's flow (DESIGN-2026-12-05-PROTOCOL-FLOW §3.7): the only
+// The console's flow (CONTRACTS §110, §150): the only
 // declared protocol serves every model, one conversion only a model.
 func TestCheckProtocolsOnlyExitEntryModels(t *testing.T) {
 	g, chatgpt, _ := protocolGen()

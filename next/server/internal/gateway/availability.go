@@ -22,7 +22,7 @@ import (
 )
 
 // Budgets of the model availability precheck
-// (MODEL-AVAILABILITY-PRECHECK-DESIGN §5.2). Both precheck budgets derive
+// (CONTRACTS §44.7, §51.3). Both precheck budgets derive
 // from the request context, one after the other: a slow snapshot read never
 // eats the plugin's time. Gateway fields override them in tests.
 const (
@@ -289,7 +289,7 @@ func (c *call) judgeAvailability(ctx context.Context, refs []core.AccountRef) ma
 
 // filterAvailability is the model availability precheck: it removes the
 // candidates the plugin of their account type says cannot serve the model
-// now (MODEL-AVAILABILITY-PRECHECK-DESIGN §5.1). Only a definite UNAVAILABLE
+// now (CONTRACTS §44.7, §51.3). Only a definite UNAVAILABLE
 // removes an account; a check that cannot be made lets it through, so the
 // precheck answers 429 when every candidate is unavailable and never 503.
 // A client that went away ends it as canceled.

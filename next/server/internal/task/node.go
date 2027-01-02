@@ -16,11 +16,11 @@ import (
 )
 
 // nodeStopWait bounds how long Stop waits for running node tasks before it
-// cancels them (TASK-FRAMEWORK-DESIGN §5.2).
+// cancels them (CONTRACTS §77).
 var nodeStopWait = 20 * time.Second
 
-// nodeBackend runs node tasks on this node with gocron (TASK-FRAMEWORK-DESIGN
-// §6): no distributed lock, no leader. A task never overlaps itself here: a
+// nodeBackend runs node tasks on this node with gocron (CONTRACTS §77):
+// no distributed lock, no leader. A task never overlaps itself here: a
 // run that finds the previous one still going is recorded as skipped.
 type nodeBackend struct {
 	log     *slog.Logger

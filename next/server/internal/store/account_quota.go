@@ -136,7 +136,7 @@ func quotasAt(db *gorm.DB, accountIDs []int64) *gorm.DB {
 }
 
 // QuotaRead is a read of account quota snapshots for the core's in-memory
-// quota mirror (MODEL-AVAILABILITY-PRECHECK-DESIGN §4). A row that cannot be
+// quota mirror (CONTRACTS §44.7). A row that cannot be
 // decoded fails only itself.
 type QuotaRead struct {
 	// At is when the read began (statement_timestamp of the one statement,

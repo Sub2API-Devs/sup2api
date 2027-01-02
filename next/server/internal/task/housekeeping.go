@@ -12,8 +12,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store/model"
 )
 
-// HousekeepingTask is the framework's own cluster task (TASK-FRAMEWORK-DESIGN
-// §8.1).
+// HousekeepingTask is the framework's own cluster task (CONTRACTS §77).
 const HousekeepingTask = "core.task.housekeeping"
 
 // staleCoreTask is how long a core task's row survives once no node

@@ -1,14 +1,14 @@
 # typesafe 插件：TypeSafe（Jev）API Key
 
-> 状态：2026-11-18 按分支 `feat/up-p7` 的代码写成，**未发布**（当时插件 0.1.0，需核心 ≥0.1.304；2026-12-04 随插件协议 3 升为 0.2.0，`hostCompat` `>=0.2.0 <0.3.0`，CONTRACTS §112.10）。只对官方文档（https://docs.typesafe.ai 、OpenAPI 0.2.0，2026-11-18 查阅）和单元测试、合规套件验证过，**没有用真实 TypeSafe 账号验证**。
-> 设计见 [DESIGN-2026-11-18-UPSTREAM-PLUGINS-AND-BALANCE.md](DESIGN-2026-11-18-UPSTREAM-PLUGINS-AND-BALANCE.md) 2.4、3.5.3、3.6 与 D21、D22；实现是 SDK 预设 `sdk/pluginsdk/providers/typesafe`。
+> 状态：现行（版本 `0.3.1`，插件协议 4，`hostCompat: ">=0.3.0 <0.4.0"`，`hostUICompat: "^4.0"`）。已对官方文档（https://docs.typesafe.ai 、OpenAPI 0.2.0）和单元测试、合规套件验证过，**尚未用真实 TypeSafe 账号联调**。
+> 契约见 [CONTRACTS.md](CONTRACTS.md) §119；实现是 SDK 预设 `sdk/pluginsdk/providers/typesafe`。
 
 ## 1. 它做什么
 
 - 自己声明平台 `typesafe`，网关多一个端点 `POST /v1/systemone`（协议 `typesafe.systemone`，只有非流式），和 TypeSafe 官方路径一致。
 - 一个账号类型 `apikey`（控制台显示 "TypeSafe"）：把客户端的 systemone 请求**原样**转给 `{Base URL}/v1/systemone`，Key 放在 `Authorization: Bearer`。
 - 插件只构造请求，由核心发送；插件不联网（不申请 `net`）。
-- 内置、仅安装、默认不启用（D11）：管理员在插件页启用后才有这个平台和端点。停用后 `/v1/systemone` 返回 404。
+- 内置、仅安装、默认不启用（CONTRACTS §119）：管理员在插件页启用后才有这个平台和端点。停用后 `/v1/systemone` 返回 404。
 - 平台定义的唯一来源是 SDK 的 `providers/typesafe.Platform()`，插件清单里的平台与它逐字段相同（清单测试钉住）。别的插件（New API）的账号类型也可以服务这个平台。
 
 ## 2. 建账号
@@ -41,7 +41,7 @@
 
 ## 5. 错误
 
-- 上游错误原样透传给客户端（状态码与 `detail` 体都不改）。网关**自己**产生的错误（鉴权失败、没有可用账号、余额不足）是 OpenAI 形状（`errorFormat: "openai"`，D22）。
+- 上游错误原样透传给客户端（状态码与 `detail` 体都不改）。网关**自己**产生的错误（鉴权失败、没有可用账号、余额不足）是 OpenAI 形状（`errorFormat: "openai"`）。
 - 对账号的处理（`providers/typesafe.Policy`）：
 
 | 上游状态 | 账号 | 请求 |

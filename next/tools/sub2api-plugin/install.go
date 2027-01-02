@@ -230,7 +230,7 @@ func cmdInstall(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	if len(pos) != 1 || *server == "" {
-		return errors.New("usage: install --server <url> [--approve] [--grant <host permission>]... [--ack-answer-risk] [--replace-converter <protocol>:inbound]... [--confirm-builtin] <file.s2plugin>")
+		return errors.New("usage: install --server <url> [--approve] [--grant <host permission>]... [--ack-answer-risk] [--replace-converter <protocol>:inbound]... [--confirm-builtin] [--verify-code <code>] <file.s2plugin>")
 	}
 	choices, err := parseConverterChoices(replace, *confirmBuiltin)
 	if err != nil {

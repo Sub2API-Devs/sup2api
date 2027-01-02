@@ -61,7 +61,7 @@ stack following deploy/README.md, then configure:
     export E2E_DOCKER_HOST=ovh                           # for PG/Redis/container checks
     export E2E_PROJECT=sub2api-next-e2e
 
-See deploy/README.md and docs/PROGRESS.md for the current test deployment.`
+See deploy/README.md and deploy/e2e/README.md for the current test deployment.`
 
 func loadConfig() (*Config, error) {
 	base := strings.TrimRight(os.Getenv("E2E_BASE_URL"), "/")

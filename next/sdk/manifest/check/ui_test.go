@@ -230,7 +230,7 @@ func TestMenuSections(t *testing.T) {
 }
 
 // Declarative pages (table, form) are no longer rendered: a package that
-// declares one is refused as unsupported (DESIGN-2026-11-19-PLUGIN-UI-CODE-ONLY).
+// declares one is refused as unsupported (CONTRACTS §23, §75.1).
 func TestDeclarativePagesUnsupported(t *testing.T) {
 	for _, typ := range []string{"table", "form"} {
 		m := uiManifest()
@@ -284,7 +284,7 @@ func TestNativeSettingsPage(t *testing.T) {
 
 // Schema forms are no longer rendered: an account type or settings form in
 // mode schema is refused as unsupported, so a new package cannot rely on a
-// form the console does not draw (DESIGN-2026-11-19-PLUGIN-UI-CODE-ONLY).
+// form the console does not draw (CONTRACTS §23, §75.1).
 func TestSchemaFormsUnsupported(t *testing.T) {
 	m := uiManifest()
 	m.UI.Settings = &manifest.Form{Mode: "schema"}

@@ -45,7 +45,7 @@ type Deps struct {
 	Pricer      core.Pricer
 	Balance     core.BalanceGate
 	Slots       core.PickSlots
-	// Queue hands out the accounts' slots (docs/GATEWAY-CONCURRENCY-DESIGN.md §3.6).
+	// Queue hands out the accounts' slots (CONTRACTS §78.5).
 	Queue    core.PickQueue
 	Accounts core.AccountDirectory
 	// NetworkAccess is the administrator's plugin network access (CONTRACTS
@@ -58,8 +58,10 @@ type Deps struct {
 	// Limiter enforces per-account rpm/tpm limits (CONTRACTS §18);
 	// nil = no limits.
 	Limiter core.PickLimiter
-	// KeyWindows counts and caps the API keys' requests and tokens per
-	// minute (CONTRACTS §60); nil = not counted.
+	// KeyWindows counts and caps the requests and tokens per minute of the
+	// callers, at every level of CallerDimensions: of the users, of their
+	// API keys and of the whole site, which is counted only (CONTRACTS §60);
+	// nil = not counted.
 	KeyWindows core.RateWindows
 	// KeyUsage answers GET /v1/usage (CONTRACTS §62); nil = 404.
 	KeyUsage core.KeyUsageReporter
@@ -125,6 +127,8 @@ type Gateway struct {
 	randFloat func() float64
 	// ws holds the WebSocket session limits (websocket.go).
 	ws wsLimits
+	// callers are the levels the callers are limited by (rate_dimensions.go).
+	callers []CallerDimension
 	// renewInterval replaces core.ExecutionRenewInterval in tests (waited.go).
 	renewInterval time.Duration
 
@@ -181,6 +185,7 @@ func New(d Deps) *Gateway {
 		headerWait: defaultHeaderWait,
 		randFloat:  rand.Float64,
 		ws:         defaultWSLimits(),
+		callers:    CallerDimensions,
 		stop:       make(chan struct{}),
 	}
 	g.readsAbandoned, g.abandonReads = context.WithCancel(context.Background())

@@ -179,6 +179,10 @@ type ReplyOptions struct {
 	// LegacyFunctions: a chat client used functions/function_call, so the
 	// reply carries message.function_call instead of tool_calls.
 	LegacyFunctions bool
+	// ReasoningUnrequested: the client gave an effort without asking to see
+	// the reasoning, so a builder whose upstream shows it only on request
+	// does not request it. The effort holds all the same.
+	ReasoningUnrequested bool
 }
 
 // Param is a scalar request member under its neutral name (the OpenAI
@@ -272,6 +276,15 @@ func (c *Request) take(name string) (Param, bool) {
 	return Param{}, false
 }
 
+// takeDisplay takes the client's thinking display (omitted, summarized) when
+// the built request honors it: asked says whether the request asks the
+// upstream to show the thinking.
+func (c *Request) takeDisplay(asked bool) {
+	if asked || c.Reply.ReasoningUnrequested {
+		c.take("thinking_display")
+	}
+}
+
 // SetSessionCacheKey makes the gateway's session value (what the matched
 // sticky rule took from the request) the request's cache key, unless the
 // client gave one. The builder of each protocol writes it as that protocol
@@ -284,7 +297,7 @@ func (c *Request) SetSessionCacheKey(v string) {
 }
 
 // dropUntaken records every param no builder took as an "other" loss, but
-// one without a client path (SetSessionCacheKey).
+// one without a client path (SetSessionCacheKey, Gemini's includeThoughts).
 func (c *Request) dropUntaken(l *losses) {
 	for _, name := range typedParams {
 		if p := *c.typed(name); p != nil && !p.taken && p.Path != "" {

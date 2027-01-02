@@ -316,7 +316,7 @@ func TestAnthropicToChat(t *testing.T) {
 				{"type": "text", "text": "and?"}]}
 		]}`, Options{UpstreamModel: "gpt-4o-search-preview"})
 	expectJSON(t, j, map[string]string{
-		"max_completion_tokens": "100", "stream": "true", "stream_options.include_usage": "true", "stop.#": "4", "user": "u",
+		"max_completion_tokens": "100", "stream": "true", "stream_options.include_usage": "true", "stop.#": "4", "user": "u", "prompt_cache_key": "u",
 		"reasoning_effort": "high", "tools.#": "1", "tools.0.function.name": "f", "web_search_options.user_location.approximate.city": "Oslo",
 		"tool_choice": "required", "parallel_tool_calls": "false",
 		"messages.#": "6", "messages.0.role": "system", "messages.0.content": "s1\n\ns2",
@@ -349,7 +349,7 @@ func TestAnthropicToResponses(t *testing.T) {
 		]}`, Options{})
 	expectJSON(t, j, map[string]string{
 		"store": "false", "max_output_tokens": "16", "instructions": "sys", "service_tier": "default",
-		"reasoning.effort": "xhigh", "reasoning.summary": "auto", "text.format.type": "json_schema", "text.format.strict": "false",
+		"reasoning": `{"effort":"xhigh"}`, "text.format.type": "json_schema", "text.format.strict": "false",
 		"input.#": "3", "input.0.content.0.type": "input_file", "input.0.content.0.file_data": "data:application/pdf;base64,JV",
 		"input.0.content.0.filename": "f.pdf", "input.1.type": "function_call", "input.1.arguments": "{}",
 		"input.2.type": "function_call_output", "input.2.output": "fine",
@@ -389,7 +389,9 @@ func TestAnthropicBillingHeaderLeftOut(t *testing.T) {
 
 // The gateway's session value is the cache key of a request whose client
 // gave none: written as an OpenAI upstream takes it (at most 64 characters,
-// a longer one as its SHA-256), left out without a loss elsewhere.
+// a longer one as its SHA-256), left out without a loss elsewhere. When an
+// Anthropic messages request has no session cache key, its non-empty
+// metadata.user_id maps directly to prompt_cache_key.
 func TestSessionCacheKey(t *testing.T) {
 	long := strings.Repeat("u", 65)
 	sum := sha256.Sum256([]byte(long))
@@ -421,6 +423,125 @@ func TestSessionCacheKey(t *testing.T) {
 			t.Errorf("%s -> %s: the session key is a loss: %v", c.from, c.to, built.Losses)
 		}
 	}
+}
+
+func TestAnthropicMetadataUserIDToPromptCacheKey(t *testing.T) {
+	shortUser := "user_short_session_42"
+	longUser := "user_" + strings.Repeat("a", 64) + "_account_11111111-2222-3333-4444-555555555555_session_66666666-7777-8888-9999-000000000000"
+	longSum := sha256.Sum256([]byte(longUser))
+	longWant := hex.EncodeToString(longSum[:])
+
+	for _, to := range []string{pResponses, pChat} {
+		t.Run(to, func(t *testing.T) {
+			p, ok := assembled(pAnthropic, to)
+			if !ok {
+				t.Fatalf("no pair %s -> %s", pAnthropic, to)
+			}
+
+			// (a) <= 64 chars metadata.user_id with empty Service.CacheKey -> direct prompt_cache_key, 0 losses.
+			req, parseLost, err := p.in.Parse(context.Background(), ParseInput{
+				Body: []byte(`{"model":"m","max_tokens":32,"metadata":{"user_id":"` + shortUser + `"},"messages":[{"role":"user","content":"hi"}]}`),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(parseLost) != 0 {
+				t.Fatalf("unexpected parse losses: %v", parseLost)
+			}
+			built, err := p.out.Build(context.Background(), req, BuildOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := gjson.GetBytes(built.Body, "prompt_cache_key").String(); got != shortUser {
+				t.Fatalf("short user_id prompt_cache_key = %q, want %q; body=%s", got, shortUser, built.Body)
+			}
+			expectLosses(t, lossStrings(built.Losses))
+
+			// (b) > 64 chars metadata.user_id -> 64-char SHA-256 hex prompt_cache_key, 0 losses.
+			req, _, err = p.in.Parse(context.Background(), ParseInput{
+				Body: []byte(`{"model":"m","max_tokens":32,"metadata":{"user_id":"` + longUser + `"},"messages":[{"role":"user","content":"hi"}]}`),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			built, err = p.out.Build(context.Background(), req, BuildOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := gjson.GetBytes(built.Body, "prompt_cache_key").String(); got != longWant || len(got) != maxOpenAICacheKey {
+				t.Fatalf("long user_id prompt_cache_key = %q (len %d), want %q; body=%s", got, len(got), longWant, built.Body)
+			}
+			expectLosses(t, lossStrings(built.Losses))
+
+			// (c) Pre-populated SetSessionCacheKey("sticky-win") takes precedence over metadata.user_id.
+			req, _, err = p.in.Parse(context.Background(), ParseInput{
+				Body: []byte(`{"model":"m","max_tokens":32,"metadata":{"user_id":"` + shortUser + `"},"messages":[{"role":"user","content":"hi"}]}`),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.SetSessionCacheKey("sticky-win")
+			built, err = p.out.Build(context.Background(), req, BuildOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := gjson.GetBytes(built.Body, "prompt_cache_key").String(); got != "sticky-win" {
+				t.Fatalf("pre-populated cache key = %q, want sticky-win; body=%s", got, built.Body)
+			}
+			expectLosses(t, lossStrings(built.Losses))
+
+			// Explicit empty Service.CacheKey struct still falls back to metadata.user_id.
+			req, _, err = p.in.Parse(context.Background(), ParseInput{
+				Body: []byte(`{"model":"m","max_tokens":32,"metadata":{"user_id":"` + shortUser + `"},"messages":[{"role":"user","content":"hi"}]}`),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Service.CacheKey = &Param{Name: ParamCacheKey, Value: ""}
+			built, err = p.out.Build(context.Background(), req, BuildOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := gjson.GetBytes(built.Body, "prompt_cache_key").String(); got != shortUser {
+				t.Fatalf("empty CacheKey struct prompt_cache_key = %q, want %q", got, shortUser)
+			}
+
+			// Empty / whitespace / null metadata.user_id never emits an empty prompt_cache_key.
+			for _, rawMeta := range []string{`{"user_id":""}`, `{"user_id":"   \t\n  "}`, `{"user_id":null}`} {
+				req, _, err = p.in.Parse(context.Background(), ParseInput{
+					Body: []byte(`{"model":"m","max_tokens":32,"metadata":` + rawMeta + `,"messages":[{"role":"user","content":"hi"}]}`),
+				})
+				if err != nil {
+					t.Fatalf("meta %s: %v", rawMeta, err)
+				}
+				built, err = p.out.Build(context.Background(), req, BuildOptions{})
+				if err != nil {
+					t.Fatalf("meta %s: %v", rawMeta, err)
+				}
+				if got := gjson.GetBytes(built.Body, "prompt_cache_key"); got.Exists() {
+					t.Fatalf("meta %s emitted unexpected prompt_cache_key: %s", rawMeta, got.Raw)
+				}
+			}
+		})
+	}
+
+	// Non-string metadata.user_id remains a RequestError at metadata.user_id.
+	if _, _, _, err := canonConvert(t, pAnthropic, pResponses,
+		`{"model":"m","max_tokens":32,"metadata":{"user_id":123},"messages":[{"role":"user","content":"hi"}]}`, Options{}); err == nil {
+		t.Fatal("expected RequestError for non-string metadata.user_id")
+	}
+
+	// Static OpenAI user field must NOT be promoted to prompt_cache_key.
+	j, _, lost := mustConvert(t, pChat, pResponses,
+		`{"model":"m","user":"static-user","messages":[{"role":"user","content":"hi"}]}`, Options{})
+	expectJSON(t, j, map[string]string{"user": "static-user", "!prompt_cache_key": ""})
+	expectLosses(t, lost)
+
+	// (d) anthropic.messages -> gemini.generate: no prompt_cache_key, still records other:metadata.user_id loss.
+	j, _, lost = mustConvert(t, pAnthropic, ProtocolGemini,
+		`{"model":"m","max_tokens":32,"metadata":{"user_id":"`+shortUser+`"},"messages":[{"role":"user","content":"hi"}]}`, Options{})
+	expectJSON(t, j, map[string]string{"!prompt_cache_key": ""})
+	expectLosses(t, lost, "other:metadata.user_id")
 }
 
 func TestResponsesToChat(t *testing.T) {

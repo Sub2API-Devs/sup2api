@@ -19,7 +19,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 )
 
-// Quota mirror (MODEL-AVAILABILITY-PRECHECK-DESIGN §4): this node's copy of
+// Quota mirror (CONTRACTS §44.7): this node's copy of
 // the account quota snapshots the model availability precheck reads, so the
 // request path does not query PG. PG stays the source of truth; the mirror
 // only follows it:

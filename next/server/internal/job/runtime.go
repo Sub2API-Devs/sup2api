@@ -20,8 +20,8 @@ import (
 )
 
 // Runtime tasks: the plugin's own cluster tasks besides its manifest jobs,
-// registered through HostService (TASK-FRAMEWORK-DESIGN §11.2, CONTRACTS
-// §77.8). They are scheduled_tasks rows with source plugin_runtime, which
+// registered through HostService (CONTRACTS §77.8). They are scheduled_tasks
+// rows with source plugin_runtime, which
 // every node registers like the manifest jobs' rows.
 
 // Limits of runtime tasks; going past them answers RESOURCE_EXHAUSTED or
