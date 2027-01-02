@@ -151,7 +151,7 @@
 ```sh
 export LT_HOME=$HOME/lt-chain            # 放在真实磁盘上，不要放内存盘
 # 需要 PATH 里有 go、psql、valkey-server、valkey-cli、jq、python3；k6 在 PATH、$LT_HOME/bin/k6 或 K6=<路径>
-# initdb/postgres 默认取 sdk/testpg 下载的那份（没有时先在 next/ 下 go run ./sdk/testpg/cmd/testpg start），或设 PG_BIN
+# initdb/postgres 默认取 sdk/testpg 下载的那份（没有时先在 next/ 下 go run ../sdk/testpg/cmd/testpg start），或设 PG_BIN
 cd next/deploy/loadtest/chain
 bash build.sh base && bash stack.sh up && bash fixture.sh
 bash run.sh mock-100k mock 100000        # 先确认发生器和 mock 撑得住

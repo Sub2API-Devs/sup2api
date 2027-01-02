@@ -40,7 +40,7 @@ import (
 
 func main() {
 	testdata := flag.String("testdata", "internal/gateway/convert/testdata", "the convert package's testdata directory (the golden samples)")
-	recorded := flag.String("recorded", "../sdk/irconv/canon/testdata/recorded", "the directory of the recorded upstream replies")
+	recorded := flag.String("recorded", "../../sdk/irconv/canon/testdata/recorded", "the directory of the recorded upstream replies")
 	protocol := flag.String("protocol", "", "record only this upstream protocol")
 	only := flag.String("case", "", "only this case")
 	live := flag.String("live", "", "check the golden samples of <from>~<to> against the real upstream")

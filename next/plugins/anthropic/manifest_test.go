@@ -26,7 +26,7 @@ import (
 // upgrade fixture.
 func TestManifest(t *testing.T) {
 	m := load(t)
-	if m.Key != "anthropic" || m.Version != "0.6.4" || m.APIVersion != manifest.APIVersion {
+	if m.Key != "anthropic" || m.Version != "0.6.5" || m.APIVersion != manifest.APIVersion {
 		t.Fatalf("key/version = %s %s", m.Key, m.Version)
 	}
 	// The plugin keeps no data and serves no console API.
