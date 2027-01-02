@@ -1,7 +1,8 @@
 // Base of the plugin UI projects in this repository (plugins/<name>/ui/native):
 // they take vue, the test tools and the @sub2api packages from the console
 // (web/), with no node_modules of their own. A project's tsconfig.json extends
-// this file and sets include.
+// this file and sets include. packages/sdk/build.mjs derives the tsconfig of
+// @sub2api/sdk from it, with its own paths.
 {
   "compilerOptions": {
     "target": "ES2022",

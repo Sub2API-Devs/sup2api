@@ -128,7 +128,7 @@ jobs:
           i=1
           while [ "$i" -le "$total" ]; do
             mod=$(sed -n "${i}p" "$tmp/list")
-            label="next/${mod#./}"
+            case "$mod" in ../*) label=${mod#../} ;; *) label="next/${mod#./}" ;; esac
             echo "::group::$label"
             [ -f "$tmp/$i.log" ] && cat "$tmp/$i.log"
             rc=1
