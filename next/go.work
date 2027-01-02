@@ -27,7 +27,6 @@ use (
 	./plugins/sub2api
 	./plugins/typesafe
 	./plugins/vertex
-	./protocol-codec
 	./server
 	./subhub
 	./subhub-client

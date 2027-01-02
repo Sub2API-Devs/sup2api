@@ -11,10 +11,6 @@
 *.dll
 *.so
 *.dylib
-backend/bin/
-backend/server
-backend/sub2api
-backend/main
 
 # Go 测试二进制
 *.test
@@ -26,15 +22,10 @@ coverage.html
 # 依赖（使用 go mod）
 vendor/
 
-# Go 编译缓存
-backend/.gocache/
-
 # ===================
 # Node.js / Vue 前端
 # ===================
 node_modules
-frontend/node_modules/
-frontend/dist/
 *.local
 *.tsbuildinfo
 vite.config.d.ts
@@ -50,9 +41,7 @@ pnpm-debug.log*
 # 环境配置
 # ===================
 .env
-.env.local
-.env.ccgateway
-.env.*.local
+.env.*
 *.env
 !.env.example
 docker-compose.override.yml
@@ -93,6 +82,9 @@ temp/
 # 构建产物
 # ===================
 dist/
+# The tracked placeholders; the .gitignore beside each dist/ ignores its built files.
+!next/server/web/dist/
+!next/server/web/dist/index.html
 !next/hubs/*/internal/webui/dist/
 !next/hubs/*/internal/webui/dist/index.html
 # Rust helpers copied in for go build -tags embedcli
@@ -101,30 +93,22 @@ build/
 release/
 !next/gateway/internal/release/
 
-# 后端嵌入的前端构建产物
-# Keep a placeholder file so `//go:embed all:dist` always has a match in CI/lint,
-# while still ignoring generated frontend build outputs.
-backend/internal/web/dist/
-!backend/internal/web/dist/
-backend/internal/web/dist/*
-!backend/internal/web/dist/.keep
-
-# 后端运行时缓存数据
-backend/data/
-
 # ===================
-# 本地配置文件（包含敏感信息）
+# 旧版（已删除的 backend/、deploy/）的本地配置与数据：旧检出里可能还留着密钥，防止误提交
 # ===================
 backend/config.yaml
-deploy/config.yaml
 backend/.installed
+backend/data/
+deploy/config.yaml
+deploy/data/
+deploy/postgres_data/
+deploy/redis_data/
+deploy/*.backup
 
 # ===================
 # 其他
 # ===================
-tests
-!deploy/tests/
-!deploy/tests/**
+/tests/
 CLAUDE.md
 .claude
 # Only the repository root's own scripts/ directory. This used to be a bare
@@ -133,40 +117,17 @@ CLAUDE.md
 # never showed up in git status. next/tools/sub2api-plugin/.gitignore still
 # carries a "!/scripts/" un-ignore from the last time someone hit this.
 /scripts/
-!backend/scripts/
-!backend/scripts/resolve-version.sh
 .code-review-state
-#openspec/
 code-reviews/
 AGENTS.md
 # The repository root's AGENTS.md is the shared rulebook and is tracked;
 # nested ones stay ignored unless their directory re-includes them.
 !/AGENTS.md
 !next/plugins/codex/AGENTS.md
-backend/cmd/server/server
-deploy/docker-compose.override.yml
 .gocache/
 vite.config.js
-docs/*
-!docs/PAYMENT.md
-!docs/PAYMENT_CN.md
-!docs/ADMIN_PAYMENT_INTEGRATION_API.md
-!docs/ASYNC_IMAGE_TASKS.md
-!docs/BATCH_IMAGE_MVP.md
-!docs/COMPOSITE_GROUPS.md
-!docs/PLUGIN_DEVELOPMENT.md
-!docs/channel-monitor-v2-safe-defaults.md
-!docs/codex-credits.md
-!docs/legal/
-!docs/legal/*.md
-!docs/screenshots/
-docs/screenshots/*
-!docs/screenshots/mobile-account-actions-menu.png
-!docs/screenshots/codex-referral-dialog.png
-!docs/screenshots/codex-referral-success.png
 .serena/
 .codex/
-frontend/coverage/
 aicodex
 output/
 .codegraph/
@@ -176,10 +137,6 @@ issues/
 .vite/
 # 本地闭源插件开发目录及构建产物不进入 Sub2API 仓库
 /plugins/
-
-# Shell release verification is source code, not a generated release directory.
-!next/shell/internal/release/
-!next/shell/internal/release/*.go
 
 # Local MCP configs (keep MCP settings out of git)
 .mcp.json

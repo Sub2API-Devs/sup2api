@@ -22,7 +22,7 @@ docker build -f next/deploy/gateway/Dockerfile --build-arg VERSION=X.Y.Z -t sup2
 
 暂存目录的 `bin/` 只放核心二进制 `sub2api`。核心构建不编译 Rust，不需要 cargo、QEMU 或 buildx：`next/Dockerfile` 没有 `grok-cli-bins` 阶段，`deploy/docker/build-go.sh` 也不再读取 `GROK_CLI_BINS_DIR`、`GROK_CLI_BIN`。内置插件包里都没有辅助 CLI；以后若有插件在清单里声明 `exec` `scope.binaries`，缺少目标架构二进制或文件为空时，`sub2api-plugin pack --require-exec-helpers` 与 `sub2api-release pack` 仍会拒绝打包（CONTRACTS §143）。
 
-`codex`（0.9.0 起）、`grok_build`（0.4.0 起）与 `antigravity`（0.1.0 起）都是零 `exec`/`net.direct` 的薄适配插件，请求分别交给独立单实例服务 `codex-hub`（默认 `:18900`）、`grok-hub`（默认 `:18910`）与 `antigravity-hub`（默认 `:18920`）。三个服务都不在核心发布包里，要单独构建和部署，构建上下文都是 `next/`（构建 `codex-hub`、`grok-hub` 需能访问 crates.io，`antigravity-hub` 镜像构建需下载官方 `agy` CLI）：
+`codex`（0.9.0 起）、`grok_build`（0.4.0 起）与 `antigravity`（0.1.0 起）都是零 `exec`/`net.direct` 的薄适配插件，请求分别交给独立单实例服务 `codex-hub`（默认 `:18900`）、`grok-hub`（默认 `:18910`）与 `antigravity-hub`（默认 `:18920`）。三个服务都不在核心发布包里，要单独构建和部署，构建上下文都是仓库根目录（构建 `codex-hub`、`grok-hub` 需能访问 crates.io，`antigravity-hub` 镜像构建需下载官方 `agy` CLI）：
 
 | 服务 | 上游传输 / 子进程 | 镜像 | 只导出二进制时加 |
 |---|---|---|---|

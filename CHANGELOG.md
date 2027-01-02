@@ -28,6 +28,13 @@
 - ⚠️ **镜像的构建上下文改为仓库根目录**：`docker build -f next/Dockerfile .`，网关和三个 Hub 的镜像相同；仍以 `next/` 作上下文会因找不到文件而失败。各 compose 文件与部署脚本已改。
 - **16 个插件各升一个补丁版本**，只因为源码里的引用路径变了，功能不变：anthropic 0.6.5、antigravity 0.1.3、azure_openai 0.3.3、bedrock 0.3.3、dynweight 0.9.4、gemini 0.6.3、grok_build 0.4.3、mailer 0.3.2、modelcheck 0.3.9、moderation 0.16.5、newapi 0.3.3、openai 0.7.4、relay 0.6.4、sub2api 0.3.3、typesafe 0.3.2、vertex 0.3.3。codex 0.9.12 还没登记，guard 不在商店，版本不变。
 
+### 删除旧版 Sub2API 代码（未发布；无迁移，核心、网关、插件和 Hub 的版本与功能都不变）
+
+- **仓库里不再有旧版代码**：删除根目录的 `backend/`、`frontend/`，旧版的部署文件、文档、构建与发布流程，以及只有旧版使用的 `next/protocol-codec`、`skills/sub2api-admin`。旧版源码仍在 Git 历史里，例如 `git show 03008d08d:README.md`。
+- ⚠️ **`v*` 标签不再触发发布**，旧版镜像和安装包不会再构建。核心、网关和插件的发布方式不变。
+- ⚠️ **更新已有的检出时**，旧版目录里没有提交的本地文件（如 `backend/config.yaml`、`deploy/.env`）会留在原处，`.gitignore` 仍忽略这些含密钥的配置和数据；确认不再需要后自行删除。
+- README 改为介绍现在的版本。
+
 ### codex 0.9.12（未发布；无数据库迁移，只升级插件；核心与 `codex-hub` 都不用动）：在 sup2api 里设置 Codex 时区和单账号的在线会话保持
 
 - **在 sup2api 里就能设置 Codex 时区**（`PLUGIN-CODEX.md` §4.4）：插件设置里设全局时区（服务器时区或指定时区）；新建、编辑账号时可选跟随代理 IP、跟随全局或指定时区，编辑时显示当前生效的时区。以前只能在 Hub 管理台设置。

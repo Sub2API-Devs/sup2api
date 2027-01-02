@@ -8,8 +8,6 @@ on:
       - develop
       - main
     paths:
-      - 'backend/**'
-      - 'frontend/**'
       - 'next/**.go'
       - 'next/**/go.mod'
       - 'next/**/go.sum'
@@ -17,14 +15,10 @@ on:
       - 'runtime-contract/**'
       - 'next/go.work'
       - 'next/go.work.sum'
-      - '.github/audit-exceptions.yml'
-      - 'tools/check_pnpm_audit_exceptions.py'
       - '.github/next-ci/next-go-version.sh'
       - '.github/workflows/security-scan.yml'
   pull_request:
     paths:
-      - 'backend/**'
-      - 'frontend/**'
       - 'next/**.go'
       - 'next/**/go.mod'
       - 'next/**/go.sum'
@@ -32,12 +26,10 @@ on:
       - 'runtime-contract/**'
       - 'next/go.work'
       - 'next/go.work.sum'
-      - '.github/audit-exceptions.yml'
-      - 'tools/check_pnpm_audit_exceptions.py'
       - '.github/next-ci/next-go-version.sh'
       - '.github/workflows/security-scan.yml'
-  # Weekly full scan, so newly disclosed CVEs in unchanged code (including the
-  # frozen legacy backend/ and frontend/) are caught too.
+  # Weekly full scan, so newly disclosed CVEs in unchanged code are
+  # caught too.
   schedule:
     - cron: '0 3 * * 1'
   workflow_dispatch:
@@ -50,79 +42,11 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Legacy backend/ is frozen (AGENTS.md); on push/PR we check changed files
-  # via the GitHub API first so next/-only commits exit in <1s without
-  # checkout or holding a runner slot during next CI. Weekly schedule and
-  # workflow_dispatch always run the full scan.
-  backend-security:
-    runs-on: &linux ${{ vars.KILN_SPOT == 'true' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('gcp-spot-linux-{0}-{1}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
-    timeout-minutes: 15
-    steps:
-      - name: Check whether legacy backend paths changed
-        id: filter
-        env:
-          GH_TOKEN: ${{ github.token }}
-          EVENT: ${{ github.event_name }}
-          REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          BEFORE: ${{ github.event.before }}
-          AFTER: ${{ github.sha }}
-        run: |
-          run=true
-          if [ "$EVENT" = "pull_request" ] && [ -n "$PR_NUMBER" ]; then
-            files=$(gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/files" --jq '.[].filename' || true)
-            if [ -n "$files" ] && ! printf '%s\n' "$files" | grep -Eq '^(backend/|next/protocol-codec/|\.github/workflows/security-scan\.yml$)'; then
-              run=false
-            fi
-          elif [ "$EVENT" = "push" ] && [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ]; then
-            files=$(gh api "repos/$REPO/compare/$BEFORE...$AFTER" --jq '.files[].filename' || true)
-            if [ -n "$files" ] && ! printf '%s\n' "$files" | grep -Eq '^(backend/|next/protocol-codec/|\.github/workflows/security-scan\.yml$)'; then
-              run=false
-            fi
-          fi
-          echo "run=$run" >> "$GITHUB_OUTPUT"
-          echo "backend-security needed: $run"
-      - if: steps.filter.outputs.run == 'true'
-        uses: actions/checkout@v6
-      - name: Set up Go
-        if: steps.filter.outputs.run == 'true'
-        id: setup-go
-        uses: actions/setup-go@v6
-        with:
-          go-version-file: backend/go.mod
-          check-latest: false
-          cache: false
-      - name: Verify Go version
-        if: steps.filter.outputs.run == 'true'
-        run: |
-          grep -q 'go1.27.5' <<<"$(go version)"
-      - name: Restore the Go module cache
-        if: steps.filter.outputs.run == 'true'
-        id: go-cache
-        uses: actions/cache/restore@v6
-        with:
-          path: ~/go/pkg/mod
-          key: security-go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-backend-${{ hashFiles('backend/go.sum') }}
-          restore-keys: |
-            security-go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-backend-
-      - name: Run govulncheck
-        if: steps.filter.outputs.run == 'true'
-        working-directory: backend
-        run: |
-          go install golang.org/x/vuln/cmd/govulncheck@latest
-          govulncheck ./...
-      - name: Save the Go module cache (integration pushes)
-        if: ${{ steps.filter.outputs.run == 'true' && success() && github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && steps.go-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@v6
-        with:
-          path: ~/go/pkg/mod
-          key: ${{ steps.go-cache.outputs.cache-primary-key }}
-
   # govulncheck over every module of the next/ workspace (next/go.work) in a
   # 4-worker parallel pool so all 4 vCPUs stay busy while keeping per-module
   # ::group:: logs clean.
   next-security:
-    runs-on: *linux
+    runs-on: ${{ vars.KILN_SPOT == 'true' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('gcp-spot-linux-{0}-{1}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
     timeout-minutes: 20
     env:
       GOFLAGS: -buildvcs=false
@@ -228,64 +152,3 @@ jobs:
         with:
           path: ~/go/pkg/mod
           key: ${{ steps.go-cache.outputs.cache-primary-key }}
-
-  frontend-security:
-    runs-on: *linux
-    steps:
-      - name: Check whether legacy frontend paths changed
-        id: filter
-        env:
-          GH_TOKEN: ${{ github.token }}
-          EVENT: ${{ github.event_name }}
-          REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          BEFORE: ${{ github.event.before }}
-          AFTER: ${{ github.sha }}
-        run: |
-          run=true
-          if [ "$EVENT" = "pull_request" ] && [ -n "$PR_NUMBER" ]; then
-            files=$(gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/files" --jq '.[].filename' || true)
-            if [ -n "$files" ] && ! printf '%s\n' "$files" | grep -Eq '^(frontend/|\.github/audit-exceptions\.yml$|tools/check_pnpm_audit_exceptions\.py$|\.github/workflows/security-scan\.yml$)'; then
-              run=false
-            fi
-          elif [ "$EVENT" = "push" ] && [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ]; then
-            files=$(gh api "repos/$REPO/compare/$BEFORE...$AFTER" --jq '.files[].filename' || true)
-            if [ -n "$files" ] && ! printf '%s\n' "$files" | grep -Eq '^(frontend/|\.github/audit-exceptions\.yml$|tools/check_pnpm_audit_exceptions\.py$|\.github/workflows/security-scan\.yml$)'; then
-              run=false
-            fi
-          fi
-          echo "run=$run" >> "$GITHUB_OUTPUT"
-          echo "frontend-security needed: $run"
-      - if: steps.filter.outputs.run == 'true'
-        uses: actions/checkout@v6
-      - name: Set up pnpm
-        if: steps.filter.outputs.run == 'true'
-        uses: pnpm/action-setup@v6
-        with:
-          version: 9
-      - name: Set up Node.js
-        if: steps.filter.outputs.run == 'true'
-        uses: actions/setup-node@v6
-        with:
-          node-version: '20'
-          cache: 'pnpm'
-          cache-dependency-path: frontend/pnpm-lock.yaml
-      - name: Install dependencies
-        if: steps.filter.outputs.run == 'true'
-        working-directory: frontend
-        run: pnpm install --frozen-lockfile
-      - name: Run pnpm audit
-        if: steps.filter.outputs.run == 'true'
-        working-directory: frontend
-        run: |
-          pnpm audit --prod --audit-level=high --json > audit.json || true
-      - if: steps.filter.outputs.run == 'true'
-        uses: actions/setup-python@v6
-        with:
-          python-version: '3.12'
-      - name: Check audit exceptions
-        if: steps.filter.outputs.run == 'true'
-        run: |
-          python tools/check_pnpm_audit_exceptions.py \
-            --audit frontend/audit.json \
-            --exceptions .github/audit-exceptions.yml
