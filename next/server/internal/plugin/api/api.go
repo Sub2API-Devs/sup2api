@@ -96,7 +96,7 @@ func (a *API) registerInstall(r *httpapi.Router) {
 	a.stepUp = r.SpendStepUp
 	r.Perm(http.MethodPost, "/plugins/upload", PermInstall, a.upload).Uses(consentKeys...)
 	r.Perm(http.MethodPost, "/plugins/install-from-market", PermInstall, a.installFromMarket).Uses(consentKeys...)
-	r.Perm(http.MethodPost, "/plugins/review-upload", PermInstall, a.reviewUpload)
+	r.Perm(http.MethodPost, "/plugins/review-upload", PermInstall, a.reviewUpload).Uses(perm.PluginGrantCritical)
 	r.Perm(http.MethodPost, "/plugins/review-from-market", PermInstall, a.reviewFromMarket)
 	r.Perm(http.MethodGet, "/plugins/:key", PermRead, a.getPlugin)
 	r.Perm(http.MethodDelete, "/plugins/:key", PermUninstall, a.uninstall)

@@ -61,9 +61,10 @@ Usage:
                          --ack-answer-risk acknowledges new high risks. The version is approved, not enabled. A
                          converter the package declares of a protocol somebody else converts stays out of effect unless
                          --replace-converter names it, and replacing a built-in protocol's also takes
-                         --confirm-builtin. SUB2API_ACCESS_KEY is the access key (plugin:install and the
-                         plugin:grant:* the permissions take); the step-up verification of the install is
-                         answered with --verify-code, or without a second factor the password in SUB2API_PASSWORD)
+                         --confirm-builtin. SUB2API_ACCESS_KEY is a super administrator's access key (with
+                         plugin:install, plugin:grant:critical, and any other plugin:grant:* the permissions take); the
+                         step-up verification of the install is answered with --verify-code, or without a second factor
+                         the password in SUB2API_PASSWORD)
   sub2api-plugin dev    [--dir <plugin dir>] [--with <dir|file.s2plugin>]... [--addr 127.0.0.1:8080] [--core <sub2api>] [--reset] [--no-watch]
                         (run a local core with the plugin installed; rebuild on change)
   sub2api-plugin db diff  --dir <plugin dir> [--name <name>]   (write migrations/NNNN_<name>.sql from the GORM models)

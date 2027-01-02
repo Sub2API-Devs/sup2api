@@ -1542,7 +1542,7 @@ sequenceDiagram
     A->>API: 选择市场中的插件（review-from-market）
     API->>M: 下载插件包，校验 sha256
   else 手动上传
-    A->>API: 选择 .s2plugin（review-upload，plugin:install）
+    A->>API: 选择 .s2plugin（review-upload，plugin:install + plugin:grant:critical）
   end
   API->>API: 解析发布者信任级别（市场安装取索引，手动上传与内置按发布者登记）并检查吊销状态
   API->>API: 校验 manifest：hostCompat、一致性检查、权限冲突、资源申请上限

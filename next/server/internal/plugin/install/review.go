@@ -780,12 +780,11 @@ func (s *Service) noteRemovedPerms(ctx context.Context, tx *gorm.DB, r *Review, 
 }
 
 // noteDBSchema sets NeedsDBSchemaUnconfined from the manifest's db.schema
-// request and whether the package comes from a verified official source
-// (store index or built-in bundle). Manual uploads treat the declared
-// publisher as unverified and always require db_schema_unconfined.
-func (s *Service) noteDBSchema(r *Review, m *manifest.Manifest, verifiedSource bool) {
+// request and the plugin's trust. A db.schema an upgrade carries over is not
+// checked again (decide); the console then asks for no grant right.
+func (s *Service) noteDBSchema(r *Review, m *manifest.Manifest) {
 	asks := slices.ContainsFunc(m.HostPermissions, func(hp manifest.HostPermission) bool { return hp.ID == "db.schema" })
-	r.NeedsDBSchemaUnconfined = asks && s.dbSchemaUnconfined(verifiedSource && r.Trust == pkg.TrustOfficial)
+	r.NeedsDBSchemaUnconfined = asks && s.dbSchemaUnconfined(r.Trust == pkg.TrustOfficial)
 }
 
 // Review returns the review of a stored version (for the consent page), its
@@ -847,7 +846,7 @@ func (s *Service) review(ctx context.Context, key, version string, actorID int64
 	if err := s.resolveRoleGrants(ctx, r, p.Manifest, actorID); err != nil {
 		return nil, err
 	}
-	s.noteDBSchema(r, p.Manifest, r.SignatureStatus == pkg.SigIndexed)
+	s.noteDBSchema(r, p.Manifest)
 	if err := s.noteConverters(ctx, s.d.DB.Gorm, r, p.Manifest, upgradeFrom); err != nil {
 		return nil, err
 	}

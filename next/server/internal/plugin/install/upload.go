@@ -42,6 +42,26 @@ type UploadOptions struct {
 // SourceBuiltin is UploadOptions.Source of a built-in package.
 const SourceBuiltin = "builtin"
 
+// ErrManualUploadForbidden refuses manual package uploads (neither market-indexed
+// nor built-in) when the caller lacks plugin:grant:critical.
+var ErrManualUploadForbidden = core.ErrPermissionDenied.
+	WithMessage("manual plugin upload requires a super administrator (plugin:grant:critical)").
+	WithDetails(map[string]any{"permission": PermGrantCritical, "reason": "manual_upload_superadmin"})
+
+func (s *Service) requireManualUpload(ctx context.Context, actorID int64, opt UploadOptions) error {
+	if opt.Indexed != nil || opt.Source == SourceBuiltin || isSystem(ctx) {
+		return nil
+	}
+	if s.d.Authz == nil {
+		return core.ErrInternal.WithMessage("the authorizer is not available")
+	}
+	ok, err := s.d.Authz.Can(ctx, actorID, PermGrantCritical)
+	if err != nil || ok {
+		return err
+	}
+	return ErrManualUploadForbidden
+}
+
 // Upload validates a package, stores it and returns the review. New plugins
 // start in awaiting_consent; new versions of existing plugins wait for
 // consent without touching the running version, unless they request no new
@@ -57,6 +77,9 @@ func (s *Service) Upload(ctx context.Context, data []byte, actorID int64, opt Up
 // upload is Upload; with c, the operator's consent c follows instead of
 // carryOverConsent (InstallWithConsent).
 func (s *Service) upload(ctx context.Context, data []byte, actorID int64, opt UploadOptions, c *InstallConsent) (*InstallResult, error) {
+	if err := s.requireManualUpload(ctx, actorID, opt); err != nil {
+		return nil, err
+	}
 	p, err := s.preparePackage(ctx, data, opt, c)
 	if err != nil {
 		return nil, err
@@ -70,7 +93,7 @@ func (s *Service) upload(ctx context.Context, data []byte, actorID int64, opt Up
 	if err != nil {
 		return nil, err
 	}
-	r, err := s.reviewUpload(ctx, p, &rec.uploadState, opt.Source == SourceBuiltin, actorID)
+	r, err := s.reviewUpload(ctx, p, &rec.uploadState, actorID)
 	if err != nil {
 		return nil, err
 	}
@@ -294,19 +317,14 @@ func writeUpload(ctx context.Context, tx *gorm.DB, p *pkg.Package, actorID int64
 // report it unchanged.
 func insertVersionRow(ctx context.Context, tx *gorm.DB, p *pkg.Package, ver *pkg.Verification, opt UploadOptions, actorID int64) (inserted bool, prior priorUpload, err error) {
 	g := store.G(ctx, tx)
-	prior, err = priorVersion(g, p, opt.Source)
+	prior, err = priorVersion(g, p)
 	switch {
 	case err != nil:
 		return false, priorUpload{}, err
-	case prior.replace:
-		// A rejected upload may be retried, and a built-in package replaces an
-		// unapproved version row holding different content.
-		res := versionRow(g, p.Manifest.ID(), p.Manifest.Version).Where("consent_status <> ?", ConsentApproved).Delete(&model.PluginVersion{})
-		if res.Error != nil {
-			return false, priorUpload{}, res.Error
-		}
-		if res.RowsAffected == 0 {
-			return false, priorUpload{}, core.ErrConflict.WithMessage(fmt.Sprintf("version %s of %q was already approved", p.Manifest.Version, manifest.DisplayID(p.Manifest.ID())))
+	case prior.rejected:
+		// A rejected upload may be retried (possibly with other content).
+		if err := versionRow(g, p.Manifest.ID(), p.Manifest.Version).Delete(&model.PluginVersion{}).Error; err != nil {
+			return false, priorUpload{}, err
 		}
 	case prior.found:
 		if opt.Indexed != nil && prior.consent != ConsentApproved {
@@ -333,9 +351,9 @@ func insertVersionRow(ctx context.Context, tx *gorm.DB, p *pkg.Package, ver *pkg
 
 // priorUpload is the version row an upload finds (priorVersion).
 type priorUpload struct {
-	found   bool   // the same content: an idempotent re-upload
-	consent string // its consent status
-	replace bool   // rejected (or unapproved conflicting built-in target): replace the row
+	found    bool   // the same content: an idempotent re-upload
+	consent  string // its consent status
+	rejected bool   // rejected: a retry, with any content, replaces it
 	// sha256 and size of the reference package the row records (found):
 	// the review reports them, whichever platform's package came.
 	sha256 string
@@ -352,12 +370,11 @@ func (p priorUpload) reportOn(r *Review) {
 }
 
 // priorVersion reads the version row of the key and version of p, a
-// conflict when it holds other content and was not rejected (unless source
-// is SourceBuiltin and the stored row has not been approved yet). The same
+// conflict when it holds other content and was not rejected. The same
 // content is its package_sha256 or the package of one of its platforms
 // (artifacts): the version as another node's platform downloads it. The
 // row's reference package stays.
-func priorVersion(g *gorm.DB, p *pkg.Package, source string) (priorUpload, error) {
+func priorVersion(g *gorm.DB, p *pkg.Package) (priorUpload, error) {
 	m := p.Manifest
 	var old model.PluginVersion
 	err := versionRow(g, m.ID(), m.Version).Select("package_sha256, package_size, consent_status, artifacts").Take(&old).Error
@@ -368,7 +385,7 @@ func priorVersion(g *gorm.DB, p *pkg.Package, source string) (priorUpload, error
 	case err != nil:
 		return priorUpload{}, err
 	case consent == ConsentRejected:
-		return priorUpload{replace: true}, nil
+		return priorUpload{rejected: true}, nil
 	}
 	same := old.PackageSha256 == p.SHA256
 	if !same {
@@ -379,9 +396,6 @@ func priorVersion(g *gorm.DB, p *pkg.Package, source string) (priorUpload, error
 	}
 	if same {
 		return priorUpload{found: true, consent: consent, sha256: old.PackageSha256, size: old.PackageSize}, nil
-	}
-	if source == SourceBuiltin && consent != ConsentApproved {
-		return priorUpload{replace: true}, nil
 	}
 	return priorUpload{}, core.ErrConflict.WithMessage(fmt.Sprintf("version %s of %q was already uploaded with different content", m.Version, manifest.DisplayID(m.ID())))
 }
@@ -442,8 +456,6 @@ func (s *Service) carryOverConsent(ctx context.Context, r *Review, key, version 
 	_, err := s.consent(ctx, key, version, ConsentRequest{}, actorID, mode)
 	switch {
 	case errors.Is(err, errRoleGrantsNeedConsent):
-		return nil
-	case isGrantRightsError(err):
 		return nil
 	case err != nil:
 		return fmt.Errorf("carry over consent: %w", err)

@@ -22,7 +22,6 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store/model"
 	"github.com/Sub2API-Devs/sup2api/runtime-contract/gormpg"
-	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
 // Built-in plugins ship inside the image (config Plugins.BuiltinDir). The
@@ -41,21 +40,12 @@ const InstallOnlyFile = "install-only.txt"
 
 type systemKey struct{}
 
-// withSystem marks work done by the core itself for the built-in package with
-// archive digest sha256 (no operator involved).
-func withSystem(ctx context.Context, sha256 string) context.Context {
-	return context.WithValue(ctx, systemKey{}, sha256)
+// withSystem marks work done by the core itself (no operator involved).
+func withSystem(ctx context.Context) context.Context {
+	return context.WithValue(ctx, systemKey{}, true)
 }
 
-func systemPackageSHA(ctx context.Context) (string, bool) {
-	sha, ok := ctx.Value(systemKey{}).(string)
-	return sha, ok && sha != ""
-}
-
-func isSystem(ctx context.Context) bool {
-	_, ok := systemPackageSHA(ctx)
-	return ok
-}
+func isSystem(ctx context.Context) bool { v, _ := ctx.Value(systemKey{}).(bool); return v }
 
 // ErrBuiltin is returned when an operation is not allowed on a built-in plugin.
 var ErrBuiltin = core.ErrPermissionDenied.WithMessage("built-in plugins cannot be uninstalled; disable them instead").
@@ -72,12 +62,10 @@ func IsBuiltin(ctx context.Context, q *gorm.DB, key string) (bool, error) {
 }
 
 type builtinPkg struct {
-	path     string
-	key      string // the plugin id
-	version  *semver.Version
-	manifest *manifest.Manifest
-	sha256   string
-	data     []byte
+	path    string
+	key     string // the plugin id
+	version *semver.Version
+	data    []byte
 }
 
 // readInstallOnly reads InstallOnlyFile from dir; a missing file lists nothing.
@@ -169,10 +157,7 @@ func (s *Service) EnsureBuiltin(ctx context.Context, dir string, log *slog.Logge
 			continue
 		}
 		if cur := latest[pk.Manifest.ID()]; cur == nil || v.GreaterThan(cur.version) {
-			latest[pk.Manifest.ID()] = &builtinPkg{
-				path: p, key: pk.Manifest.ID(), version: v,
-				manifest: pk.Manifest, sha256: pk.SHA256, data: data,
-			}
+			latest[pk.Manifest.ID()] = &builtinPkg{path: p, key: pk.Manifest.ID(), version: v, data: data}
 		}
 	}
 	keys := make([]string, 0, len(latest))
@@ -182,7 +167,7 @@ func (s *Service) EnsureBuiltin(ctx context.Context, dir string, log *slog.Logge
 	sort.Strings(keys)
 	var failures []error
 	for _, k := range keys {
-		if err := s.ensureBuiltin(withSystem(ctx, latest[k].sha256), latest[k], installOnly[k], log); err != nil {
+		if err := s.ensureBuiltin(withSystem(ctx), latest[k], installOnly[k], log); err != nil {
 			log.Error("builtin plugin", "plugin", k, "version", latest[k].version.Original(), "err", err)
 			failures = append(failures, fmt.Errorf("%s: %w", k, err))
 		}
@@ -203,35 +188,34 @@ func (s *Service) ensureBuiltin(ctx context.Context, b *builtinPkg, installOnly 
 	version := b.version.Original()
 	_, err := s.Upload(ctx, b.data, 0, UploadOptions{ExpectID: b.key, ExpectVersion: version, Source: SourceBuiltin})
 	var ce *core.Error
-	keptApproved := false
 	switch {
 	case err == nil:
 	case errors.As(err, &ce) && ce.Code == core.ErrConflict.Code && strings.Contains(ce.Message, "different content"):
-		// An already-approved version with different content is stored; keep
-		// it as-is and never approve under system identity.
-		keptApproved = true
-		log.Warn("builtin plugin: approved version already stored with other content, keeping the stored one",
+		// The same version was stored from an earlier image build; keep it.
+		log.Warn("builtin plugin: version already stored with other content, keeping the stored one",
 			"plugin", b.key, "version", version)
 	default:
 		return fmt.Errorf("upload %s: %w", filepath.Base(b.path), err)
 	}
 
 	g := store.G(ctx, s.d.DB.Gorm)
-	if !keptApproved {
-		var consent string
-		if err := versionRow(g, b.key, version).Select("consent_status").Take(&consent).Error; err != nil {
+	var consent string
+	if err := versionRow(g, b.key, version).Select("consent_status").Take(&consent).Error; err != nil {
+		return err
+	}
+	if consent == ConsentAwaiting {
+		m, err := LoadManifest(ctx, s.d.DB.Gorm, b.key, version)
+		if err != nil {
 			return err
 		}
-		if consent == ConsentAwaiting {
-			var req ConsentRequest // new permissions go to their manifest defaults
-			for _, hp := range b.manifest.HostPermissions {
-				req.Grants = append(req.Grants, GrantInput{Permission: hp.ID})
-			}
-			if _, err := s.Consent(ctx, b.key, version, req, 0); err != nil {
-				return fmt.Errorf("consent: %w", err)
-			}
-			log.Info("builtin plugin approved", "plugin", b.key, "version", version)
+		var req ConsentRequest // new permissions go to their manifest defaults
+		for _, hp := range m.HostPermissions {
+			req.Grants = append(req.Grants, GrantInput{Permission: hp.ID})
 		}
+		if _, err := s.Consent(ctx, b.key, version, req, 0); err != nil {
+			return fmt.Errorf("consent: %w", err)
+		}
+		log.Info("builtin plugin approved", "plugin", b.key, "version", version)
 	}
 	if err := markBuiltin(g, b.key).Error; err != nil {
 		return err

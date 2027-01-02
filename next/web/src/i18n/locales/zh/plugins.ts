@@ -150,6 +150,7 @@ export default {
     plugin: '插件',
     nodes: '节点',
     upload: '上传插件',
+    uploadSuperadminOnly: '手动上传插件需要超级管理员（plugin:grant:critical）',
     badFile: '请选择 .s2plugin 插件包。',
     searchPlaceholder: '搜索名称、标识或发布者',
     allStatuses: '全部状态',
@@ -595,6 +596,7 @@ export default {
   errors: {
     packageGone: '没有能连上的节点持有该插件版本的安装包（持有它的节点可能离线，或它在升级失败后被清理）。请让持有它的节点恢复在线，或重新上传插件包、从插件市场安装。',
     clusterChangeBusy: '另一项集群变更（插件或核心变更）正在提交，请稍后重试。',
-    publisherReserved: '发布者 sub2api 保留给官方插件：只有手动上传、内置插件或官方商店列为官方的插件可以使用它。'
+    publisherReserved: '发布者 sub2api 保留给官方插件：只有手动上传、内置插件或官方商店列为官方的插件可以使用它。',
+    manualUploadSuperadmin: '手动上传插件需要超级管理员（plugin:grant:critical）。'
   }
 }
