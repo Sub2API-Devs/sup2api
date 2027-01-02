@@ -16,11 +16,10 @@ import (
 // grok_build (developed outside this repository), as packages uploaded by
 // hand, under manifest.OfficialPublisher, whose plugin ids are
 // their bare keys (CONTRACTS §137). That publisher is reserved: a package
-// naming it installs only with official trust (an official signature, or
-// the official store's index listing the publisher as official, the
-// version's trust level, §136.2) or from the built-in channel, so nobody
-// can take an id a later image ships as built-in (the built-in install
-// would fail on every node). Any other publisher's ids start with "_" and
+// naming it installs only with official trust (manual upload, built-in, or
+// the official store's index listing the publisher as official, the version's
+// trust level, §136.2, §182), so no non-official store entry can claim a
+// first-party id. Any other publisher's ids start with "_" and
 // never meet a first-party one. A platform or notification channel id is
 // reserved for its own plugin whatever the source: the channel's provider
 // reads every notification sent on it. TestReservedCoverRepo keeps the
@@ -28,8 +27,7 @@ import (
 var (
 	// removedKeys maps the plugin id of a first-party plugin the core no
 	// longer supports to the release that removed it: no package of it
-	// installs, whatever its signature or source, since the core side it
-	// needs is gone.
+	// installs, whatever its source, since the core side it needs is gone.
 	removedKeys = map[string]string{"ccgateway": "0.1.290", "claude_oauth": "0.1.304", "custom": "0.1.301", "growth": "0.1.304", "volcengine": "0.1.304"}
 	// reservedPlatforms maps a platform id to the plugin id it belongs to.
 	reservedPlatforms = map[string]string{"grok_media": "grok_build", "typesafe": "typesafe"}
@@ -112,5 +110,5 @@ func checkReserved(m *manifest.Manifest, source, trust string, dev bool) error {
 	if dev || m.Publisher != manifest.OfficialPublisher || trust == pkg.TrustOfficial || source == "builtin" {
 		return nil
 	}
-	return ErrReservedPublisher.WithMessage(fmt.Sprintf("publisher %q is reserved for the first-party plugins: only an official package (signed by an official key, or listed by the official store under an official publisher) may name it", m.Publisher))
+	return ErrReservedPublisher.WithMessage(fmt.Sprintf("publisher %q is reserved for the first-party plugins: only an official package (uploaded directly, shipped as built-in, or listed by the official store under an official publisher) may name it", m.Publisher))
 }

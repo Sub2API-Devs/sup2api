@@ -189,7 +189,7 @@ Sub2API 是一个 AI API 网关平台，用于分发和管理 AI 产品订阅的
 - **协议转换** - OpenAI Chat、OpenAI Responses、Anthropic Messages、Gemini 互转（[转换矩阵](next/docs/CONVERT-MATRIX.md)）
 - **内置充值** - 易支付和 Stripe，其他支付方式由插件扩展，另有优惠码与兑换码（[CONTRACTS](next/docs/CONTRACTS.md) §140）
 - **用户、角色与权限** - 自定义角色，可授予核心和插件的权限
-- **插件** - 独立进程，经 gRPC 与核心通信，有签名包和插件商店
+- **插件** - 独立进程，经 gRPC 与核心通信，按 sha256 校验插件包并提供插件商店
 - **多节点** - 多个节点共用 PostgreSQL 和 Redis/Valkey，新版本经节点网关安装
 
 ## 生态项目

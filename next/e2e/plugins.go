@@ -472,7 +472,6 @@ func (e *Env) PlatformBuilds(dp DerivedPlugin, version, own, other string, want 
 					delete(pkg, p)
 				}
 			}
-			pkg.Sign(e.T, dp.Signer)
 		} else if plat != other {
 			e.T.Fatalf("platform %s is neither %s nor %s", plat, own, other)
 		}
@@ -487,6 +486,8 @@ func (e *Env) PlatformBuilds(dp DerivedPlugin, version, own, other string, want 
 type PlatformChannel struct {
 	ID     int64
 	Branch string
+	Trust  string
+	Status string
 	e      *Env
 	admin  *Session
 	plugin DerivedPlugin
@@ -540,10 +541,18 @@ func (c *PlatformChannel) AddVersion(version string, pkgs PlatformPackages) {
 func (c *PlatformChannel) Publish() {
 	e := c.e
 	e.T.Helper()
-	pub := c.plugin.Signer.Publisher
+	pub := c.plugin.Publisher
+	trust := c.Trust
+	if trust == "" {
+		trust = "verified"
+	}
+	status := c.Status
+	if status == "" {
+		status = "active"
+	}
 	idx := map[string]any{
 		"version": 2, "generated_at": time.Now().UTC().Format(time.RFC3339),
-		"publishers": []any{map[string]any{"id": pub, "name": map[string]any{"en": pub}, "trust": "verified", "status": "active"}},
+		"publishers": []any{map[string]any{"id": pub, "name": map[string]any{"en": pub}, "trust": trust, "status": status}},
 		"plugins": []any{map[string]any{"key": c.plugin.Key, "publisher": pub, "name": map[string]any{"en": "E2E " + c.plugin.Key},
 			"description": map[string]any{"en": "packages by platform"}, "repo": "e2e/" + c.plugin.Key, "versions": c.vers}},
 	}

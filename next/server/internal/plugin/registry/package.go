@@ -249,8 +249,8 @@ func (p *Package) Close() error {
 }
 
 // Packages fetches plugin packages through its blob Source, verifies their
-// sha256 (and, with a verifier, their signature) and caches them under
-// DataDir.
+// sha256 (and, with a verifier, their archive and revocation state) and caches
+// them under DataDir.
 type Packages struct {
 	db       *store.DB
 	dataDir  string
@@ -268,15 +268,15 @@ type Packages struct {
 	icons map[string]packageIcon
 }
 
-// PackageVerifier re-checks a package signature on this node before the
-// package is unpacked (CONTRACTS §14.3). data is the complete .s2plugin
-// file, already matched against plugin_versions.package_sha256.
+// PackageVerifier checks a package on this node before it is unpacked
+// (CONTRACTS §14.3). data is the complete .s2plugin file, already matched
+// against plugin_versions.package_sha256.
 type PackageVerifier func(ctx context.Context, key, version string, data []byte) error
 
 // PackagesOption configures NewPackages.
 type PackagesOption func(*Packages)
 
-// WithVerifier makes Packages verify every package signature before use;
+// WithVerifier makes Packages check every package with v before use;
 // a failing package is not loaded (Open returns the error).
 func WithVerifier(v PackageVerifier) PackagesOption {
 	return func(s *Packages) { s.verifier = v }
@@ -436,13 +436,10 @@ func (s *Packages) load(ctx context.Context, key, version string) (*Package, err
 	if claimedAt != nil {
 		p.ClaimedAt = *claimedAt
 	}
-	switch {
-	case sigStatus == "unsigned":
-		p.Trust = "unsigned"
-	case trust != nil:
+	if trust != nil {
 		p.Trust = *trust
-	default:
-		p.Trust = "community"
+	} else {
+		p.Trust = pluginpkg.TrustUnsigned
 	}
 	p.Dir = filepath.Join(s.dataDir, key, p.DirHash())
 	fetch := s.source.Fetch
@@ -528,8 +525,8 @@ func (p *Package) checkManifest(manifestHash string) error {
 }
 
 // materialize makes sure p.Dir/package.s2plugin holds the package with
-// p.SHA256 (downloading it with fetch otherwise), verifies the signature
-// when a verifier is configured and opens the zip.
+// p.SHA256 (downloading it with fetch otherwise), runs the package verifier
+// when configured and opens the zip.
 func (s *Packages) materialize(ctx context.Context, p *Package, fetch func() ([]byte, error)) error {
 	key, version, sum := p.Key, p.Version, p.SHA256
 	if err := os.MkdirAll(p.Dir, 0o755); err != nil {
@@ -568,7 +565,7 @@ func (s *Packages) materialize(ctx context.Context, p *Package, fetch func() ([]
 		// attach re-hashes the opened file, so what is served is what was
 		// verified here.
 		if err := s.verifier(ctx, key, version, data); err != nil {
-			return fmt.Errorf("plugin %s@%s: signature verification failed: %w", manifest.DisplayID(key), version, err)
+			return fmt.Errorf("plugin %s@%s: package verification failed: %w", manifest.DisplayID(key), version, err)
 		}
 	}
 	f, err := os.Open(file)

@@ -105,9 +105,11 @@ export default {
     source: 'Source',
     sourceValue: '{store} · {channel} (branch {branch})',
     publisher: 'Publisher',
+    publisherUnverified: 'Publisher declared by the package, unverified',
     release: 'Release',
     size: 'Size',
     sha256: 'sha256 (matches the index)',
+    sha256Manual: 'sha256',
     hostCompat: 'Needs core',
     satisfied: 'Satisfied',
     unsatisfied: 'Not satisfied'

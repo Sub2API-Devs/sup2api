@@ -135,7 +135,6 @@ func TestAC33_OldContractPackagesRefused(t *testing.T) {
 				pkg[p] = buildGuardBinary(t, goos, goarch, dp.ID, version, map[string]string{"zz_e2e_old_protocol.go": oldProtocolSource})
 			}
 		}
-		pkg.Sign(t, dp.Signer)
 		rev := e.UploadPackage(admin, pkg)
 		e.ConsentAll(admin, rev, []string{"admin"})
 		t.Cleanup(func() {

@@ -1,6 +1,6 @@
 # 插件开发：平台插件
 
-本文写给开发平台插件（声明账号类型、为网关请求服务的插件）的人：一次网关请求怎样经过插件、插件怎么写和怎么测，以及控制台“系统设置”和账号编辑器里的每一项设置在插件的请求上由谁生效、插件要配合什么。规则本身以 [CONTRACTS.md](CONTRACTS.md) 为准（转发的契约在 §112），本文只做说明、索引和对照；两者不一致时以 CONTRACTS 为准，并把本文改对。插件的打包、签名、权限、迁移、界面写法见 CONTRACTS §2、§23.4、§26、§36、§112 和 [ARCHITECTURE.md](ARCHITECTURE.md) §5。
+本文写给开发平台插件（声明账号类型、为网关请求服务的插件）的人：一次网关请求怎样经过插件、插件怎么写和怎么测，以及控制台“系统设置”和账号编辑器里的每一项设置在插件的请求上由谁生效、插件要配合什么。规则本身以 [CONTRACTS.md](CONTRACTS.md) 为准（转发的契约在 §112），本文只做说明、索引和对照；两者不一致时以 CONTRACTS 为准，并把本文改对。插件的打包、权限、迁移、界面写法见 CONTRACTS §2、§23.4、§26、§36、§112、§182 和 [ARCHITECTURE.md](ARCHITECTURE.md) §5。
 
 插件协议 3（核心 0.2.0 起）把协议转换从账号插件里拿了出去：**账号插件只管它声明的原生协议，转换由独立的"协议 ↔ IR"转换器做，账号对外多开放哪些协议由管理员在账号上勾选**。由此有两种插件骨架：黑盒账号插件（第 11 节）和转换器插件（第 12 节）；从旧协议升级的步骤在第 13 节。插件协议 4（核心 0.3.0 起，CONTRACTS §156）让一个协议有多个端点（`openai.images` 的生图与改图，`gemini.generate` 的非流式、流式和两个 API 版本），由核心选定上游端点、写在 `meta.upstream_endpoint` 里，插件按它选上游路径（2.10 节）。第 1 到第 10 节讲的转发规则对两种骨架里的账号插件都适用。
 
@@ -993,10 +993,10 @@ SUB2API_ACCESS_KEY=sak_… sub2api-plugin install --server <核心地址> <file.
 SUB2API_ACCESS_KEY=sak_… sub2api-plugin install --server <核心地址> --approve <file.s2plugin>   # 批准并安装，不启用
 ```
 
-- `pack` 默认每个 `.s2plugin` 只含一个平台（`runtimes/` 下只有一个平台时可省略 `--platform`）；商店发布先用 `--shared-only` 打出 `runtimes/` 以外的共享归档，各平台作业再用 `--shared` 合包，以保证同一版本各平台包的共享摘要一致（`sub2api-plugin compare` 核验，CONTRACTS §135）；`--all-platforms` 只给内置插件包（`build-demo.sh`）和本地市场用。
+- `pack` 默认每个 `.s2plugin` 只含一个平台（`runtimes/` 下只有一个平台时可省略 `--platform`）；商店发布先用 `--shared-only` 打出 `runtimes/` 以外的共享归档，各平台作业再用 `--shared` 合包，以保证同一版本各平台包的共享摘要一致（`sub2api-plugin compare` 核验，CONTRACTS §135）；`--all-platforms` 只给内置插件包（`build-demo.sh`）和本地市场用。插件包不签名（核心 0.3.38 起去掉签名验证与 `keygen`/`sign`/`verify` 子命令，旧包带 `signature.json` 时直接忽略，CONTRACTS §182）。
 
 - `validate` 通过时打印 `<key> <version> ok`。告警（`converter_duplicate`）打到 stderr，不影响退出码。
-- `install` 不带 `--approve` 时只把审查结果打到 stderr：宿主权限与风险、声明的转换器各侧现在由谁提供、风险项、告警。`suggested_unserved` 告警只在这里出现：离线的 `validate` 不知道宿主装了哪些转换器（CONTRACTS §149.2）。带 `--approve` 时版本被批准，**不启用**；启用或升级另走控制台或 `POST /plugins/:key/enable`、`/upgrade`。
+- `install` 不带 `--approve` 时只把审查结果打到 stderr：宿主权限与风险、声明的转换器各侧现在由谁提供、风险项、告警。`suggested_unserved` 告警只在这里出现：离线的 `validate` 不知道宿主装了哪些转换器（CONTRACTS §149.2）。带 `--approve` 时版本被批准，**不启用**；启用或升级另走控制台或 `POST /plugins/:key/enable`、`/upgrade`。注意：**包不再验签，`plugin:install` 等于可以在服务器上运行所上传的代码，只应授予信任的人**（CONTRACTS §182）。
 - `--ack-answer-risk`：审查里有**新增的高风险项**时，`--approve` 必须同时带它，否则工具在调用核心之前报错。风险项是 `answer_plugin`（有账号类型由插件写回答）和 `converter`（声明了转换器），被替换的版本没有的才算新增，首次安装都算。访问密钥还要有 `plugin:grant:high`，没有时核心回 403 `answer_risk_forbidden`。直通的账号插件升级到协议 3 没有这两项，不需要这个参数。
 - `--grant <宿主权限 id>`（可重复）：被管理员撤销过的宿主权限默认不再授出，可选的被放进拒绝列表，必需的让安装在调用核心之前报错；要重新授出就用它点名。不在审查列表里的 id 报错。没有被撤销过的权限不需要它，`--approve` 照清单申请的范围全部授出。
 - `--replace-converter <protocol>:inbound`（可重复）让插件的转换器接管该协议的入站侧；替换内置协议还要 `--confirm-builtin`。不带时全部保留现有的。

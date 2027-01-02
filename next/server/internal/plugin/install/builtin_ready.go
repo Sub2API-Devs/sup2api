@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"path/filepath"
+	"sort"
 
 	"github.com/Masterminds/semver/v3"
 	"gorm.io/gorm"
@@ -30,7 +30,7 @@ func (s *Service) BuiltinRequirements(dir string) (map[string]BuiltinRequirement
 	if err != nil {
 		return nil, err
 	}
-	paths, err := filepath.Glob(filepath.Join(dir, "*.s2plugin"))
+	paths, err := builtinPackagePaths(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -123,7 +123,7 @@ func (s *Service) BuiltinsInstalled(ctx context.Context, want map[string]Builtin
 			}
 		}
 	}
-	return true, nil
+	return s.removedBuiltinsCleared(ctx, g, want, true)
 }
 
 func (s *Service) builtinsReady(ctx context.Context, want map[string]BuiltinRequirement, gen core.Generation, checkLocal bool) (bool, error) {
@@ -169,7 +169,30 @@ func (s *Service) builtinsReady(ctx context.Context, want map[string]BuiltinRequ
 			return false, nil
 		}
 	}
+	if !checkLocal {
+		return s.removedBuiltinsCleared(ctx, g, want, false)
+	}
 	return true, nil
+}
+
+// removedBuiltinsCleared reports whether no stale builtin=true rows remain
+// outside want (or len(want) == 0). When deferMixed is true
+// (BuiltinsInstalled), it also returns true while an older core node is live so
+// the continuous convergence loop does not busy-run EnsureBuiltin; when false
+// (BuiltinsCommitted), the one-shot managed upgrade loop stays alive until old
+// node heartbeats expire and EnsureBuiltin clears the stale flags.
+func (s *Service) removedBuiltinsCleared(ctx context.Context, g *gorm.DB, want map[string]BuiltinRequirement, deferMixed bool) (bool, error) {
+	if len(want) == 0 || (deferMixed && !s.canUnmarkRemovedBuiltins(ctx)) {
+		return true, nil
+	}
+	keys := make([]string, 0, len(want))
+	for k := range want {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var stale bool
+	err := removedBuiltinsQuery(g, keys).Scan(&stale).Error
+	return !stale, err
 }
 
 // builtinState selects the status and active version of built-in plugin key
