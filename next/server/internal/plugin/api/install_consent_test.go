@@ -7,9 +7,16 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/httpapi"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/perm"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/install"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/market"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/pkg"
@@ -50,14 +57,28 @@ func (h *harness) pluginRows() (plugins, versions int) {
 // serveMarket gives h a store whose default channel (id returned) offers
 // key 0.1.0 as data, by publisher pub with trust.
 func (h *harness) serveMarket(data []byte, key, pub, trust string) int64 {
+	return h.serveMarketPackages(pub, trust, map[string]map[string][]byte{key: {"0.1.0": data}})
+}
+
+// serveMarketPackages serves key -> version -> package bytes under publisher pub.
+func (h *harness) serveMarketPackages(pub, trust string, pkgs map[string]map[string][]byte) int64 {
 	h.t.Helper()
-	idx := market.Index{Version: 2, Publishers: []market.IndexPublisher{{ID: pub, Trust: trust, Status: pkg.PublisherActive}},
-		Plugins: []market.IndexPlugin{{Key: key, Name: core.LocalizedText{"en": key}, Publisher: pub,
-			Versions: []market.IndexVersion{{Version: "0.1.0", URL: key + ".s2plugin", SHA256: pkg.SHA256Hex(data), Size: int64(len(data)), HostCompat: ">=0.1.0"}}}}}
-	raw, _ := json.Marshal(idx)
+	files := map[string][]byte{}
+	idx := market.Index{Version: 2, Publishers: []market.IndexPublisher{{ID: pub, Trust: trust, Status: pkg.PublisherActive}}}
+	for key, versions := range pkgs {
+		pl := market.IndexPlugin{Key: key, Name: core.LocalizedText{"en": key}, Publisher: pub}
+		for ver, data := range versions {
+			name := key + "-" + ver + ".s2plugin"
+			files["/m/index-main/"+name] = data
+			pl.Versions = append(pl.Versions, market.IndexVersion{
+				Version: ver, URL: name, SHA256: pkg.SHA256Hex(data), Size: int64(len(data)), HostCompat: ">=0.1.0",
+			})
+		}
+		idx.Plugins = append(idx.Plugins, pl)
+	}
+	files["/m/index-main/index.json"], _ = json.Marshal(idx)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body := map[string][]byte{"/m/index-main/index.json": raw, "/m/index-main/" + key + ".s2plugin": data}[r.URL.Path]
-		_, _ = w.Write(body)
+		_, _ = w.Write(files[r.URL.Path])
 	}))
 	h.t.Cleanup(srv.Close)
 	m := market.New(h.db, h.api.d.Install, srv.Client(), market.Options{MaxPackageBytes: 10 << 20, AllowHTTP: true, BaseURL: srv.URL + "/m/"})
@@ -158,5 +179,62 @@ func TestAPIMarketVersionTrust(t *testing.T) {
 	var trust string
 	if err := h.db.SQL.QueryRow(`SELECT trust_level FROM publishers WHERE name = 'acme'`).Scan(&trust); err != nil || trust != pkg.TrustCommunity {
 		t.Fatalf("publisher trust_level = %q %v", trust, err)
+	}
+}
+
+// POST /plugins/review-upload and /plugins/upload both declare
+// plugin:grant:critical on their route specs and reject non-superadmin callers
+// (holding plugin:install + step-up proof, without plugin:grant:critical) at
+// the install service layer with 403 manual_upload_superadmin before writing
+// any row, while market review/install remains available to them.
+func TestAPIManualUploadRequiresGrantCriticalAndRouteSpecsMatch(t *testing.T) {
+	h, _ := newHarness(t)
+	if _, err := h.db.SQL.ExecContext(context.Background(),
+		`INSERT INTO users (email, password_hash) VALUES ('nobody@x', 'x'), ('manager@x', 'x'), ('runner@x', 'x'), ('installer@x', 'x')`); err != nil {
+		t.Fatal(err)
+	}
+	r := httpapi.NewRouter(gin.New(), tokens{}, authz{})
+	New(Deps{}).RegisterRoutes(r)
+	for _, id := range []string{"POST /plugins/upload", "POST /plugins/review-upload"} {
+		i := slices.IndexFunc(r.Routes(), func(s httpapi.RouteSpec) bool { return s.ID() == id })
+		require.GreaterOrEqual(t, i, 0, id)
+		spec := r.Routes()[i]
+		assert.Equal(t, []perm.Key{PermInstall}, spec.Keys, id)
+		assert.Contains(t, spec.Extra, perm.PluginGrantCritical, id)
+	}
+
+	pkgBytes := pkgtest.Zip(pkgtest.Files(pkgtest.Minimal("demo_min", "0.1.0", "sub2api")))
+	consentJSON, _ := json.Marshal(install.InstallConsent{
+		ConsentRequest: install.ConsentRequest{Grants: []install.GrantInput{{Permission: "kv"}}},
+		PackageSHA256:  pkg.SHA256Hex(pkgBytes),
+	})
+	for _, call := range []struct {
+		path string
+		body multipartBody
+	}{
+		{"/plugins/review-upload", fileBody(t, pkgBytes)},
+		{"/plugins/upload", fileBody(t, pkgBytes)},
+		{"/plugins/upload", consentFileBody(t, pkgBytes, string(consentJSON))},
+	} {
+		code, out := h.do("POST", call.path, "installer", call.body)
+		e, _ := out["error"].(map[string]any)
+		details, _ := e["details"].(map[string]any)
+		if code != http.StatusForbidden || e["code"] != "permission_denied" ||
+			details["permission"] != install.PermGrantCritical || details["reason"] != "manual_upload_superadmin" {
+			t.Fatalf("POST %s by installer = %d %v", call.path, code, out)
+		}
+	}
+	if p, v := h.pluginRows(); p != 0 || v != 0 {
+		t.Fatalf("refused HTTP uploads wrote %d plugins, %d versions", p, v)
+	}
+
+	// Market review and install by the same non-superadmin installer still succeed.
+	src := h.serveMarket(pkgBytes, "demo_min", "sub2api", pkg.TrustOfficial)
+	mktBody := map[string]any{"source_id": src, "publisher": "sub2api", "key": "demo_min", "version": "0.1.0"}
+	if code, out := h.do("POST", "/plugins/review-from-market", "installer", mktBody); code != 200 {
+		t.Fatalf("review-from-market by installer = %d %v", code, out)
+	}
+	if code, out := h.do("POST", "/plugins/install-from-market", "installer", mktBody); code != 200 {
+		t.Fatalf("install-from-market by installer = %d %v", code, out)
 	}
 }

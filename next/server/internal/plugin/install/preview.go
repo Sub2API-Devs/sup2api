@@ -19,6 +19,9 @@ import (
 // (approved: installing it takes no consent), else empty; it has no
 // uploaded_at.
 func (s *Service) ReviewPackage(ctx context.Context, data []byte, actorID int64, opt UploadOptions) (*Review, error) {
+	if err := s.requireManualUpload(ctx, actorID, opt); err != nil {
+		return nil, err
+	}
 	p, err := s.openAndValidate(ctx, data, opt)
 	if err != nil {
 		return nil, err
@@ -30,7 +33,7 @@ func (s *Service) ReviewPackage(ctx context.Context, data []byte, actorID int64,
 	if err != nil {
 		return nil, err
 	}
-	r, err := s.reviewUpload(ctx, p, st, opt.Source == SourceBuiltin, actorID)
+	r, err := s.reviewUpload(ctx, p, st, actorID)
 	if err != nil {
 		return nil, err
 	}
@@ -49,7 +52,7 @@ func (s *Service) previewState(ctx context.Context, p *pkg.Package, opt UploadOp
 		if st, err = s.readUploadState(ctx, tx, p, opt, false); err != nil {
 			return err
 		}
-		prior, err = priorVersion(store.G(ctx, tx), p, opt.Source)
+		prior, err = priorVersion(store.G(ctx, tx), p)
 		return err
 	})
 	return st, prior, err

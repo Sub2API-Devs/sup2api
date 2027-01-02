@@ -405,19 +405,6 @@ describe('plugin consent page', () => {
     expect(mocks.post.mock.calls[0][1]).toMatchObject({ grants: [{ permission: 'http.client' }], denied: ['db.core_read'] })
   })
 
-  it('on a manual upload upgrade, requires the grant right even for carried-over critical permissions', async () => {
-    mocks.lacks = new Set(['plugin:grant:critical'])
-    const w = render(review({
-      signature_status: 'unsigned',
-      host_permissions: [{ id: 'ui.native', risk: 'critical', current_status: 'granted', current_scope: null }] as never,
-      diff: { added: [], widened: [], removed: [] } as never
-    }))
-    await flushPromises()
-    expect((w.get('[data-testid="consent-approve"]').element as HTMLButtonElement).disabled).toBe(true)
-    expect(w.text()).toContain(i18n.global.t('plugins.consent.blockedByPermission', { list: '原生界面' }))
-    expect(w.text()).toContain('plugin:grant:critical')
-  })
-
   it('does not disable the upgrade button for an already-approved version when the caller lacks grant permissions', async () => {
     mocks.lacks = new Set(['plugin:grant:critical', 'plugin:grant:db_schema_unconfined'])
     const w = render(review({
@@ -425,10 +412,10 @@ describe('plugin consent page', () => {
       signature_status: 'unsigned',
       needs_db_schema_unconfined: true,
       host_permissions: [
-        { id: 'ui.native', risk: 'critical', current_status: 'granted', current_scope: null },
-        { id: 'db.schema', risk: 'high', current_status: 'granted', current_scope: null }
+        { id: 'ui.native', risk: 'critical' },
+        { id: 'db.schema', risk: 'high' }
       ] as never,
-      diff: { added: [], widened: [], removed: [] } as never
+      diff: null
     }))
     await flushPromises()
     expect((w.get('[data-testid="consent-approve"]').element as HTMLButtonElement).disabled).toBe(false)

@@ -2,11 +2,13 @@ package install
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/pkg"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/pkg/pkgtest"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
 // fromMarket are the options of an install from market source src whose
@@ -96,29 +98,32 @@ func TestReservedPublisherFromMarket(t *testing.T) {
 	}
 }
 
-// When an identical package was manually uploaded first and left awaiting
-// consent (signature_status=unsigned, trust_level=NULL), installing it from
-// the store after index sha256 verification updates signature_status and
-// trust_level on the unapproved row so store trust and carry-over rules apply.
+// When an identical package was manually uploaded first (by a superadmin) and
+// left awaiting consent (signature_status=unsigned, trust_level=NULL), a later
+// market install updates signature_status and trust_level on the unapproved
+// row after index sha256 verification so store trust applies.
 func TestMarketInstallPromotesIdenticalUnapprovedManualUpload(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
 
-	// 1. First install of official package with db.schema: manual upload awaits
-	// consent and blocks e.limited (no db_schema_unconfined), then store install
-	// promotes the row to indexed/official and succeeds for e.limited.
-	m1 := guardWithoutNativeUI("mkt_promote", "1.0.0", "sub2api")
-	pkg1 := pkgtest.Build(m1, pkgtest.Key{})
-	if rev, err := e.svc.Upload(ctx, pkg1, e.limited, UploadOptions{Source: "upload"}); err != nil || rev.ConsentStatus != ConsentAwaiting {
+	m := pkgtest.Guard("mkt_promote", "1.0.0", "acme")
+	m.HostUICompat = ""
+	m.UI = nil
+	m.HostPermissions = slices.DeleteFunc(m.HostPermissions, func(hp manifest.HostPermission) bool {
+		return hp.ID == "ui.native" || hp.ID == "ui.menu"
+	})
+	pkg1 := pkgtest.Build(m, pkgtest.Key{})
+	if rev, err := e.svc.Upload(ctx, pkg1, e.admin, UploadOptions{Source: "upload"}); err != nil || rev.ConsentStatus != ConsentAwaiting {
 		t.Fatalf("manual pre-upload: rev=%+v err=%v", rev, err)
 	}
-	if _, err := e.svc.Consent(ctx, "mkt_promote", "1.0.0", grantsWithScopes(m1), e.limited); errCode(err) != "permission_denied" {
-		t.Fatalf("manual consent by e.limited = %v; want permission_denied", err)
+	if _, err := e.svc.Consent(ctx, "_acme__mkt_promote", "1.0.0", grantsWithScopes(m), e.limited); errCode(err) != "permission_denied" {
+		t.Fatalf("manual consent by e.limited = %v; want permission_denied (needs db_schema_unconfined)", err)
 	}
-	mktOpt := fromMarket("1", "sub2api", pkg.TrustOfficial)
+
+	mktOpt := fromMarket("1", "acme", pkg.TrustOfficial)
 	mktOpt.PackageURL = "https://github.com/touwaeriol/sup2api-plugin/releases/download/plugin-mkt_promote-v1.0.0/mkt_promote-1.0.0.s2plugin"
 	if _, err := e.svc.InstallWithConsent(ctx, pkg1, e.limited, mktOpt, InstallConsent{
-		ConsentRequest: grantsWithScopes(m1),
+		ConsentRequest: grantsWithScopes(m),
 		PackageSHA256:  pkg.SHA256Hex(pkg1),
 	}); err != nil {
 		t.Fatalf("store InstallWithConsent over identical unapproved upload: %v", err)
@@ -126,31 +131,11 @@ func TestMarketInstallPromotesIdenticalUnapprovedManualUpload(t *testing.T) {
 	var sigStatus, pkgURL string
 	var trustLevel *string
 	if err := e.db.SQL.QueryRowContext(ctx,
-		`SELECT signature_status, trust_level, package_url FROM plugin_versions WHERE plugin_key = 'mkt_promote' AND version = '1.0.0'`).
+		`SELECT signature_status, trust_level, package_url FROM plugin_versions WHERE plugin_key = '_acme__mkt_promote' AND version = '1.0.0'`).
 		Scan(&sigStatus, &trustLevel, &pkgURL); err != nil {
 		t.Fatal(err)
 	}
 	if sigStatus != pkg.SigIndexed || trustLevel == nil || *trustLevel != pkg.TrustOfficial || pkgURL != mktOpt.PackageURL {
 		t.Fatalf("promoted row: sig=%q trust=%v url=%q", sigStatus, trustLevel, pkgURL)
-	}
-
-	// 2. Store upgrade carrying critical grants over an identical unapproved manual upload.
-	baseM := pkgtest.Guard("mkt_upg", "1.0.0", "sub2api")
-	if _, err := e.svc.InstallWithConsent(ctx, pkgtest.Build(baseM, pkgtest.Key{}), e.admin, UploadOptions{Source: "upload"}, InstallConsent{
-		ConsentRequest: grantsWithScopes(baseM),
-		PackageSHA256:  pkg.SHA256Hex(pkgtest.Build(baseM, pkgtest.Key{})),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := e.db.SQL.ExecContext(ctx, `UPDATE plugins SET status = 'enabled', active_version = '1.0.0' WHERE key = 'mkt_upg'`); err != nil {
-		t.Fatal(err)
-	}
-	upgPkg := pkgtest.Build(pkgtest.Guard("mkt_upg", "1.0.1", "sub2api"), pkgtest.Key{})
-	if rev, err := e.svc.Upload(ctx, upgPkg, e.limited, UploadOptions{Source: "upload"}); err != nil || rev.ConsentStatus != ConsentAwaiting {
-		t.Fatalf("manual upgrade pre-upload: rev=%+v err=%v", rev, err)
-	}
-	upgRev, err := e.svc.Upload(ctx, upgPkg, e.limited, fromMarket("1", "sub2api", pkg.TrustOfficial))
-	if err != nil || upgRev.ConsentStatus != ConsentApproved {
-		t.Fatalf("store upgrade carry-over over unapproved manual row: rev=%+v err=%v", upgRev, err)
 	}
 }

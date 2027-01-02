@@ -150,6 +150,7 @@ export default {
     plugin: 'Plugin',
     nodes: 'Nodes',
     upload: 'Upload plugin',
+    uploadSuperadminOnly: 'Manual plugin upload requires a super administrator (plugin:grant:critical)',
     badFile: 'Please choose a .s2plugin package.',
     searchPlaceholder: 'Search name, key or publisher',
     allStatuses: 'All statuses',
@@ -595,6 +596,7 @@ export default {
   errors: {
     packageGone: 'No reachable node holds the package of this plugin version (the nodes holding it may be down, or it was cleaned up after a failed upgrade). Bring a node that holds it back online, upload it again, or install it from the market.',
     clusterChangeBusy: 'Another cluster change (a plugin or core change) is being submitted. Try again in a moment.',
-    publisherReserved: 'The publisher sub2api is reserved for the official plugins: only a manually uploaded package, a built-in plugin, or a plugin listed as official by the official store may name it.'
+    publisherReserved: 'The publisher sub2api is reserved for the official plugins: only a manually uploaded package, a built-in plugin, or a plugin listed as official by the official store may name it.',
+    manualUploadSuperadmin: 'Manual plugin upload requires a super administrator (plugin:grant:critical).'
   }
 }

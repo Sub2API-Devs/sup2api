@@ -142,7 +142,7 @@ func TestBuiltinTakesBackRetiredKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	data := pkgtest.Build(pkgtest.Minimal("acme_tool", "1.0.0", "sub2api"), e.root)
-	if _, err := e.svc.Upload(ctx, data, 0, UploadOptions{}); errCode(err) != "plugin_key_retired" {
+	if _, err := e.svc.Upload(ctx, data, e.admin, UploadOptions{}); errCode(err) != "plugin_key_retired" {
 		t.Fatalf("hand upload: %v", err)
 	}
 	if _, err := e.svc.Upload(ctx, data, 0, UploadOptions{Source: "builtin"}); err != nil {

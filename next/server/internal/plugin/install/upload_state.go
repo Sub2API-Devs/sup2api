@@ -141,13 +141,13 @@ func (s *Service) readPrior(ctx context.Context, tx *gorm.DB, m *manifest.Manife
 // ReviewPackage): the consent matrix as actorID would consent
 // (resolveRoleGrants) and the migrations against the plugin's records.
 // The consent status and upload time are the caller's.
-func (s *Service) reviewUpload(ctx context.Context, p *pkg.Package, st *uploadState, builtin bool, actorID int64) (*Review, error) {
+func (s *Service) reviewUpload(ctx context.Context, p *pkg.Package, st *uploadState, actorID int64) (*Review, error) {
 	r := buildReview(p.Manifest, p.Files, st.verification, s.opt.HostVersion, st.current)
 	r.noteRevoked(st.revoked)
 	if err := s.resolveRoleGrants(ctx, r, p.Manifest, actorID); err != nil {
 		return nil, err
 	}
-	s.noteDBSchema(r, p.Manifest, builtin || r.SignatureStatus == pkg.SigIndexed)
+	s.noteDBSchema(r, p.Manifest)
 	if err := s.noteDatabase(ctx, r); err != nil {
 		return nil, err
 	}

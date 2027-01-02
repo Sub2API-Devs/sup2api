@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/pkg/pkgtest"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/registry/registrytest"
 
 	"github.com/alicebob/miniredis/v2"
@@ -22,14 +23,18 @@ func TestInstallMutationsBlockedDuringCoreUpdateWhileRevokeGrantAllowed(t *testi
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 	defer rdb.Close()
 	g := &cluster.PluginMutations{DB: db, Locker: cluster.NewLocker(rdb, nil)}
-	s := New(Deps{DB: db, Mutations: g, Nodes: emptyNodes{}, Packages: registrytest.Source()}, Options{})
+	s := New(Deps{
+		DB: db, Authz: &fakeAuthz{perms: map[int64]map[string]bool{0: {PermGrantCritical: true}}},
+		Mutations: g, Nodes: emptyNodes{}, Packages: registrytest.Source(),
+	}, Options{})
+	samplePkg := pkgtest.Build(pkgtest.Minimal("guard", "1.0.1", "sub2api"), pkgtest.Key{})
 	if _, err := db.SQL.ExecContext(ctx, `CREATE SCHEMA updater;CREATE TABLE updater.upgrades(status text);INSERT INTO updater.upgrades VALUES('paused');
 		INSERT INTO plugins(key,name,status)VALUES('guard','{}','installed');
 		INSERT INTO plugin_permission_grants(plugin_key,permission,scope,status,plugin_version,manifest_hash)VALUES('guard','lock','{}','granted','1.0.0','hash')`); err != nil {
 		t.Fatal(err)
 	}
 	for _, fn := range []func() error{
-		func() error { _, err := s.Upload(ctx, nil, 0, UploadOptions{}); return err },
+		func() error { _, err := s.Upload(ctx, samplePkg, 0, UploadOptions{}); return err },
 		func() error { _, err := s.Consent(ctx, "guard", "1", ConsentRequest{}, 0); return err },
 		func() error { return s.Reject(ctx, "guard", "1", 0) },
 		func() error { _, err := s.Uninstall(ctx, "guard", UninstallOptions{}, 0); return err },
@@ -59,7 +64,10 @@ func TestUninstallReleasesSubmissionLockBeforeWaitingForPhysicalStop(t *testing.
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 	defer rdb.Close()
 	g := &cluster.PluginMutations{DB: db, Locker: cluster.NewLocker(rdb, nil)}
-	s := New(Deps{DB: db, Mutations: g, Nodes: emptyNodes{}, Packages: registrytest.Source()}, Options{})
+	s := New(Deps{
+		DB: db, Authz: &fakeAuthz{perms: map[int64]map[string]bool{0: {PermGrantCritical: true}}},
+		Mutations: g, Nodes: emptyNodes{}, Packages: registrytest.Source(),
+	}, Options{})
 	if _, err := db.SQL.ExecContext(ctx, `INSERT INTO plugins(key,name,status)VALUES('guard','{}','disabled');INSERT INTO plugin_runtime_nodes(plugin_key,boot_id)VALUES('guard','lost-boot')`); err != nil {
 		t.Fatal(err)
 	}
