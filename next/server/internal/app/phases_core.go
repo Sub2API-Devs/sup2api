@@ -13,6 +13,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/background"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/billing"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/clitransport"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/config"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/environment"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/event"
@@ -39,10 +40,7 @@ import (
 func (b *boot) buildCoreServices() (*pkg.TrustStore, error) {
 	b.events = event.NewPublisher(b.db)
 	b.reg = registry.New()
-	trust, err := b.trustStore()
-	if err != nil {
-		return nil, err
-	}
+	trust := b.trustStore()
 	b.buildPackages(trust)
 	for _, step := range []func() error{b.buildBilling, b.buildSettlement, b.buildIdentity, b.buildKeys, b.buildAccounts, b.startReconcile, b.buildMoney} {
 		if err := step(); err != nil {
@@ -52,17 +50,13 @@ func (b *boot) buildCoreServices() (*pkg.TrustStore, error) {
 	return trust, nil
 }
 
-// trustStore is what plugin packages are verified against.
-func (b *boot) trustStore() (*pkg.TrustStore, error) {
-	trust, err := pkg.NewTrustStore(b.cfg.Plugins.OfficialRootKeys, b.cfg.Plugins.AllowUnsigned)
-	if err != nil {
-		return nil, fmt.Errorf("plugin trust: %w", err)
+// trustStore builds the plugin trust store and logs any deprecated plugin
+// signature environment variables left in old deployment configurations.
+func (b *boot) trustStore() *pkg.TrustStore {
+	if vars := config.DeprecatedPluginEnv(); len(vars) > 0 {
+		b.log.Info("ignoring deprecated plugin signature environment variables", "vars", vars)
 	}
-	if !b.cfg.Plugins.VerifySignatures {
-		trust.SetVerifySignatures(false)
-		b.log.Warn("plugin signature verification is disabled (SUB2API_PLUGIN_VERIFY_SIGNATURES=false)")
-	}
-	return trust, nil
+	return pkg.NewTrustStore()
 }
 
 // buildPackages builds the plugin package store and the market client.

@@ -5,10 +5,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/gzip"
-	"crypto/ed25519"
-	"crypto/rand"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"io"
 	"os"
@@ -290,32 +287,5 @@ func TestPackDeclaresEveryPlatformInOneManifest(t *testing.T) {
 	dup := append(args[:len(args):len(args)], "--platform", "linux/amd64="+root)
 	if err := run(dup, io.Discard); err == nil {
 		t.Fatal("accepted a platform twice")
-	}
-}
-
-// pubkey prints builtin/trust.pub from a plugin signing key: the 32-byte seed
-// sub2api-plugin keygen stores, or a 64-byte private key.
-func TestPubkeyReadsPluginKeys(t *testing.T) {
-	root := t.TempDir()
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := base64.StdEncoding.EncodeToString(pub) + "\n"
-	key := filepath.Join(root, "plugin.key")
-	for _, b := range [][]byte{priv.Seed(), priv} {
-		if err = os.WriteFile(key, []byte(base64.StdEncoding.EncodeToString(b)+"\n"), 0600); err != nil {
-			t.Fatal(err)
-		}
-		var out bytes.Buffer
-		if err = run([]string{"pubkey", "--key", key}, &out); err != nil || out.String() != want {
-			t.Fatalf("pubkey of a %d-byte key %q: %v", len(b), out.String(), err)
-		}
-	}
-	if err = os.WriteFile(key, []byte("bm90IGEga2V5\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err = run([]string{"pubkey", "--key", key}, io.Discard); err == nil {
-		t.Fatal("accepted an invalid key")
 	}
 }

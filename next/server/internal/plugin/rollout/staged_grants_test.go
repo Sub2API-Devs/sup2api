@@ -83,11 +83,8 @@ type stagedEnv struct {
 func newStagedEnv(t *testing.T) *stagedEnv {
 	h := newHarness(t)
 	ctx := context.Background()
-	e := &stagedEnv{h: h, bin: registrytest.TestPlugin(t), reg: registry.New(), root: pkgtest.NewKey("root-1")}
-	ts, err := pkg.NewTrustStore([]string{e.root.ID + "=" + e.root.PubB64()}, false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	e := &stagedEnv{h: h, bin: registrytest.TestPlugin(t), reg: registry.New()}
+	ts := pkg.NewTrustStore()
 	defaults := install.NewDefaultsApplier(h.rec)
 	schemas := dbschematest.New(t, h.db, testutil.DSN(h.db))
 	t.Cleanup(func() { _ = schemas.Drop(context.Background(), h.key, true) })
@@ -97,6 +94,7 @@ func newStagedEnv(t *testing.T) *stagedEnv {
 	cipher, _ := secret.New(make([]byte, 32))
 	nd := &registrytest.Node{RDB: h.rdb, ID: "solo", Boot: "boot-solo"}
 	nd.Heartbeat(ctx)
+	var err error
 	if e.grt, err = grpcruntime.New(grpcruntime.Options{DB: h.db, Redis: h.rdb, Cipher: cipher, Node: nd,
 		Launcher: &registrytest.Launcher{}, DataDir: t.TempDir()}); err != nil {
 		t.Fatal(err)

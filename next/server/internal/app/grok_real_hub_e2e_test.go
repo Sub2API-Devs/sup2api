@@ -5,9 +5,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"crypto/ed25519"
 	"crypto/rand"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -35,7 +33,6 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/testutil"
 	"github.com/Sub2API-Devs/sup2api/runtime-contract/secret"
 	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
-	"github.com/Sub2API-Devs/sup2api/sdk/pkgsig"
 )
 
 // The Grok pipeline end to end: two core nodes on one PostgreSQL and one miniredis, the compiled grok_build plugin, a
@@ -348,12 +345,6 @@ func grokBuildBuiltin(t *testing.T) (builtinDir, trustKey string) {
 	files[m.Icon] = read(filepath.Join(src, filepath.FromSlash(m.Icon)))
 	files[m.UI.Native.Entry] = []byte("export function register() {}\n") // no browser runs it
 
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
-	must(err)
-	sig, err := pkgsig.Sign(files, m.Publisher, "grok-e2e", priv)
-	must(err)
-	files[pkgsig.SignatureFile], err = json.Marshal(sig)
-	must(err)
 	var pkg bytes.Buffer
 	zw := zip.NewWriter(&pkg)
 	for name, content := range files {
@@ -371,7 +362,7 @@ func grokBuildBuiltin(t *testing.T) (builtinDir, trustKey string) {
 	must(os.MkdirAll(builtinDir, 0o755))
 	must(os.WriteFile(filepath.Join(builtinDir, m.Key+"-"+m.Version+".s2plugin"), pkg.Bytes(), 0o600))
 	must(os.WriteFile(filepath.Join(builtinDir, "install-only.txt"), nil, 0o600))
-	return builtinDir, "grok-e2e=" + base64.StdEncoding.EncodeToString(pub)
+	return builtinDir, ""
 }
 
 // ---- the running system

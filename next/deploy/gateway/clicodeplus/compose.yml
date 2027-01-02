@@ -28,11 +28,7 @@ services:
       - ./config/sup2api-ccp.json:/etc/sub2api/shell.json:ro
       - sup2api-ccp-data:/var/lib/sub2api
     environment:
-      SUB2API_PLUGIN_OFFICIAL_KEYS: ${PLUGIN_TRUST_KEY:?}
-      SUB2API_BUILTIN_TRUST_KEY: ${PLUGIN_TRUST_KEY:?}
-      # Plugin packages are signed with sup2api-plugins-2026 (keys/plugin-sign on ovh);
-      # PLUGIN_TRUST_KEY is that key. Landlock was checked against every plugin (2026-10-29).
-      SUB2API_PLUGIN_VERIFY_SIGNATURES: "true"
+      # Landlock was checked against every plugin (2026-10-29).
       SUB2API_PLUGIN_LANDLOCK: "true"
       DATABASE_URL: ${DATABASE_URL:?}
       SUB2API_PG_MAX_CONNS: "10"

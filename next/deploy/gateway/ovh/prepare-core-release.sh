@@ -22,16 +22,14 @@ if docker image inspect "$tag" >/dev/null 2>&1; then echo 'image tag already exi
 docker buildx build --help | grep -q -- --cgroup-parent || exit 1
 source_schema=
 source_version=
-trust_hash=
 for node in sup2api-1 sup2api-2 sup2api-3 sup2api-4; do
   schema=$(docker exec "$node" /var/lib/sub2api/current/bin/sub2api schema-contract)
   oldversion=$(docker exec "$node" /var/lib/sub2api/current/bin/sub2api version)
-  trust=$(docker exec "$node" sha256sum /var/lib/sub2api/current/builtin/trust.pub | cut -d ' ' -f1)
-  [ -n "$schema" ] && [ -n "$trust" ] || exit 1
+  [ -n "$schema" ] || exit 1
   if [ -n "$source_schema" ]; then
-    [ "$schema" = "$source_schema" ] && [ "$oldversion" = "$source_version" ] && [ "$trust" = "$trust_hash" ] || { echo 'live nodes disagree' >&2; exit 1; }
+    [ "$schema" = "$source_schema" ] && [ "$oldversion" = "$source_version" ] || { echo 'live nodes disagree' >&2; exit 1; }
   fi
-  source_schema=$schema; source_version=$oldversion; trust_hash=$trust
+  source_schema=$schema; source_version=$oldversion
 done
 [ "$version" != "$source_version" ] || { echo 'target is already live' >&2; exit 1; }
 [ "$(printf '%s\n%s\n' "$source_version" "$version" | sort -V | tail -1)" = "$version" ] || { echo 'target version must increase' >&2; exit 1; }
@@ -53,9 +51,9 @@ control=$(sudo systemctl show "$slice" --property=ControlGroup --value)
 [ "$(cat "/sys/fs/cgroup$control/memory.max")" = '4294967296' ] || { echo 'memory quota not applied' >&2; exit 1; }
 mkdir -p "$managed/stage" "$publish"
 mkdir "$stage"
-printf 'source_commit=%s\nsource_version=%s\nsource_schema=%s\ntrust_sha256=%s\nslice=%s\n' "$sha" "$source_version" "$source_schema" "$trust_hash" "$slice" > "$stage/preparation.txt"
+printf 'source_commit=%s\nsource_version=%s\nsource_schema=%s\nslice=%s\n' "$sha" "$source_version" "$source_schema" "$slice" > "$stage/preparation.txt"
 docker buildx build --builder default --cgroup-parent "$slice" --target build --load \
-  --build-arg VERSION="$version" --build-arg REQUIRE_EXISTING_DEV_KEY=1 --build-arg BUILD_MAX_PROCS=2 \
+  --build-arg VERSION="$version" --build-arg BUILD_MAX_PROCS=2 \
   -f "$src/Dockerfile" -t "$tag" "$repo"
 cid=$(docker create "$tag")
 docker cp "$cid:/out/bin" "$stage/bin"
@@ -64,7 +62,6 @@ docker rm "$cid" >/dev/null
 cid=
 [ "$(git -C "$repo" rev-parse HEAD)" = "$sha" ] && [ -z "$(git -C "$repo" status --porcelain --untracked-files=all)" ] || { echo 'checkout changed during build' >&2; exit 1; }
 [ "$("$stage/bin/sub2api" version)" = "$version" ] || { echo 'candidate version mismatch' >&2; exit 1; }
-[ "$(sha256sum "$stage/builtin/trust.pub" | cut -d ' ' -f1)" = "$trust_hash" ] || { echo 'plugin signing trust changed; release not packaged' >&2; exit 1; }
 # Package only bin and builtin, not local preparation evidence.
 payload=$stage/payload
 mkdir "$payload"

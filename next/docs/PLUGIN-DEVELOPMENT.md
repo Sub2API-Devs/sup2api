@@ -996,7 +996,7 @@ SUB2API_ACCESS_KEY=sak_… sub2api-plugin install --server <核心地址> <file.
 SUB2API_ACCESS_KEY=sak_… sub2api-plugin install --server <核心地址> --approve <file.s2plugin>   # 批准并安装，不启用
 ```
 
-- `pack` 默认每个 `.s2plugin` 只含一个平台（`runtimes/` 下只有一个平台时可省略 `--platform`）；商店发布先用 `--shared-only` 打出 `runtimes/` 以外的共享归档，各平台作业再用 `--shared` 合包，以保证同一版本各平台包的共享摘要一致（`sub2api-plugin compare` 核验，CONTRACTS §135）；`--all-platforms` 只给内置插件包（`build-demo.sh`）和本地市场用。
+- `pack` 默认每个 `.s2plugin` 只含一个平台（`runtimes/` 下只有一个平台时可省略 `--platform`）；商店发布先用 `--shared-only` 打出 `runtimes/` 以外的共享归档，各平台作业再用 `--shared` 合包，以保证同一版本各平台包的共享摘要一致（`sub2api-plugin compare` 核验，CONTRACTS §135）；`--all-platforms` 只给内置插件包（`build-demo.sh`）和本地市场用。插件包不签名（核心 0.3.38 起去掉签名验证与 `keygen`/`sign`/`verify` 子命令，旧包带 `signature.json` 时直接忽略，CONTRACTS §182）。
 
 - `validate` 通过时打印 `<key> <version> ok`。告警（`converter_duplicate`）打到 stderr，不影响退出码。
 - `install` 不带 `--approve` 时只把审查结果打到 stderr：宿主权限与风险、声明的转换器各侧现在由谁提供、风险项、告警。`suggested_unserved` 告警只在这里出现：离线的 `validate` 不知道宿主装了哪些转换器（CONTRACTS §149.2）。带 `--approve` 时版本被批准，**不启用**；启用或升级另走控制台或 `POST /plugins/:key/enable`、`/upgrade`。

@@ -139,7 +139,6 @@ const children: RouteRecordRaw[] = [
     component: () => import('@/views/plugins/MarketPluginView.vue'),
     meta: { perm: 'plugin:market:read', title: 'nav.crumbs.marketPlugin', parent: '/market' }
   },
-  { path: 'publishers', component: () => import('@/views/plugins/PublishersView.vue'), meta: { perm: 'publisher:read', title: 'nav.items.publishers' } },
   { path: 'nodes', component: () => import('@/views/nodes/NodesView.vue'), meta: { perm: 'node:read', title: 'nav.items.nodes' } },
   { path: 'system/tasks', component: () => import('@/views/tasks/TasksView.vue'), meta: { perm: 'task:read', title: 'nav.items.tasks' } },
   { path: 'system/upgrades', component: () => import('@/views/upgrades/UpgradesView.vue'), meta: { perm: 'system:update:read', title: 'upgrades.title' } },

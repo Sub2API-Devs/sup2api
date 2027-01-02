@@ -720,15 +720,24 @@ func TestScopeWithin(t *testing.T) {
 	}
 }
 
-func TestOpenParsesSignature(t *testing.T) {
-	k := pkgtest.NewKey("k1")
+func TestOpenIgnoresLegacySignatureAndAcceptsUnsigned(t *testing.T) {
 	m := pkgtest.Guard("guard", "0.1.0", "sub2api")
-	p, err := Open(pkgtest.Build(m, k), Limits{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if p.Signature == nil || p.Signature.KeyID != "k1" || p.Manifest.Key != "guard" || len(p.SHA256) != 64 {
-		t.Fatalf("package = %+v", p.Signature)
+	for name, b := range map[string][]byte{
+		"unsigned": pkgtest.Build(m, pkgtest.Key{}),
+		"legacy":   pkgtest.Build(m, pkgtest.NewKey("k1")),
+		"broken_sig": func() []byte {
+			f := pkgtest.Files(m)
+			f["signature.json"] = []byte("{not-json")
+			return pkgtest.Zip(f)
+		}(),
+	} {
+		p, err := Open(b, Limits{})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if p.Manifest.Key != "guard" || len(p.SHA256) != 64 {
+			t.Fatalf("%s: package = %+v", name, p)
+		}
 	}
 	if _, err := Open(pkgtest.Zip(map[string][]byte{"x": []byte("1")}), Limits{}); err == nil {
 		t.Fatal("expected missing manifest")

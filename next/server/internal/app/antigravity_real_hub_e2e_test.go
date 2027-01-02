@@ -4,7 +4,6 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
@@ -36,7 +35,6 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/testutil"
 	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/sdk/pgdb/pgdbtool"
-	"github.com/Sub2API-Devs/sup2api/sdk/pkgsig"
 )
 
 // Contract reason prefixes from subhubclient.{ReasonVerificationRequired,ReasonAccountBanned,ReasonAccountQuota}
@@ -686,21 +684,6 @@ func compileSignedAntigravityPluginBundle() (pkgName string, pkgZip []byte, trus
 		files[m.UI.Native.Entry] = []byte("export function register() {}\n")
 	}
 
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		return "", nil, "", err
-	}
-	const keyID = "antigravity-wire-dev"
-	sig, err := pkgsig.Sign(files, m.Publisher, keyID, priv)
-	if err != nil {
-		return "", nil, "", err
-	}
-	sigBytes, err := json.Marshal(sig)
-	if err != nil {
-		return "", nil, "", err
-	}
-	files[pkgsig.SignatureFile] = sigBytes
-
 	paths := make([]string, 0, len(files))
 	for p := range files {
 		paths = append(paths, p)
@@ -722,8 +705,7 @@ func compileSignedAntigravityPluginBundle() (pkgName string, pkgZip []byte, trus
 	}
 
 	pkgName = fmt.Sprintf("%s-%s.s2plugin", m.Key, m.Version)
-	pubB64 := base64.StdEncoding.EncodeToString(pub)
-	return pkgName, zipBuf.Bytes(), keyID + "=" + pubB64, nil
+	return pkgName, zipBuf.Bytes(), "", nil
 }
 
 // TestAntigravityRealHubTwoNodeEndToEnd runs a real 4-process cluster pipeline:

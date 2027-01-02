@@ -111,5 +111,5 @@ func checkReserved(m *manifest.Manifest, source, trust string, dev bool) error {
 	if dev || m.Publisher != manifest.OfficialPublisher || trust == pkg.TrustOfficial || source == "builtin" {
 		return nil
 	}
-	return ErrReservedPublisher.WithMessage(fmt.Sprintf("publisher %q is reserved for the first-party plugins: only an official package (signed by an official key, or listed by the official store under an official publisher) may name it", m.Publisher))
+	return ErrReservedPublisher.WithMessage(fmt.Sprintf("publisher %q is reserved for the first-party plugins: only an official package (uploaded directly, shipped as built-in, or listed by the official store under an official publisher) may name it", m.Publisher))
 }

@@ -16,14 +16,14 @@ import (
 type Package struct {
 	Raw          []byte            // the .s2plugin bytes as uploaded
 	SHA256       string            // hex sha256 of Raw
-	Files        map[string][]byte // path -> content (includes signature.json)
+	Files        map[string][]byte // path -> content (any legacy signature.json is ignored)
 	Manifest     *manifest.Manifest
 	ManifestRaw  []byte
-	ManifestHash string            // hex sha256 of manifest.json
-	Signature    *pkgsig.Signature // nil when the package is unsigned
+	ManifestHash string // hex sha256 of manifest.json
 }
 
-// Open unpacks data and parses manifest.json and signature.json.
+// Open unpacks data and parses manifest.json. Any legacy signature.json entry
+// in the archive is ignored.
 func Open(data []byte, lim Limits) (*Package, error) {
 	files, err := Unpack(data, lim)
 	if err != nil {
@@ -37,25 +37,14 @@ func Open(data []byte, lim Limits) (*Package, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &Package{
+	return &Package{
 		Raw:          data,
 		SHA256:       SHA256Hex(data),
 		Files:        files,
 		Manifest:     m,
 		ManifestRaw:  raw,
 		ManifestHash: SHA256Hex(raw),
-	}
-	if sb, ok := files[pkgsig.SignatureFile]; ok {
-		var sig pkgsig.Signature
-		if err := json.Unmarshal(sb, &sig); err != nil {
-			return nil, invalidPackage("signature.json is not valid JSON")
-		}
-		if sig.Publisher == "" || sig.KeyID == "" || sig.Signature == "" {
-			return nil, invalidPackage("signature.json is incomplete")
-		}
-		p.Signature = &sig
-	}
-	return p, nil
+	}, nil
 }
 
 // ParseManifest decodes manifest.json. Unknown fields are tolerated so newer

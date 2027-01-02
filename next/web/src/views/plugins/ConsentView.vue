@@ -17,7 +17,6 @@ import ProvidesSummary from './consent/ProvidesSummary.vue'
 import HostPermissionTable from './consent/HostPermissionTable.vue'
 import type { HPRow } from './consent/hostPermission'
 import { useConsentLabels } from './consent/hostPermission'
-import { useOptionalT } from '@/composables/optionalText'
 import { permissionFate, useConsentMatrix } from './consent/consentMatrix'
 import ConsentNeed from './consent/ConsentNeed.vue'
 import UpgradePermissionChanges from './consent/UpgradePermissionChanges.vue'
@@ -39,7 +38,6 @@ import { confirmDiscard } from '@/composables/confirmDiscard'
 import { P } from '@/generated/permissions'
 
 const { t } = useI18n()
-const tr = useOptionalT()
 const auth = useAuthStore()
 
 const { source, review, loading, failure, busy, settled, isUpgrade, load, approve, reject, cancel } = useConsentTarget()
@@ -141,16 +139,9 @@ const choicesUnsaved = computed(() => review.value?.consent_status === 'approved
 const otherWarnings = computed(() => asArray<ConverterWarning>(review.value?.warnings).filter((w) => w.code !== 'converter_duplicate'))
 const missingRequired = computed(() => rows.value.filter((r) => !r.optional && !checked[r.id]))
 const blockedByPermission = computed(() => rows.value.filter((r) => !r.optional && !r.allowed))
-// A market install is vouched for by its index, not its signature (CONTRACTS §136).
-const signatureOk = computed(() => ['valid', 'indexed'].includes(review.value?.signature_status ?? ''))
 // Grants to roles the caller may not name go to a super admin's review instead of blocking (D2).
 const canSubmit = computed(() => !!review.value && review.value.host_compat_ok !== false && blockedByPermission.value.length === 0 && !needsAck.value && !lacksAnswerGrant.value && !needsAnswerAck.value)
 const { colon, hpLabel } = useConsentLabels()
-
-function sigLabel(s: string | undefined): string {
-  const v = s || 'unknown'
-  return tr(`plugins.signature.${v}`, undefined, v)
-}
 
 // ------------------------------------------------------------------ "provides" formatting
 
@@ -216,10 +207,6 @@ onMounted(() => Promise.all([load(), origin.load()]))
                 <TrustBadge :trust="review.trust" />
               </span>
               <span class="inline-flex items-center gap-1.5">
-                <SIcon :name="signatureOk ? 'check' : 'warning'" class="h-4 w-4" :class="signatureOk ? 'text-emerald-500' : 'text-red-500'" />
-                <span :class="signatureOk ? '' : 'font-medium text-red-600 dark:text-red-400'">{{ t('plugins.consent.signature') }}{{ colon }}{{ sigLabel(review.signature_status) }}</span>
-              </span>
-              <span class="inline-flex items-center gap-1.5">
                 <SIcon :name="review.host_compat_ok ? 'check' : 'x'" class="h-4 w-4" :class="review.host_compat_ok ? 'text-emerald-500' : 'text-red-500'" />
                 <span>{{ t('plugins.consent.hostCompat') }} <code class="font-mono text-xs">{{ review.host_compat || '—' }}</code></span>
               </span>
@@ -230,7 +217,7 @@ onMounted(() => Promise.all([load(), origin.load()]))
           </div>
         </div>
       </SCard>
-      <SourceCheck v-if="source.market" :review="review" :origin="origin.origin.value" :version="origin.version.value" />
+      <SourceCheck :review="review" :origin="source.market ? origin.origin.value : null" :version="source.market ? origin.version.value : undefined" :manual="!source.market && review.signature_status !== 'indexed'" />
       <InstallSteps v-if="!source.reject" :upgrade="isUpgrade" :version="review.version" :from="review.upgrade_from" :approved="review.consent_status === 'approved'" />
 
       <!-- warnings -->
@@ -239,9 +226,6 @@ onMounted(() => Promise.all([load(), origin.load()]))
       </SAlert>
       <SAlert v-if="review.request_access" :title="t('plugins.consent.requestAccessTitle')" class="mt-4" data-testid="consent-request-access">
         {{ lt(review.request_access) }}
-      </SAlert>
-      <SAlert v-if="!signatureOk" tone="warning" :title="t('plugins.consent.signatureWarnTitle', { status: sigLabel(review.signature_status) })" class="mt-4">
-        {{ t('plugins.consent.signatureWarnBody') }}
       </SAlert>
 
       <!-- upgrade diff -->

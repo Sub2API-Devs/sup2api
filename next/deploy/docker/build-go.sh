@@ -1,16 +1,12 @@
 #!/bin/sh
-# build-go.sh <src> <out> <keydir>
+# build-go.sh <src> <out>
 #
 # Builds (inside the Docker build stage, cwd-independent):
 #   <out>/bin/sub2api          core server (-X main.Version=$VERSION)
 #   <out>/bin/sub2api-plugin   plugin CLI
-#   <out>/market/              *.s2plugin signed with the dev key, index.json
-#                              (unsigned index v2), dev-official.pub, dev-official.keyid;
+#   <out>/market/              *.s2plugin packages and index.json (index v2);
 #                              index-main and index-develop link to it
-#   <out>/builtin/             the built-in plugins' packages and trust key
-#
-# The dev key lives in <keydir> (a BuildKit cache mount) and is created on
-# first use; it must never be copied into the image.
+#   <out>/builtin/             the built-in plugins' packages
 #
 # GO_BINARIES_ONLY=1 stops after bin/ (cross builds with GOARCH set, whose
 # plugin CLI cannot run here). SKIP_DB_CHECK=0 packs plugins with the GORM
@@ -18,9 +14,7 @@
 set -eu
 SRC=$1
 OUT=$2
-KEYS=$3
 VERSION=${VERSION:-0.3.38}
-KEY_ID=${SUB2API_DEV_KEY_ID:-sub2api-dev}
 if [ -n "${BUILD_MAX_PROCS:-}" ]; then
   case "$BUILD_MAX_PROCS" in
     *[!0-9]*|0) echo 'BUILD_MAX_PROCS must be a positive integer' >&2; exit 1 ;;
@@ -29,12 +23,6 @@ if [ -n "${BUILD_MAX_PROCS:-}" ]; then
   # Limit both each Go process and go-command package compilation concurrency.
   export GOMAXPROCS="$BUILD_MAX_PROCS"
   export GOFLAGS="${GOFLAGS:-} -p=$BUILD_MAX_PROCS"
-fi
-if [ "${REQUIRE_EXISTING_DEV_KEY:-0}" = 1 ]; then
-  [ -s "$KEYS/$KEY_ID.key" ] && [ -s "$KEYS/$KEY_ID.pub" ] || {
-    echo 'release build requires the existing plugin signing key; refusing key generation' >&2
-    exit 1
-  }
 fi
 mkdir -p "$OUT/bin" "$OUT/market" "$OUT/builtin"
 cd "$SRC"
@@ -51,12 +39,6 @@ CLI="$OUT/bin/sub2api-plugin"
 export REQUIRE_EXEC_HELPERS="${REQUIRE_EXEC_HELPERS:-1}"
 export PATH="$OUT/bin:$PATH"
 
-mkdir -p "$KEYS"
-if [ ! -f "$KEYS/$KEY_ID.key" ]; then
-  echo "==> generating dev signing key $KEY_ID"
-  "$CLI" keygen --key-id "$KEY_ID" --out "$KEYS"
-fi
-
 manifest_version() {
   sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$1" | head -n1
 }
@@ -64,7 +46,7 @@ manifest_key() {
   sed -n 's/.*"key"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$1" | head -n1
 }
 
-# build-demo.sh builds, packs and signs one package per
+# build-demo.sh builds and packs one package per
 # plugins/<name>/manifest.json (the list is discovered there, so a new plugin
 # needs no change in either script), plus the e2e fixtures (the anthropic and
 # dynweight upgrade versions, the guard test build), and writes the market
@@ -76,12 +58,8 @@ echo "==> tools/sub2api-plugin/scripts/build-demo.sh"
 # No PostgreSQL in the image build (initdb refuses root): the GORM models
 # are compared with migrations/ by TestDBCheck in CI instead. The release
 # workflow has one and passes SKIP_DB_CHECK=0.
-SKIP_DB_CHECK=${SKIP_DB_CHECK:-1} sh tools/sub2api-plugin/scripts/build-demo.sh "$OUT/market" "$KEYS" "$KEY_ID"
+SKIP_DB_CHECK=${SKIP_DB_CHECK:-1} sh tools/sub2api-plugin/scripts/build-demo.sh "$OUT/market"
 
-# Public half of the dev key; the entrypoint derives the official package key
-# from it.
-cp "$KEYS/$KEY_ID.pub" "$OUT/market/dev-official.pub"
-printf '%s\n' "$KEY_ID" > "$OUT/market/dev-official.keyid"
 # The store reads a channel's index at <base>/index-<branch>/index.json
 # (CONTRACTS §137.6): both seeded channels serve this one market.
 ln -sfn . "$OUT/market/index-main"
@@ -153,8 +131,6 @@ for name in $BUILTIN_PLUGINS_INSTALL_ONLY; do
   esac
 done
 mkdir -p "$OUT/builtin"
-cp "$KEYS/$KEY_ID.pub" "$OUT/builtin/trust.pub"
-printf '%s\n' "$KEY_ID" > "$OUT/builtin/trust.keyid"
 : > "$OUT/builtin/install-only.txt"
 for name in $BUILTIN_PLUGINS $BUILTIN_PLUGINS_INSTALL_ONLY; do
   ver=$(manifest_version "plugins/$name/manifest.json")

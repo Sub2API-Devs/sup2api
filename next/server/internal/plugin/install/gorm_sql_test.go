@@ -3,7 +3,6 @@ package install
 import (
 	"encoding/json"
 	"testing"
-	"time"
 
 	"gorm.io/gorm"
 
@@ -41,10 +40,6 @@ func TestSQLBumpPluginReturning(t *testing.T) {
 	gormtest.Assert(t, func(db *gorm.DB) *gorm.DB {
 		return bumpPluginReturning(db, "demo", &bumpedPlugin{})
 	})
-}
-
-func TestSQLSetPublisherPluginsReason(t *testing.T) {
-	gormtest.Assert(t, func(db *gorm.DB) *gorm.DB { return setPublisherPluginsReason(db, 3, "publisher revoked: leaked key") })
 }
 
 func TestSQLDisableForUninstall(t *testing.T) {
@@ -151,13 +146,6 @@ func TestSQLInsertVersion(t *testing.T) {
 	gormtest.Assert(t, func(db *gorm.DB) *gorm.DB { return db.Create(newVersion(p, ver, UploadOptions{}, 0)) })
 }
 
-func TestSQLInsertPublisherKey(t *testing.T) {
-	notAfter := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
-	gormtest.Assert(t, func(db *gorm.DB) *gorm.DB {
-		return db.Create(newPublisherKey(3, KeyInput{KeyID: "k1", PublicKey: "pk", NotAfter: &notAfter}))
-	})
-}
-
 // --- reads.
 
 func TestSQLPruneGrants(t *testing.T) {
@@ -231,12 +219,5 @@ func TestSQLVersions(t *testing.T) {
 			var row struct{ Status string }
 			return reviewedVersion(db, "demo", "1.2.0").Scan(&row)
 		})
-	})
-}
-
-func TestSQLRunningSignedBy(t *testing.T) {
-	gormtest.Assert(t, func(db *gorm.DB) *gorm.DB {
-		var keys []string
-		return runningSignedBy(db, "k1").Scan(&keys)
 	})
 }

@@ -4,8 +4,6 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -34,7 +32,6 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/testutil"
 	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
-	"github.com/Sub2API-Devs/sup2api/sdk/pkgsig"
 )
 
 type recordedHubCall struct {
@@ -1070,21 +1067,6 @@ func compileSignedCodexPluginBundle() (pkgName string, pkgZip []byte, trustKey s
 		}
 	}
 
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		return "", nil, "", err
-	}
-	const keyID = "codex-wire-dev"
-	sig, err := pkgsig.Sign(files, m.Publisher, keyID, priv)
-	if err != nil {
-		return "", nil, "", err
-	}
-	sigBytes, err := json.Marshal(sig)
-	if err != nil {
-		return "", nil, "", err
-	}
-	files[pkgsig.SignatureFile] = sigBytes
-
 	paths := make([]string, 0, len(files))
 	for p := range files {
 		paths = append(paths, p)
@@ -1106,8 +1088,7 @@ func compileSignedCodexPluginBundle() (pkgName string, pkgZip []byte, trustKey s
 	}
 
 	pkgName = fmt.Sprintf("%s-%s.s2plugin", m.Key, m.Version)
-	pubB64 := base64.StdEncoding.EncodeToString(pub)
-	return pkgName, zipBuf.Bytes(), keyID + "=" + pubB64, nil
+	return pkgName, zipBuf.Bytes(), "", nil
 }
 
 func codexWireBuiltin(t *testing.T) (builtinDir, trustKey string) {
@@ -1233,6 +1214,7 @@ func tryStartCodexWireCoreOnce(t *testing.T, db *store.DB, mr *miniredis.Minired
 	}
 	coreAddr := pickCodexWireAddr(t)
 
+	_ = trustKey
 	cfg := &config.Config{
 		HTTPAddr:               coreAddr,
 		PublicURL:              "http://" + coreAddr,
@@ -1248,8 +1230,6 @@ func tryStartCodexWireCoreOnce(t *testing.T, db *store.DB, mr *miniredis.Minired
 			RunDir:             filepath.Join(workDir, "r"),
 			BuiltinDir:         builtinDir,
 			DevMode:            true,
-			VerifySignatures:   true,
-			OfficialRootKeys:   []string{trustKey},
 			EgressAllowPrivate: true,
 			MaxPackageBytes:    64 << 20,
 		},

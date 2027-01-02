@@ -174,7 +174,7 @@ func (r *packageReview) consent(c converterChoices, restore []string, ackAnswerR
 // print writes what approving the package grants and what its converters
 // meet, for the operator to read before --approve.
 func (r *packageReview) print(w io.Writer) {
-	fmt.Fprintf(w, "%s %s (trust %s, signature %s)\n", r.PluginKey, r.Version, r.Trust, r.SignatureStatus)
+	fmt.Fprintf(w, "%s %s (trust %s, sha256 %s)\n", r.PluginKey, r.Version, r.Trust, r.PackageSHA256)
 	for _, p := range r.HostPermissions {
 		note := ""
 		if p.Revoked {

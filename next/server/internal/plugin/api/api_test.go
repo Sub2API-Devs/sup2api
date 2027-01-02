@@ -296,11 +296,8 @@ func newHarness(t *testing.T, guardConflicts ...core.ResourceConflict) (*harness
 			t.Fatal(err)
 		}
 	}
-	root := pkgtest.NewKey("root-1")
-	ts, err := pkg.NewTrustStore([]string{root.ID + "=" + root.PubB64()}, false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	root := pkgtest.Key{}
+	ts := pkg.NewTrustStore()
 	cfg := config.PluginConfig{MaxPackageBytes: 10 << 20, MaxMemoryMB: 1024}
 	cipher, _ := secret.New(bytes.Repeat([]byte{7}, 32))
 	m := pkgtest.Guard("guard", "0.1.0", "sub2api")
@@ -359,7 +356,7 @@ func TestAPIFlow(t *testing.T) {
 		t.Fatalf("list = %d %v", code, out)
 	}
 	item := list[0].(map[string]any)
-	if item["current_version"] != "0.1.0" || item["signature_status"] != "valid" {
+	if item["current_version"] != "0.1.0" || item["signature_status"] != "unsigned" {
 		t.Fatalf("item = %v", item)
 	}
 	if rc, ok := item["resource_conflicts"].([]any); !ok || len(rc) != 0 {
@@ -529,19 +526,6 @@ func TestAPIFlow(t *testing.T) {
 	u := ui[0].(map[string]any)
 	if len(u["menus"].([]any)) != 1 || u["native_entry"] != "ui/native/entry.js" || u["host_ui_compat"] != "^4.0" {
 		t.Fatalf("ui item = %v", u)
-	}
-
-	// Publishers.
-	k := pkgtest.NewKey("acme-1")
-	if code, out = h.do("POST", "/publishers", "admin", map[string]any{"name": "acme", "trust_level": "verified",
-		"keys": []any{map[string]any{"key_id": k.ID, "public_key": k.PubB64()}}}); code != 201 {
-		t.Fatalf("create publisher = %d %v", code, out)
-	}
-	if code, out = h.do("GET", "/publishers", "admin", nil); code != 200 || len(out["data"].([]any)) != 2 {
-		t.Fatalf("publishers = %d %v", code, out)
-	}
-	if code, out = h.do("POST", "/publisher-keys/acme-1/revoke", "admin", map[string]any{"reason": "test"}); code != 200 {
-		t.Fatalf("revoke key = %d %v", code, out)
 	}
 
 	// Uninstall (disables first).

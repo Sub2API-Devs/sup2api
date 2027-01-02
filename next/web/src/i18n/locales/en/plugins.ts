@@ -71,17 +71,6 @@ export default {
     critical: 'Very high'
   },
 
-  signature: {
-    valid: 'valid',
-    invalid: 'INVALID',
-    unsigned: 'unsigned',
-    revoked: 'revoked',
-    expired: 'expired',
-    untrusted: 'untrusted key',
-    indexed: 'vouched for by the market index',
-    unknown: 'unknown'
-  },
-
   hp: {
     kv: 'KV storage',
     secrets: 'Secret storage',
@@ -174,13 +163,10 @@ export default {
     titleUpgrade: 'Upgrade plugin',
     notFound: 'Review information for this version is not available. Upload the package again or install it from the market.',
     packageGone: 'No reachable node holds the package of version {version} (the nodes holding it may be down, or it was cleaned up after a failed upgrade), so it cannot be reviewed or approved. Bring a node that holds it back online, upload the package again, or install it from the market.',
-    signature: 'Signature',
     hostCompat: 'Host compat',
     incompatibleTitle: 'This plugin is not compatible with this host',
     incompatibleBody: 'It requires host version {range}. Installation is disabled.',
     requestAccessTitle: 'What this plugin receives',
-    signatureWarnTitle: 'Signature: {status}',
-    signatureWarnBody: 'The package could not be verified against a trusted publisher key. Only continue if you trust where this package came from.',
     diffTitle: 'Permission changes in this version',
     diffAdded: 'New',
     diffWidened: 'Widened',

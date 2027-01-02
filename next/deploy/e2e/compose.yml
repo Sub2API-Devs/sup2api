@@ -40,18 +40,14 @@ x-node: &node
     SUB2API_LOG_LEVEL: ${E2E_LOG_LEVEL:-info}
     SUB2API_PLUGIN_DIR: /var/lib/sub2api/plugins
     SUB2API_PLUGIN_DEV_MODE: "false"
-    SUB2API_PLUGIN_ALLOW_UNSIGNED: "false"
-    SUB2API_PLUGIN_VERIFY_SIGNATURES: "true"
     SUB2API_PLUGIN_STRICT_NETWORK: "true"
     SUB2API_PLUGIN_SECCOMP: "true"
-    # Both nodes trust the signing key bundled in this exact application image.
-    SUB2API_USE_DEV_KEYS: "true"
     # The official store's base is the stack's market behind Caddy, which
     # serves every channel's index-<branch>/index.json (CONTRACTS §137.6).
     SUB2API_MARKET_BASE_URL: http://caddy:3120/market
     SUB2API_MARKET_ALLOW_HTTP: "true"
     # The mock upstream is on the private, isolated E2E network. This exception
-    # does not disable plugin seccomp, strict networking or package signatures.
+    # does not disable plugin seccomp or strict networking.
     SUB2API_GATEWAY_ALLOW_PRIVATE_UPSTREAM: "true"
     # Likewise for the plugins' own egress (guard's webhook to the mock).
     SUB2API_PLUGIN_EGRESS_ALLOW_PRIVATE: "true"
@@ -189,7 +185,6 @@ services:
       - -ec
       - >-
         test -s /opt/sub2api/market/index.json &&
-        test -s /opt/sub2api/market/dev-official.pub &&
         cp -a /opt/sub2api/market/. /market/ &&
         chmod -R a+rX /market &&
         chown 1000:1000 /blobs

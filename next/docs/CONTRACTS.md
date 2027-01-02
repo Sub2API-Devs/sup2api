@@ -10,12 +10,12 @@
 
 | 路径 | 负责人 | 说明 |
 |---|---|---|
-| `sdk/proto`、`sdk/gen`、`sdk/manifest`、`sdk/protocol`（go-plugin 握手）、`sdk/pkgsig`（包签名格式） | 主控 | 契约 |
+| `sdk/proto`、`sdk/gen`、`sdk/manifest`、`sdk/protocol`（go-plugin 握手）、`sdk/pkgsig`（包目录常量与共享摘要） | 主控 | 契约 |
 | `server/internal/core`、`config`、`store`、`httpapi`、`testutil`、`migrations`、`deps`、`platforms`（内置平台定义，任何模块可 import）、`ratelimit`、`snapshot`、`cmd/sub2api/main.go`、`internal/app` | 主控 | 共享基础、组装 |
 | `server/internal/iam`、`authz`（含 `/me/menus`） | A1 identity | 用户、登录会话（§100）、RBAC、权限目录 |
 | `server/internal/apikey`、`group`、`proxy`、`account` | A2 resources | API Key、分组、代理、账号、账号类型接口 |
 | `server/internal/billing`（含 `billing/expr`）、`usage`、`event`（Emit 写入端） | B billing | |
-| `server/internal/plugin/pkg`（解包、manifest 校验、签名与信任）、`plugin/install`（上传、审查、授权确认、卸载）、`plugin/market`、`plugin/api`（`/plugins`、`/publishers`、`/market`、`/nodes`、`/ui/plugins` 接口） | C1 plugin-lifecycle | |
+| `server/internal/plugin/pkg`（解包、manifest 校验、发布者与信任）、`plugin/install`（上传、审查、授权确认、卸载）、`plugin/market`、`plugin/api`（`/plugins`、`/market`、`/nodes`、`/ui/plugins` 接口） | C1 plugin-lifecycle | |
 | `server/internal/plugin/registry`（generation）、`plugin/grpcruntime`（进程、能力适配、HostService）、`plugin/rollout`（两阶段发布、对账）、`plugin/dbschema`（插件 schema、角色、迁移、DSN）、`plugin/routes`（`/api/v1/p/:key/*`、`/plugin-ui`） | C2 plugin-runtime | |
 | `server/internal/cluster`、`plugin/sandbox`、`plugin/egress`、`sdk/pluginsdk/egress` | D sandbox-network | |
 | `sdk/pluginsdk`（除 `egress`）、`plugins/anthropic`、`plugins/guard`（Go 部分）、`tools/sub2api-plugin` | E sdk-plugins | |
@@ -109,7 +109,6 @@
 | usage | `usage:self:read` `usage:all:read` `usage:settle`🔐 `usage:account:read`🔐（范围内账号的使用记录，范围同账号，§103.5） |
 | sticky | `sticky:read` `sticky:manage` |
 | plugin | `plugin:read` `plugin:install`🔐🔑 `plugin:manage`🔐 `plugin:uninstall`🔐 `plugin:grant:high`🔐🔑 `plugin:grant:critical`🔐🔑👑 `plugin:grant:db_schema_unconfined`🔐🔑👑 `plugin:egress:read` `plugin:market:read` |
-| publisher | `publisher:read` `publisher:manage`🔐🔑👑 |
 | node | `node:read` |
 | audit | `audit:read`（2026-11-12 由 node 模块移出，key 不变） |
 | task | `task:read` `task:run`🔐 `task:manage`🔐（定时任务查看、立即运行与插件定时任务启停，§77） |
@@ -276,7 +275,6 @@
 | GET `/ui/plugins` | `self:plugin_ui`（§80.1：会话天然持有，访问密钥须勾选） | 前端扩展：`[{key, version, asset_base, menus, pages, slots, account_actions, native_entry, trust}]`（按权限过滤） |
 | GET `/nodes` | `node:read` | |
 | GET `/market/stores`、GET `/market/sources`、GET `/market/plugins?source_id=&refresh=` | `plugin:market:read` | 商店与频道的形状见 §137.6（频道没有 `public_key`，`url` 由商店 base 与分支推出）；插件列表不带 `source_id` 时列官方商店的默认频道，`refresh=true` 现拉索引，读不了时原样返回错误；字段见 §136、§137.4 |
-| GET/POST `/publishers`，POST `/publishers/:id/keys`，POST `/publishers/:id/revoke`，POST `/publisher-keys/:key_id/revoke` | `publisher:read` / `publisher:manage` | |
 
 补充约定（C1）：
 - 插件配置加密存于 `plugin_installs.config_enc`，AES-GCM 的 AAD 为 `"plugin-config:"+key`；配置变更后在 `plugin:events` 广播 `{"type":"config","plugin_key":k}`（`install.Notify`）
@@ -285,7 +283,7 @@
 - 商店只有一个：官方商店（§137.6）。它的频道是仓库的分支，索引在 `<base>/index-<分支>/index.json`；只接受 https，`SUB2API_MARKET_ALLOW_HTTP=true` 时也接受 http（§136）
 - 插件详情中的钩子统计来自 `core.HookStatsSource`（G），手动执行任务通过 `core.JobTrigger`（H）
 - 发布行为（C2）：Disable 立即提交，返回时状态已是 `disabled`；Enable 优先启用 `active_version`，否则取最新的已批准版本；`plugins` 行删除后，各节点在一次对账内停止实例
-- **内置插件**（`plugins.builtin=true`，本期为 anthropic）：随镜像提供（`SUB2API_BUILTIN_PLUGIN_DIR`，默认 `/opt/sub2api/builtin`），核心启动时在一个节点上（锁 `plugins:builtin`）自动上传、授予全部宿主权限（新插件权限按 manifest `defaults` 授予角色，§4）、首次安装后启用（**只安装**类的除外，见 §26.8），镜像带新版本时自动升级；管理员禁用后保持禁用。签内置包的密钥始终信任：取 `SUB2API_BUILTIN_TRUST_KEY`（`keyId=base64pub`），未设时取内置目录的 `trust.pub` + `trust.keyid`（镜像与 Release 包都带）。`DELETE /plugins/:key` 对内置插件返回 403，`details.reason = "builtin"`；列表与详情返回 `builtin` 字段
+- **内置插件**（`plugins.builtin=true`）：随镜像提供（`SUB2API_BUILTIN_PLUGIN_DIR`，默认 `/opt/sub2api/builtin`），核心启动时在一个节点上（锁 `plugins:builtin`）自动上传、授予全部宿主权限（新插件权限按 manifest `defaults` 授予角色，§4）、首次安装后启用（**只安装**类的除外，见 §26.8），镜像带新版本时自动升级；管理员禁用后保持禁用。内置包与手动上传包均不验证签名（0.3.38 起，§182）。`DELETE /plugins/:key` 对内置插件返回 403，`details.reason = "builtin"`；列表与详情返回 `builtin` 字段
 - 升级同意时，当前授予已覆盖本次范围的宿主权限沿用原授权（`decide` 标 `carried`，审计 `plugin.consent` 的 `decisions[].carried`），请求里列不列都一样，不需要按风险的 `plugin:grant:high`/`plugin:grant:critical`；只有新增、扩大的才按新授予检查。`review.host_permissions[]` 在升级时带 `current_status`、`current_scope`；同意页把这类权限标为“已授予，沿用”，不当作新授予提交（可选的取消勾选即拒绝），缺少 `plugin:grant:critical` 的非超管 admin 不再被已有的 `ui.native` 等授予挡住（2026-11-13 发布前）。
 - **待生效授予**（2026-11-14 0.1.286 候选，迁移 `0098_plugin_staged_grants.sql`）：`plugin_permission_grants` 是激活版本的授予。插件有激活版本（`active_version` 非空，运行中或已禁用）或正在启用某个版本（从未启用过、`enable` 发布准备中，`desired_version`）时，对另一个版本的同意不写这张表，整套决定（该版本申请的每个宿主权限，授予或拒绝）写进 `plugin_staged_grants(plugin_key, version, permission, scope, status, manifest_hash, granted_by, granted_at)`；两者都没有（首次安装、从未启用且没有在启用）时照旧直接写 `plugin_permission_grants`。`DELETE /plugins/:key/grants/:permission` 先锁插件行再改授予行，与同意、发布提交同一顺序。一个版本的实例运行时拿到的授予（`grants.Granted`；HostService 每次调用的复核 `grants.Holds` 同一来源）= 该版本有待生效授予时用它，否则用 `plugin_permission_grants`，再只留该版本 manifest 声明了的宿主权限：旧版本在新版本同意后重启，拿不到新版本才申请的权限，也不受新版本对范围、可选权限的改动影响；此前已写进授予表的别的版本的权限同样被挡掉（声明过滤）。发布提交（`activating`）时把目标版本的待生效授予移入 `plugin_permission_grants`（`grants.Promote`，随后照旧 `ApplyDefaults` 删掉新版本不再申请的）；升级失败或取消（`plugin_rollouts.phase` 为 `failed`/`cancelled`）时删掉目标版本的待生效授予、把该版本退回 `awaiting_consent`（要再升级须重新同意），系统写 `plugin.grants.withdraw` 审计（`detail`：`version`、`reason`（`failed`/`cancelled`）、`permissions`（撤回的已授予权限））；版本没有待生效授予（例如不申请宿主权限）时不撤回、仍是 `approved`。发布前 db.schema 检查、托管就绪检查都按目标/本地版本取授予。`DELETE /plugins/:key/grants/:permission` 同时撤销各版本待生效授予里的同一权限（紧急撤销不会随下次激活回来）。同意的返回 `grants` 是该版本的授予（待生效时即待生效的那套）。“沿用”（`carried`、上传即沿用）始终相对激活版本的授予判断：另一个未激活版本的同意不算已授予。
 - **撤销过的宿主权限不自动恢复**（2026-11-14 0.1.287 候选，无迁移）：`DELETE /plugins/:key/grants/:permission` 撤销的权限，此后的同意（`decide`）不再按“低风险默认授予”给回，也不算沿用；只有同意请求的 `grants` 里显式列出才恢复（低风险不要授予权限，高风险、极高风险照旧按风险要 `plugin:grant:high`/`plugin:grant:critical`）。必需的未列出 400 `consent_required`（`permission %q was revoked and must be granted explicitly`），列在 `denied` 400 `required`（不变）；可选的未列出或列在 `denied` 时记为 `revoked`（不是 `denied`），撤销一直保持到有人显式授予。“撤销过”由 `grants.Revoked` 判断：插件授予表与各版本待生效授予里，该权限最新（`granted_at` 最大，相同时撤销优先）的一行是 `revoked`；所以一次显式授予（写在待生效授予里也算）之后，旧的待生效集合里残留的 `revoked` 不再生效。为让撤销跨版本保留：激活一个不再申请该权限的版本时 `ApplyDefaults` 不删 `revoked` 行（其他照旧删除）；升级失败或取消撤回待生效授予（`grants.Withdraw`）时，集合里 `revoked` 的行在插件授予表没有该权限的行时移入插件授予表。因此插件详情与 `GET /plugins/:key/grants` 可能列出当前版本不再申请、状态为 `revoked` 的权限（不授予任何实例：实例只拿 manifest 声明的、`granted` 的权限）。申请了撤销过的权限的升级包不会上传即沿用（diff 里它算新增），`review.host_permissions[].revoked` 为 `true`（上传返回的 review 与 GET review 都带）；同意页把这类低风险权限从“自动”改为默认不勾选、标“已撤销，勾选才重新授予”，必需的必须勾选才能提交。审计不变：`plugin.consent` 的 `decisions[]` 如实记录 `granted`/`revoked` 与 `carried`。内置插件随镜像升级时系统同意照旧显式授予全部宿主权限（见上面“内置插件”），不受此限。
@@ -612,7 +610,7 @@ compose 里的 `mock-upstream` 服务模拟 Anthropic `/v1/messages` 与 `/v1/me
 
 - **卸载清除账号**：`DELETE /plugins/:key?purge=&purge_accounts=true` 时调用 `core.PluginAccountPurger.PurgePluginAccounts`（账号模块实现，软删除该插件所有账号类型的账号并发事件）；默认保留（孤立账号）。
 - **旧版本缓存清理**：节点上不再被 active/desired/standby 引用的插件版本，实例排空后删除其解包目录并关闭包文件句柄。
-- **节点重新验签**：节点解包前除 sha256 外再用信任库验证包签名（官方根密钥 + publisher_keys），失败则拒绝加载并在节点状态中报告。从市场安装的版本（`signature_status = indexed`）不验签，只要求其发布者在本核心未被吊销；`revoked` 的版本一律不加载（`TrustStore.VerifyRecorded`，§136）。
+- **节点加载校验**：节点解包前先校验数据库记录的 `package_sha256`（以及归档结构、清单与大小上限），再经 `TrustStore.VerifyRecorded` 检查版本与发布者未处于 `revoked` 状态（核心 0.3.38 起不再做 Ed25519 签名校验，历史上 `valid`、`indexed`、`unsigned` 的已装版本均照常加载，§182）。
 - **资源限制即时生效**：`PUT /plugins/:key/resources` 后广播 `{"type":"resources","plugin_key"}`，各节点用新限制逐个重启该插件实例（先启动新实例再排空旧实例）。
 - **插件接口节点自我隔离**：节点 `Healthy()` 为 false 时 `/api/v1/p/:key/*` 与网关端点返回 503 `unavailable`。
 - **市场兼容性**：`GET /market/plugins` 每个版本增加 `compatible`（按核心版本判断 `host_compat`）；响应顶层 `host_version`。
@@ -3194,8 +3192,7 @@ sub2api-plugin dev [--with <插件目录|x.s2plugin>]... [--addr 127.0.0.1:8080]
    - 预发布版本 `X.Y.Z-pre` → `X.Y.Z-pre.dev.<时间戳>`。
    - 这样每次构建都比上一次新，又低于下一个正式版。核心按内建插件规则升级，不会把它当成"同版本不同内容"而保留旧包。
    - 改版本时其他数字原样保留。插件自己的 `--overlay` 照常生效。
-3. **签名**：每个发布者一把本地密钥，存在 `<state>/keys/dev-<publisher>.key`，首次使用时生成。原因是核心把一把官方密钥只登记给一个发布者（`pkg.TrustStore.registerOfficial`）。启动核心时把这些公钥通过 `SUB2API_PLUGIN_OFFICIAL_KEYS` 设为官方密钥，走的是和正式内建插件一样的验签与安装路径，不需要关闭验签或允许未签名包。
-   - `--with x.s2plugin` 的包也用对应发布者的本地密钥重签。
+3. **无签名打包**：直接打包无签名 `.s2plugin`（`--with x.s2plugin` 带旧 `signature.json` 时一并剥离），不生成本地签名密钥，也不注入 `SUB2API_PLUGIN_OFFICIAL_KEYS`（核心 0.3.38 起不再验签，§182）。
 4. **放进内建目录**：先在 `<state>/work/staging` 打好全部包，都成功后才替换 `<state>/builtin/`，同时清掉上一次会话留下的包。
 5. **启动并等就绪**：轮询 `/healthz`，内建插件全部运行在新版本后才返回 200。就绪后打印地址和各插件版本。核心日志里出现内建插件安装失败（`level=ERROR … builtin plugin`）时额外提示；90 秒还没就绪会提示去看日志。
 6. **监听改动**：每 0.7 秒扫描插件目录的文件名、大小、修改时间。改动稳定后重新构建：
@@ -5872,7 +5869,6 @@ node 任务（可工作节点各跑，`RequireWork`）：
 | `user.delete` | DELETE `/users/:id` | `user:delete` |
 | `plugin.install` | POST `/plugins/upload`、`/plugins/install-from-market`（不带 `consent`） | `plugin:install` |
 | `plugin.grant` | POST `/plugins/:key/versions/:version/consent`、`/role-grants/confirm`，带 `consent` 的 `/plugins/upload`、`/plugins/install-from-market`（2026-11-23，§5.7“先授权再安装”） | `plugin:install`（及授出所需的 `plugin:grant:*`） |
-| `publisher.manage` | 发布者与公钥的写操作 | `publisher:manage` |
 | `system.update` | POST `/system/upgrades`、`/system/updates/apply`（§102.6）、升级计划与节点的 recover 操作 | `system:update:execute` / `recover` |
 | `system.update` | PUT `/system/update-source`（更新源决定下一次升级运行的代码；期 4 R0） | `settings:manage` |
 | `self.access_key.write` | POST `/me/access-keys`、PATCH `/me/access-keys/:id`（只允许登录会话；期 4 收尾 F3） | 无（登录会话） |
@@ -7667,10 +7663,9 @@ type GatewayManifest struct {
 - 信任：发布不签名，网关信任配置的更新源：`github` 经 HTTPS 访问 `api.github.com` 上的该仓库，`url` 是配置的 HTTPS 目录（§102.3 的连接规则不变）。离线导入（`init/import -manifest`）信任 `release_origin`。没有信任公钥，配置不再有 `trusted_keys`（写了也不读）。
 - 摘要：发布摘要 = 清单原始字节的 sha256。网关只登记、保存（PG `updater.releases.manifest`、节点 `<root>/manifests/<digest>`）并使用这份原文，每次用前核对摘要。清单校验通过之前不下载任何摘要包或归档；之后每个安装物都按清单声明的大小与 sha256 校验，网关二进制再核对 `binary_digest`，核心包逐文件核对摘要、大小与权限。
 - 防护范围：防的是下载途中或镜像、缓存、磁盘上损坏、截断或被替换的内容，以及登记后被改动的清单和安装物。不防仓库、GitHub 账号、流水线或配置的 `url` 来源本身被攻破：来源发布什么，网关就认什么。所以更新源只填受信任的仓库或地址；改来源要 `settings:manage` 与二次验证（§102.6），改来源本身不升级任何节点，每次升级都要管理员一键更新或建计划。
-- 内置插件仍签名：内置插件包导入集群插件库后，各节点（包括回滚到的旧核心）按 sha256 向持有它的节点取包（§114），加载时重新验签（§14.3 `VerifyInstalled`），`official` 信任级别、发布者归属与保留键也都来自签名；核心摘要只覆盖安装包本身，不覆盖这些之后的加载。不签内置插件就要给插件信任模型另加一种持久化的信任来源，并且 0.1.291 及更早的核心不认无签名包，回滚后这些插件会失效。所以核心发布流水线保留插件密钥（§102.1），重签内置插件并写 `builtin/trust.pub`。
+- 内置插件不签名（核心 0.3.38 起，§182）：内置插件包随核心归档按清单 sha256 校验，导入集群插件库后各节点按数据库记录的 `package_sha256` 取包并加载，核心发布流水线不再持有插件签名密钥，也不写 `builtin/trust.pub`、`trust.keyid`。
 - 来源密钥只写不读、AES-GCM 加密存储，只发往 `api.github.com` 或配置的源站，从不随跨源跳转发出（§102.3、§102.4）。
-- 插件签名私钥只在 GitHub 环境 `release` 的 Secrets 里（§102.1），不进仓库、节点和日志。
-- `sub2api-release mirror --github owner/repo | --url <目录> [--token-env VAR] (--tags … | --latest N) --out DIR`：用网关同一套来源实现，把若干稳定版原样（清单字节不变，摘要也不变）下载成 `<line>/<version>/<资产>` 加 `releases.json`；再次运行合并索引、跳过已完整的资产。这是运维工具，允许内网来源。其他子命令：`pack`（`--platform os/arch=DIR` 可重复，多平台一个清单）、`pack-gateway`、`pubkey`（打印插件私钥对应的 base64 公钥，核心流水线用它写 `builtin/trust.pub`）。
+- `sub2api-release mirror --github owner/repo | --url <目录> [--token-env VAR] (--tags … | --latest N) --out DIR`：用网关同一套来源实现，把若干稳定版原样（清单字节不变，摘要也不变）下载成 `<line>/<version>/<资产>` 加 `releases.json`；再次运行合并索引、跳过已完整的资产。这是运维工具，允许内网来源。其他子命令：`pack`（`--platform os/arch=DIR` 可重复，多平台一个清单）、`pack-gateway`。
 
 ## 103. 代理供应商与 team 范围（迁移 0103；核心 0.1.292）
 
@@ -9795,7 +9790,7 @@ sub2api-plugin released-check --plugins <插件目录的上级> --index <index.j
 - 市场源没有公钥：迁移 `0125_market_sources_drop_public_key.sql` 删除 `market_sources.public_key`；`GET /market/sources` 不再返回 `public_key`。
 - 商店、频道与它们的地址见 §137.6：唯一的商店是官方商店（touwaeriol/sup2api-plugin，0125 种下），每个频道的索引在 `<商店 base>/index-<分支>/index.json`；`SUB2API_MARKET_SOURCES` 删除，`SUB2API_MARKET_BASE_URL` 只改官方商店的 base（e2e、单机栈与本地开发）。频道地址不存库，每次读频道时由 base 与分支推出，所以改了它重启即生效；网关外壳透传它。
 - 可信来源是登记处仓库（PR 审核）、HTTPS 与索引里审核过的 sha256：市场源地址与解析后的包地址只接受 `https://`；`SUB2API_MARKET_ALLOW_HTTP=true`（默认 false，网关外壳透传给核心）时也接受 `http://`，只给本地市场用（e2e 栈的 Caddy、`deploy/single`、网关真实核心测试的 httptest），生产不设。市场客户端只跟随到同样合规的地址的跳转（`market.CheckRedirect`，核心各节点下载市场包也用它），https 的源跳到 http 时请求失败。解析后的包地址还必须是 GitHub Release 的附件 `https://github.com/<owner>/<repo>/releases/download/<tag>/<文件>.s2plugin`（`market.releaseAssetRe`，与登记处的规则一致，§135），否则下载 503 `unavailable`；设了 `SUB2API_MARKET_BASE_URL` 或 `SUB2API_MARKET_ALLOW_HTTP` 的本地市场不限。它不像 `SUB2API_PLUGIN_DEV_MODE` 那样关沙箱。`SUB2API_MARKET_BASE_URL` 不合规（`market.ValidateBase`）时每个节点都启动失败（主节点和从节点一样）。
-- 手动上传与内置插件的包签名规则不变（官方根密钥、`publisher_keys`、`SUB2API_PLUGIN_ALLOW_UNSIGNED`）。
+- 手动上传与内置插件的包同样不签名、不验签（核心 0.3.38 起，§182；旧包内若带 `signature.json` 直接忽略）。
 
 ### 136.2 市场来源的信任取自索引
 
@@ -9805,7 +9800,7 @@ sub2api-plugin released-check --plugins <插件目录的上级> --index <index.j
 - **升级只看插件 id**（2026-11-24 用户定“只要我们插件的 id 一致都是可以升级的”）：插件 id 相同就可以从商店升级，不管当前版本是手动上传、内置还是从商店装的（发布者须相同的规则照旧）。
 - 版本行的 `signature_status` 记为新值 `indexed`（列没有取值约束；审计 `plugin.upload` 的 `signature_status` 同），`key_id` 为空，`publisher_id` 为登记的发布者。review、插件详情返回版本的 `trust` 与 `signature_status: "indexed"`；控制台确认页把 `indexed` 当作通过（“由商店索引担保”），不显示签名警告。
 - 同意（`install.Consent`）照旧检查发布者行的状态，级别按上面的版本信任，不再看索引。
-- 节点加载：`registry.TrustVerifier` 改调 `TrustStore.VerifyRecorded`：按版本行的 `signature_status`，`indexed` 不验签（包已按版本行的 sha256 校验），只要求发布者在本核心已登记且未被吊销（缺了发布者行按吊销报 403，不是数据库错误）；`revoked` 的版本一律不加载；其余照旧 `VerifyInstalled`。吊销发布者（`POST /publishers/:id/revoke`）同样把它的 `indexed` 版本改为 `revoked` 并禁用插件。
+- 节点加载：`registry.TrustVerifier` 调 `TrustStore.VerifyRecorded`：不再校验包签名（包已按版本行的 `package_sha256` 校验），历史上 `valid`、`indexed`、`unsigned` 及无 `publishers` 行的版本都照常加载；`signature_status = revoked` 或发布者在本核心处于 `revoked` 状态的版本一律拒绝加载（§182）。
 - 索引的校验：发布者的 `id` 用与登记处工具相同的规则（`check.ValidatePublisherID`，2026-11-24 起是 `^[a-z0-9](_?[a-z0-9])*$`、至多 25 字节，§137.1），不合规整份索引无效；插件的 `publisher` 与 `key` 组不成合规的插件 id（`check.ValidatePluginID`）时同样整份无效；控制台原样打开的链接（发布者 `homepage`、插件 `source`、版本 `release_url`）不是绝对的 https 地址（开了 `SUB2API_MARKET_ALLOW_HTTP` 时也可以是 http）时丢弃该字段，索引照常可用。
 
 ### 136.3 商店列表
@@ -9852,11 +9847,10 @@ sub2api-plugin released-check --plugins <插件目录的上级> --index <index.j
 - 工具同样按 id：`sub2api-plugin db diff|check` 以插件 id 的表前缀比对（生成的比对程序 `pgdbtool.DriftMain` 的 `-key` 收插件 id），`dev` 按 id 命名内置目录里的包。
 - 给人看的一律是 `display_id`（`manifest.DisplayID`）：过时契约的信息（`protocol.OutdatedContractMessage`，上传、安装、加载与 SDK 的检查同一条）、资源冲突、平台的归属（`registry`）、插件调用与授权的错误（`grpcruntime`）、节点取包的错误、退役标识、插件归属与重复上传的错误信息、托管升级的插件检查都写 `erio/codex` 这样的形式；错误详情里的 `plugin_key` 仍是 id。接口新增字段：插件列表与详情（`PluginSummary`）`publisher`、`display_id`；`GET /ui/plugins` 每项 `key`（id）、`publisher`、`display_id`；review 的 `plugin_key` 是 id，另有 `publisher`、`display_id`；退役标识（§55.1）`display_id`。`publisher` 从 id 推出（`pkg.IdentityOf`）。
 
-### 137.3 保留的第一方发布者与本地发布者
+### 137.3 保留的第一方发布者
 
-- 清单 `publisher` 是 `sub2api` 的包只有官方级别才能装：官方签名的手动上传、官方商店索引列为 `official` 的市场安装、内置安装；`SUB2API_PLUGIN_DEV_MODE` 下不限制。每次上传都检查，违反时 403 `plugin_publisher_reserved`。取代原来的保留键表；保留的平台、通知渠道与删除过的插件（`removedKeys`，都按 id）照旧 403 `plugin_key_reserved`（§55.2）。
-- 本地发布者（`POST /publishers`，手动上传的签名密钥）的名字就是发布者 id：须符合 137.1 的规则（400 `fields[{field:"name", code:"invalid_format"}]`），不能是 `sub2api`（`code:"reserved"`），也不能是官方商店（任一启用的频道，现拉索引）列出的发布者（409 `publisher_in_store`）；频道的索引还没发布（404）算没有列出，其他拉不到索引的情况拒绝。没有市场的节点（测试）不查商店。
-- 官方级别的发布者（`sub2api`，或任何 `trust_level = official` 的行）不能经 `POST /publishers/:id/keys` 加签名密钥（409）：第一方的密钥随核心配置，手动加的密钥会让手动上传的包取得官方级别。
+- 清单 `publisher` 是 `sub2api` 的包：手动上传与内置安装直接按官方级别（`official`）登记（核心 0.3.38 起不再要求官方密钥签名，§182）；经市场安装仍要求商店索引把 `sub2api` 列为 `official`，否则 403 `plugin_publisher_reserved`。保留的平台、通知渠道与删除过的插件（`removedKeys`，都按 id）照旧 403 `plugin_key_reserved`（§55.2）。
+- 本地发布者与签名密钥管理接口（`/publishers`、`/publisher-keys`）已在核心 0.3.38 删除（§182）。
 
 ### 137.4 市场按 (publisher, key) 找插件
 
@@ -12695,4 +12689,28 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
   - 操作入口按 `host.can('antigravity:manage')` 显示，只有核心 `plugin:manage` 的角色看不到。控制台列表徽章（`AntigravityIssueBadge`）、详情标签页（`AntigravityAccountTab`）与行操作弹窗（`ui.accountActions` 的 `AntigravityIssueModal`）通过 `POST /api/v1/p/antigravity/issue/summary` 批量读取 `AccountIssueStore` 及远端摘要中的 `verification_required` / `account_banned` 状态与安全 `https://` `verify_url` / `appeal_url`；
   - 账号所有者在浏览器完成 Google 二次验证后，在任一节点点击“已完成验证，立即探活并恢复上线”调用 `POST /api/v1/p/antigravity/issue/probe`（`antigravity:manage` + 账号 `update` 作用域）：插件调用 `antigravity-hub` `POST /api/v1/account/test` 发起真实生成探活——若上游仍要求验证或封禁，返回 `restored: false` 并刷新 `AccountIssueStore` 里的链接；若 `ok: true`，调用 `AccountIssueStore.ClearIssueAndRestore`（调 `Host.SetAccountAutomaticState(ACTION_CLEAR)`，**只用** `ReasonVerificationRequired` 与 `ReasonAccountBanned` 两个前缀；探活跳过 Hub 的配额闸门，不能证明额度或授权已恢复，其他原因的停用保持不变）并清空 `ModelGate` 与摘要中的旧异常链接，核心账号状态恢复为 `active` 时清除 `AccountIssueStore` 记录并恢复网关流量调度；若账号被管理员手动设为 `disabled`，探活即使成功也保持 `disabled`（`restored: false`），绝不越权开启。
 - **工作区与内置插件打包**：`next/go.work` 挂载 `./hubs/antigravity` 与 `./plugins/antigravity`；`next/deploy/docker/build-go.sh` 的 `BUILTIN_PLUGINS` 默认列表末尾新增 `antigravity`（首次安装即启用，在管理员添加账号前零请求、零后台动作）。
-- **测试门禁**：`next/hubs/antigravity`（含 `GOWORK=off` 与 PG16 `-race` 零 SKIP、`web/` `typecheck` + `vitest` + `vite build`）、`next/plugins/antigravity`（含 `conformance.Run`、裁决/恢复单测与 `ui/native` 检查），以及核心 `next/server/internal/app/antigravity_real_hub_e2e_test.go` 的 `TestAntigravityRealHubTwoNodeEndToEnd`（双核心节点 + 打包签名真实 `antigravity` 薄插件 + 编译真实 `antigravity-hub` 子进程 + PG16 + miniredis 端到端闭环）。
+- **测试门禁**：`next/hubs/antigravity`（含 `GOWORK=off` 与 PG16 `-race` 零 SKIP、`web/` `typecheck` + `vitest` + `vite build`）、`next/plugins/antigravity`（含 `conformance.Run`、裁决/恢复单测与 `ui/native` 检查），以及核心 `next/server/internal/app/antigravity_real_hub_e2e_test.go` 的 `TestAntigravityRealHubTwoNodeEndToEnd`（双核心节点 + 打包真实 `antigravity` 薄插件 + 编译真实 `antigravity-hub` 子进程 + PG16 + miniredis 端到端闭环）。
+
+## 182. 去掉插件包签名验证，允许手动上传第一方插件（核心 0.3.38，2027-01-02，用户要求“去掉签名验证，不要签名了”；无数据库迁移）
+
+- **不再要求或验证包签名**：手动上传、内置目录安装与各节点运行时加载都不再读取或校验 `signature.json`：
+  - 没有 `signature.json` 的 `.s2plugin` 包可直接预审、上传、同意、启用、升级、重启后加载及跨节点加载；新写入的非市场版本行 `signature_status` 记为 `unsigned`、`key_id` 为 `NULL`；
+  - 带旧 `signature.json`（含损坏、过期或未知密钥签名）的包照常安装，旧签名文件被忽略且不报错；
+  - 历史上已安装的所有版本（`signature_status` 为 `valid`、`indexed`、`unsigned` 等，含 `publisher_id` 为 `NULL` 的早期无签名插件）在升级核心后均照常加载并支持继续手动升级。
+- **第一方发布者手动上传与信任级别**：
+  - 清单 `publisher: "sub2api"` 的包支持手动上传，不再报 `403 plugin_publisher_reserved`，自动归入 `sub2api` 发布者并获得 `official` 信任级别；从商店安装 `sub2api` 包仍要求索引将其列为 `official`；
+  - 其他发布者的手动上传包在首次登记 `publishers` 行时获得 `verified` 信任级别（存量 `publishers` 行保持已登记的 `trust_level` 不被覆盖，仍受操作者审查同意及 `plugin:grant:high` / `plugin:grant:critical` / `plugin:grant:db_schema_unconfined` 约束）；
+  - 平台 ID 与通知渠道保留规则（`reservedPlatforms`、`reservedChannels`）及已删除第一方键（`removedKeys`）保持不变。
+- **保留的安全与完整性保护**：
+  - 上传要求 `plugin:install` 权限与二次验证（`plugin.install` / `plugin.grant`），以及安装前的宿主权限/用户权限矩阵审查与同意；
+  - 归档解包校验（zip CRC32、文件数与大小上限、清单契约与各在线节点平台二进制完整性）、同版本不同内容 `409 conflict` 拒绝、跨节点传输与节点加载时的 `package_sha256` 强校验；
+  - 商店下载按索引校验 `size`、`sha256`、HTTPS/GitHub Release 地址规则，以及商店索引中发布者为 `revoked` 时的 `403` 拦截；
+  - 控制台手动上传审查页（`ConsentView` / `SourceCheck`）展示来源“手动上传”、包大小、核心兼容范围与完整可复制的 `package_sha256`，不再展示签名状态或未签名警告。
+- **删除的签名代码与旧环境变量兼容**：
+  - 删除 `sdk/pkgsig` 的 Ed25519 签名/验签函数（仅保留归档路径常量与 `SharedDigest`）、`sub2api-plugin` 的 `keygen` / `sign` / `verify` 子命令与 `dev` 临时签名、`sub2api-release pubkey`、构建与核心发布脚本中的插件签名步骤及 `trust.pub` / `trust.keyid`；
+  - 删除本地发布者与公钥管理接口（`/publishers`、`/publisher-keys`）、核心权限 `publisher:read` / `publisher:manage`、二次验证范围 `publisher.manage` 与控制台「发布者」页面；
+  - 旧部署环境中若仍留有 `SUB2API_PLUGIN_OFFICIAL_KEYS`、`SUB2API_BUILTIN_TRUST_KEY`、`SUB2API_PLUGIN_ALLOW_UNSIGNED`、`SUB2API_PLUGIN_VERIFY_SIGNATURES`，核心正常启动并在启动时打印一条 `INFO` 日志忽略它们；网关外壳将这些变量保留在 `supervisor.legacyCoreEnv` 中，以便托管的 `<0.3.38` 旧核心在回退时仍能收到。
+- **数据库向前兼容、滚动升级混跑与回退规则**：
+  - **不删表、不删列**（`publishers`、`publisher_keys` 表与 `plugin_versions.signature_status`、`key_id`、`publisher_id`、`trust_level` 列原样保留，零迁移）；
+  - **混跑注意**：`<0.3.38` 旧核心默认 `SUB2API_PLUGIN_ALLOW_UNSIGNED=false` 且加载时验签。`rolling-v1` 滚动升级期间，已安装的旧签名版本与商店 `indexed` 版本在新旧节点上均正常加载；但**在集群全部节点升完 `0.3.38` 之前不要手动上传无签名包**，否则尚未升级的旧核心节点拉取该无签名包时会拒绝加载；
+  - **回退注意**：若在 `0.3.38` 运行期间上传并安装了无签名插件包，回退到 `<0.3.38` 旧核心前须先在旧核心环境配置 `SUB2API_PLUGIN_ALLOW_UNSIGNED=true`（或先卸载/替换为旧核心认识的包），否则旧核心节点重启后会拒绝加载 `signature_status = unsigned` 的插件版本。

@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
@@ -85,50 +84,27 @@ func TestDevPrepare(t *testing.T) {
 	if strings.Join(names, ",") != "_tester__demo.s2plugin,anthropic.s2plugin" {
 		t.Fatalf("built-in dir: %v", names)
 	}
-	// Each package verifies with the key the core is told to trust, and
-	// each publisher has its own key.
-	trusted := map[string]string{}
-	for _, k := range d.officialKeys {
-		id, pub, _ := strings.Cut(k, "=")
-		trusted[id] = pub
-	}
-	if len(trusted) != 2 {
-		t.Fatalf("official keys %v", d.officialKeys)
-	}
 	for _, name := range names {
 		files, err := readPackage(filepath.Join(d.builtin, name))
 		if err != nil {
 			t.Fatal(err)
 		}
-		var sig pkgsig.Signature
-		if err := json.Unmarshal(files[pkgsig.SignatureFile], &sig); err != nil {
-			t.Fatalf("%s: %v", name, err)
+		if _, signed := files[pkgsig.SignatureFile]; signed {
+			t.Fatalf("%s unexpectedly carries signature.json", name)
 		}
-		pub, err := pkgsig.ParsePublicKey(trusted[sig.KeyID])
-		if err != nil {
-			t.Fatalf("%s signed with untrusted key %q", name, sig.KeyID)
-		}
-		delete(files, pkgsig.SignatureFile)
-		if err := pkgsig.Verify(files, &sig, pub); err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		m, _ := parseManifest(files[pkgsig.ManifestFile])
-		if sig.Publisher != m.Publisher || m.Version != d.versions[m.ID()] {
-			t.Fatalf("%s: signature %+v manifest %s %s", name, sig, m.Publisher, m.Version)
+		m, err := parseManifest(files[pkgsig.ManifestFile])
+		if err != nil || m.Version != d.versions[m.ID()] {
+			t.Fatalf("%s: manifest %v (%v)", name, m, err)
 		}
 	}
 
-	// The next build is newer and reuses the keys.
+	// The next build is newer.
 	time.Sleep(1100 * time.Millisecond)
-	keys := append([]string{}, d.officialKeys...)
 	if err := d.prepare(); err != nil {
 		t.Fatal(err)
 	}
 	if !semver.MustParse(d.versions["anthropic"]).GreaterThan(semver.MustParse(first)) {
 		t.Fatalf("rebuild %s not newer than %s", d.versions["anthropic"], first)
-	}
-	if strings.Join(keys, ",") != strings.Join(d.officialKeys, ",") {
-		t.Fatalf("keys changed: %v -> %v", keys, d.officialKeys)
 	}
 }
 

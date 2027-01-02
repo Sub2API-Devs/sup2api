@@ -8,8 +8,13 @@
 
 记录已合入 `develop`（部分或全部生产环境已先行灰度上线核验、待晋升 `main` 打 tag 发 GitHub Release）或尚未上线的改动。晋升 `main` 发正式 Release 时改成对应发布日期的一节。
 
-### 核心 0.3.38（未发布；无核心与插件数据库迁移，多节点升级可走 rolling-v1；插件协议 4、Host API 11 不变，内置插件的版本见下面两节）：Gemini 客户只写 includeThoughts 也能看到思考摘要
+### 核心 0.3.38（未发布；无核心与插件数据库迁移，多节点升级可走 rolling-v1；插件协议 4、Host API 11 不变，内置插件的版本见下面两节）：去掉插件包签名验证，Gemini 客户只写 includeThoughts 也能看到思考摘要
 
+- **插件包不再要求或验证签名，第一方插件包可直接手动上传**（CONTRACTS §182）：
+  - 手动上传、镜像内置包和节点加载都不再校验 `signature.json`：无签名包（含第一方 `sub2api` 插件包）可直接上传、审查授权、启用、升级、重启与跨节点加载；带旧 `signature.json` 的包和历史上已安装的版本照常安装与加载，旧签名直接忽略。手动上传审查页新增「来源核对」卡片，显示来源「手动上传」、包大小和完整的 `sha256`。
+  - 保留 `plugin:install` 权限与二次验证、安装前权限审查同意与高危权限门禁、包大小与文件校验、同版本不同内容拒绝、跨节点与加载时的 `package_sha256` 校验，以及插件商店的索引 `sha256` 校验和已吊销发布者拦截。
+  - 控制台去掉「发布者」页面与 `/publishers`、`/publisher-keys` 接口（及 `publisher:read`、`publisher:manage` 权限）；`sub2api-plugin` 去掉 `keygen`、`sign`、`verify` 子命令。旧环境里残留的 `SUB2API_PLUGIN_OFFICIAL_KEYS`、`SUB2API_BUILTIN_TRUST_KEY`、`SUB2API_PLUGIN_ALLOW_UNSIGNED`、`SUB2API_PLUGIN_VERIFY_SIGNATURES` 会被忽略并记一条启动日志，不影响启动。
+  - ⚠️ **滚动升级与回退**：数据库表列未删，已安装的插件在新旧节点混跑和回退时都不受影响；但在全部节点升到 0.3.38 之前不要手动上传无签名包（旧节点默认拒绝加载无签名包）。如果在 0.3.38 上传过无签名包后需要回退到旧核心，先在旧核心环境设 `SUB2API_PLUGIN_ALLOW_UNSIGNED=true`，或先卸载该无签名版本。
 - **Gemini 请求只写 `includeThoughts: true` 就会请求思考摘要**（`CONVERT-MATRIX.md` §9.4）：这是 Google 官方文档的写法，以前还要同时给出 `thinkingLevel` 或非 0 的 `thinkingBudget`，否则转换到 Responses 上游（含 Codex）时拿不到摘要。现在转换后的请求带 `reasoning: {"summary": "auto"}`，思考强度用上游模型的默认值。没写 `includeThoughts`、写了 `false`，或用 `thinkingBudget: 0` 关闭思考的请求不变；转换到 Chat、Anthropic 上游的请求也不变。
 - ⚠️ 把这类请求转给不支持推理的 OpenAI 模型（如 `gpt-4o`）时，上游可能因为 `reasoning.summary` 返回 400，与给了 `thinkingLevel` 时一样；去掉 `includeThoughts` 即可。
 
