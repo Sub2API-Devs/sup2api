@@ -4,7 +4,7 @@ go 1.27
 
 require (
 	github.com/Masterminds/semver/v3 v3.5.0
-	github.com/Sub2API-Devs/sup2api/next/runtime-contract v0.2.0
+	github.com/Sub2API-Devs/sup2api/next/runtime-contract v0.3.38
 	github.com/aws/aws-sdk-go-v2 v1.48.0
 	github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.7.27
 	github.com/aws/smithy-go v1.28.9

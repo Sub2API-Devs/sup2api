@@ -6,7 +6,7 @@ import (
 	irv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/irv1"
 )
 
-// LibraryVersion is the version of this library, the SDK's.
+// LibraryVersion is the version of this library: pluginsdk.SDKVersion, not the release tag.
 const LibraryVersion = "0.2.0"
 
 // Context is one conversion call: the request it belongs to and where it
