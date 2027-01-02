@@ -1039,13 +1039,6 @@ SDK 版本跟着核心走，补丁版本也可能带不兼容的改动，升级�
 
 **发布新版本。**
 
-1. 改核心版本号，在仓库根执行 `sh .github/next-ci/next-core-version.sh X.Y.Z`。它把 `main.go`、`Dockerfile`、`build-go.sh` 和各模块 `go.mod` 里的 `runtime-contract` 一起改好；不带参数时只检查是否一致，CI 也跑这项检查。然后照常合并。
-2. 把这个提交同步到 `Sub2API-Devs/sup2api`。
-3. 在 `Sub2API-Devs/sup2api` 的**同一个提交**上先打 `runtime-contract` 标签，再打 `sdk` 标签。顺序反了，中间这段时间取 SDK 会找不到依赖，Go 模块代理还会把“找不到”缓存一段时间。下面的 `<远程>` 是指向该仓库的 git 远程名：
-
-   ```sh
-   git tag runtime-contract/vX.Y.Z <提交> && git push <远程> runtime-contract/vX.Y.Z
-   git tag sdk/vX.Y.Z <提交> && git push <远程> sdk/vX.Y.Z
-   ```
-
-4. 在仓库外建一个临时模块，按上面的写法引用新版本，确认 `go mod tidy` 和 `go build` 通过。发过的标签不改、不删，有问题就发下一个版本。
+1. 改核心版本号，在仓库根执行 `sh .github/next-ci/next-core-version.sh X.Y.Z`。它把 `main.go`、`Dockerfile`、`build-go.sh` 和各模块 `go.mod` 里的 `runtime-contract` 一起改好；不带参数时只检查是否一致，CI 也跑这项检查。
+2. 把它合到 `Sub2API-Devs/sup2api` 的 `main`。工作流 `sdk-release.yml` 会自动在这个提交上打 `runtime-contract/v<版本>` 和 `sdk/v<版本>` 两个标签，不用手动打。
+3. 在仓库外建一个临时模块，按上面的写法引用新版本，确认 `go mod tidy` 和 `go build` 通过。发过的标签不改、不删，有问题就发下一个版本。
