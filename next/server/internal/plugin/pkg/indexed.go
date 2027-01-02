@@ -51,7 +51,7 @@ func (ip IndexedPublisher) Check() error {
 // not be revoked on this core. register (an upload) registers it if needed
 // (registerIndexed); otherwise (the install preview) it is only read, and one
 // not registered yet gets id 0 as in lookupPublisher.
-func (t *TrustStore) VerifyIndexed(ctx context.Context, q *gorm.DB, p *Package, ip IndexedPublisher, register bool) (*Verification, error) {
+func VerifyIndexed(ctx context.Context, q *gorm.DB, p *Package, ip IndexedPublisher, register bool) (*Verification, error) {
 	if err := ip.Check(); err != nil {
 		return nil, err
 	}
@@ -94,7 +94,7 @@ func registerIndexed(g *gorm.DB, ip IndexedPublisher) *gorm.DB {
 // signatures are not verified (so historical valid, indexed and unsigned
 // versions all load), while an explicitly revoked version or a revoked
 // publisher in the database is still refused.
-func (t *TrustStore) VerifyRecorded(ctx context.Context, q *gorm.DB, p *Package) error {
+func VerifyRecorded(ctx context.Context, q *gorm.DB, p *Package) error {
 	g := store.G(ctx, q)
 	var v model.PluginVersion
 	err := recordedVersion(g, p.Manifest.ID(), p.Manifest.Version).Take(&v).Error

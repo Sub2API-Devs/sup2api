@@ -6,7 +6,7 @@
 
 升级允许短暂停机：所有从节点先转发到主节点并停止核心，随后主节点停止、执行迁移并启动目标版本。主节点就绪后恢复服务；从节点在后台逐个更新，核心及插件就绪后恢复本地服务。主节点停机期间所有入口返回 503，管理页面也暂时不可用；网关及其本机管理 socket 保持在线。
 
-核心发布清单不签名，按摘要校验；内置插件包仍用插件签名密钥签名。核心替换不会覆盖数据库中已安装、停用或已删除的插件状态。新版本必须包含实际可执行的数据迁移和旧任务兼容逻辑，停机并不自动转换任务数据。
+核心发布清单与内置插件包均不签名，分别按清单摘要与数据库记录的 `package_sha256` 校验（CONTRACTS §102.10、§182）。核心替换不会覆盖数据库中已安装、停用或已删除的插件状态。新版本必须包含实际可执行的数据迁移和旧任务兼容逻辑，停机并不自动转换任务数据。
 
 ## 构建与发布
 
@@ -205,6 +205,6 @@ docker compose exec node-a sub2api-gateway enable-node -id node-b
 
 `go test -race ./gateway/... ../runtime-contract/... ./server/internal/app/...` 执行基础测试。设置 `TEST_DATABASE_URL`、`TEST_REDIS_URL` 可运行真实持久化/锁测试；Linux 下再设置 `TEST_CORE_V1`、`TEST_CORE_V2` 指向两个不同源快照构建的核心，执行 `TestRealCoreRollingUpgrade`。该测试需测试数据库用户具备 CREATEDB，仅使用隔离测试环境。
 
-`TEST_SHELL_NODES=3` 可追加三节点验证。设置 `TEST_BUILTIN_DIR`（包含已签名 `.s2plugin`）和 `TEST_BUILTIN_KEY=keyId=base64-public-key` 后，会首装真实插件并验证升级前后插件批准版本/状态不变。`TEST_EXPECT_MIGRATION` 填写只加在 R2 独立源码副本中的测试迁移文件名（该迁移须创建只有一行的 `managed_upgrade_probe` 表），测试会确认它只应用一次。默认保留插件安全隔离；仅在明确不验证沙箱的环境中才使用 `TEST_PLUGIN_DEV_MODE`。再设置 `TEST_MOCK_URL`（用 `deploy/mock-upstream` 启动的模拟上游，核心须能访问）并让 R2 测试迁移包含 `pg_sleep`，会运行 `TestRealCoreFaultsDuringPrimaryFirstUpgrade`：网关重启、新节点加入、迁移中断、Redis 断连、跨停机的异步视频任务与跨登记过期的 SSE。
+`TEST_SHELL_NODES=3` 可追加三节点验证。设置 `TEST_BUILTIN_DIR`（包含 `.s2plugin`）后，会首装真实插件并验证升级前后插件批准版本/状态不变。`TEST_EXPECT_MIGRATION` 填写只加在 R2 独立源码副本中的测试迁移文件名（该迁移须创建只有一行的 `managed_upgrade_probe` 表），测试会确认它只应用一次。默认保留插件安全隔离；仅在明确不验证沙箱的环境中才使用 `TEST_PLUGIN_DEV_MODE`。再设置 `TEST_MOCK_URL`（用 `deploy/mock-upstream` 启动的模拟上游，核心须能访问）并让 R2 测试迁移包含 `pg_sleep`，会运行 `TestRealCoreFaultsDuringPrimaryFirstUpgrade`：网关重启、新节点加入、迁移中断、Redis 断连、跨停机的异步视频任务与跨登记过期的 SSE。
 
 全部 `TestRealCore*` 的准备与环境变量以 [check.sh](../ci/check.sh) 的 `plugins`、`realcore` 两步为准：两个核心的版本号（`-X main.Version`，R1 `0.3.900`、R2 `0.3.901`）须落在内置插件的 `hostCompat`（`>=0.3.0 <0.4.0`）里，否则核心拒装它们；R2 另带 `TEST_BUILTIN_NEXT_DIR` 里 dynweight 的升级夹具 `0.9.5-test`（`plugins/dynweight/testdata/upgrade`，迁移 0004）；插件包测试还要 `TEST_UPLOAD_PACKAGE`（带原生 UI 的 guard）、`TEST_MARKET_DIR`（包与 `index --dev` 生成的不签名索引）。测试数据库用户要有 CREATEROLE（或是超级用户），PostgreSQL 16 及以上：核心给每个用数据库的插件建自己的数据库身份，没有 CREATEROLE 时 dynweight、guard 等迁移失败，报 `plugin_db_isolation_unavailable`（CONTRACTS §130.1）。测试自己 `CREATE DATABASE`，所以这个用户是测试库的属主，核心启动时能收回 PUBLIC 的 `TEMPORARY`；`pg_hba.conf` 还要允许插件身份 `plg<库OID>_*` 以密码登录测试库。Redis 可带密码（`redis://:密码@主机:端口/0`）。

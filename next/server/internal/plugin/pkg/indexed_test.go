@@ -34,39 +34,38 @@ func wantCode(t *testing.T, what string, err error, code, reason string) {
 // active, be the manifest's and not be revoked here.
 func TestVerifyIndexed(t *testing.T) {
 	db, ctx := testutil.DB(t), context.Background()
-	ts := NewTrustStore()
 	p := unsignedPackage(t, "tool", "acme")
 	acme := IndexedPublisher{Name: "acme", Trust: TrustVerified, Status: PublisherActive}
-	v, err := ts.VerifyIndexed(ctx, db.Gorm, p, acme, false)
+	v, err := VerifyIndexed(ctx, db.Gorm, p, acme, false)
 	if err != nil || v.Trust != TrustVerified || v.SignatureStatus != SigIndexed || v.PublisherID == nil || *v.PublisherID != 0 {
 		t.Fatalf("preview = %+v %v", v, err)
 	}
-	_, err = ts.VerifyIndexed(ctx, db.Gorm, p, IndexedPublisher{Name: "acme", Trust: TrustOfficial, Status: PublisherRevoked}, true)
+	_, err = VerifyIndexed(ctx, db.Gorm, p, IndexedPublisher{Name: "acme", Trust: TrustOfficial, Status: PublisherRevoked}, true)
 	wantCode(t, "revoked in the index", err, "permission_denied", "revoked")
-	_, err = ts.VerifyIndexed(ctx, db.Gorm, p, IndexedPublisher{Name: "acme"}, true)
+	_, err = VerifyIndexed(ctx, db.Gorm, p, IndexedPublisher{Name: "acme"}, true)
 	wantCode(t, "not in the index", err, "permission_denied", "publisher_unlisted")
-	_, err = ts.VerifyIndexed(ctx, db.Gorm, p, IndexedPublisher{Name: "other", Trust: TrustOfficial, Status: PublisherActive}, true)
+	_, err = VerifyIndexed(ctx, db.Gorm, p, IndexedPublisher{Name: "other", Trust: TrustOfficial, Status: PublisherActive}, true)
 	wantCode(t, "another publisher", err, "invalid_argument", "")
-	checkIndexedRegistration(t, db, ts, p, acme)
+	checkIndexedRegistration(t, db, p, acme)
 }
 
 // checkIndexedRegistration: an upload registers the publisher as
 // community, whatever level the index gives (that level is the version's),
 // and never changes a registered one; a publisher revoked here is refused.
-func checkIndexedRegistration(t *testing.T, db *store.DB, ts *TrustStore, p *Package, acme IndexedPublisher) {
+func checkIndexedRegistration(t *testing.T, db *store.DB, p *Package, acme IndexedPublisher) {
 	ctx := context.Background()
-	v, err := ts.VerifyIndexed(ctx, db.Gorm, p, acme, true)
+	v, err := VerifyIndexed(ctx, db.Gorm, p, acme, true)
 	if err != nil || v.PublisherID == nil || *v.PublisherID == 0 || v.Trust != TrustVerified {
 		t.Fatalf("upload = %+v %v", v, err)
 	}
 	wantPublisherTrust(t, db, "acme", TrustCommunity)
 	execSQL(t, db, `UPDATE publishers SET trust_level = 'official' WHERE name = 'acme'`)
-	if _, err := ts.VerifyIndexed(ctx, db.Gorm, p, acme, true); err != nil {
+	if _, err := VerifyIndexed(ctx, db.Gorm, p, acme, true); err != nil {
 		t.Fatal(err)
 	}
 	wantPublisherTrust(t, db, "acme", TrustOfficial)
 	execSQL(t, db, `UPDATE publishers SET status = 'revoked' WHERE name = 'acme'`)
-	_, err = ts.VerifyIndexed(ctx, db.Gorm, p, acme, false)
+	_, err = VerifyIndexed(ctx, db.Gorm, p, acme, false)
 	wantCode(t, "revoked here", err, "permission_denied", "revoked")
 }
 
@@ -91,27 +90,26 @@ func execSQL(t *testing.T, db *store.DB, q string) {
 // version or revoked publisher does not load.
 func TestVerifyRecorded(t *testing.T) {
 	db, ctx := testutil.DB(t), context.Background()
-	ts := NewTrustStore()
 	p := unsignedPackage(t, "tool", "acme")
 	// Unrecorded / historical unsigned without publisher row loads cleanly.
-	if err := ts.VerifyRecorded(ctx, db.Gorm, p); err != nil {
+	if err := VerifyRecorded(ctx, db.Gorm, p); err != nil {
 		t.Fatalf("historical unsigned without publisher row: %v", err)
 	}
 	insertIndexedVersion(t, db)
 	for _, st := range []string{SigIndexed, SigValid, SigUnsigned} {
 		execSQL(t, db, `UPDATE plugin_versions SET signature_status = '`+st+`'`)
-		if err := ts.VerifyRecorded(ctx, db.Gorm, p); err != nil {
+		if err := VerifyRecorded(ctx, db.Gorm, p); err != nil {
 			t.Fatalf("%s version: %v", st, err)
 		}
 	}
 	execSQL(t, db, `UPDATE plugin_versions SET signature_status = 'indexed'`)
 	execSQL(t, db, `UPDATE publishers SET status = 'revoked'`)
-	wantCode(t, "revoked publisher", ts.VerifyRecorded(ctx, db.Gorm, p), "permission_denied", "revoked")
+	wantCode(t, "revoked publisher", VerifyRecorded(ctx, db.Gorm, p), "permission_denied", "revoked")
 	execSQL(t, db, `UPDATE publishers SET status = 'active', name = 'other'`)
-	wantCode(t, "missing indexed publisher", ts.VerifyRecorded(ctx, db.Gorm, p), "permission_denied", "revoked")
+	wantCode(t, "missing indexed publisher", VerifyRecorded(ctx, db.Gorm, p), "permission_denied", "revoked")
 	execSQL(t, db, `UPDATE publishers SET name = 'acme'`)
 	execSQL(t, db, `UPDATE plugin_versions SET signature_status = 'revoked'`)
-	wantCode(t, "revoked version", ts.VerifyRecorded(ctx, db.Gorm, p), "permission_denied", "revoked")
+	wantCode(t, "revoked version", VerifyRecorded(ctx, db.Gorm, p), "permission_denied", "revoked")
 }
 
 // insertIndexedVersion records tool 0.1.0 installed from a market whose

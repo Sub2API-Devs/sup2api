@@ -201,11 +201,10 @@ func runCoreNode(ctx context.Context, cfg *config.Config, version string, log *s
 	if err := b.startCluster(); err != nil {
 		return err
 	}
-	trust, err := b.buildCoreServices()
-	if err != nil {
+	if err := b.buildCoreServices(); err != nil {
 		return err
 	}
-	if err := b.startPluginRuntime(trust); err != nil {
+	if err := b.startPluginRuntime(); err != nil {
 		return err
 	}
 	b.buildBackground()

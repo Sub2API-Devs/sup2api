@@ -44,6 +44,7 @@ const { source, review, loading, failure, busy, settled, isUpgrade, load, approv
 const showMissing = ref(false)
 /** A market install: the channel and index entry its source check shows. */
 const origin = useMarketOrigin(source.market)
+const isManual = computed(() => !source.market && review.value?.signature_status !== 'indexed')
 
 const checked = reactive<Record<string, boolean>>({})
 const consent = useConsentMatrix(review)
@@ -94,7 +95,7 @@ const rows = computed<HPRow[]>(() => {
       // The server carries over a grant that already covers the request (consent.go decide).
       const carried = !!r.diff && hp.current_status === 'granted' && !diffTag
       const required = requiredPermsOf(hp, risk)
-      const lacking = carried ? undefined : required.find((p) => !auth.hasDynamic(p))
+      const lacking = carried && !isManual.value ? undefined : required.find((p) => !auth.hasDynamic(p))
       // A revoked low-risk permission is not granted automatically: it is sent only when ticked.
       const locked = risk === 'low' && !hp.revoked
       return { ...hp, risk, requiredPerm: lacking ?? required[0] ?? null, allowed: !lacking, locked, diffTag, carried }
@@ -105,8 +106,8 @@ const rows = computed<HPRow[]>(() => {
 function initChecks() {
   for (const k of Object.keys(checked)) delete checked[k]
   for (const row of rows.value) {
-    if (row.locked || row.carried) checked[row.id] = true
-    else if (!row.allowed || row.revoked) checked[row.id] = false
+    if (!row.allowed || row.revoked) checked[row.id] = false
+    else if (row.locked || row.carried) checked[row.id] = true
     else if (row.risk === 'medium') checked[row.id] = !row.optional
     else checked[row.id] = false
   }
@@ -201,10 +202,11 @@ onMounted(() => Promise.all([load(), origin.load()]))
               <span v-if="review.upgrade_from" class="font-mono text-sm" data-testid="consent-version-change">v{{ review.upgrade_from }} → <b class="text-warning-700 dark:text-warning-300">v{{ review.version }}</b></span>
             </div>
             <div class="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
-              <span class="inline-flex items-center gap-2">
+              <span class="inline-flex flex-wrap items-center gap-2">
                 <SHint inline>{{ t('plugins.publisher') }}</SHint>
                 <span class="font-medium">{{ review.publisher || '—' }}</span>
-                <TrustBadge :trust="review.trust" />
+                <TrustBadge v-if="!isManual" :trust="review.trust" />
+                <SHint v-else inline data-testid="consent-publisher-unverified">（{{ t('market.origin.publisherUnverified') }}）</SHint>
               </span>
               <span class="inline-flex items-center gap-1.5">
                 <SIcon :name="review.host_compat_ok ? 'check' : 'x'" class="h-4 w-4" :class="review.host_compat_ok ? 'text-emerald-500' : 'text-red-500'" />
@@ -217,7 +219,7 @@ onMounted(() => Promise.all([load(), origin.load()]))
           </div>
         </div>
       </SCard>
-      <SourceCheck :review="review" :origin="source.market ? origin.origin.value : null" :version="source.market ? origin.version.value : undefined" :manual="!source.market && review.signature_status !== 'indexed'" />
+      <SourceCheck :review="review" :origin="source.market ? origin.origin.value : null" :version="source.market ? origin.version.value : undefined" :manual="isManual" />
       <InstallSteps v-if="!source.reject" :upgrade="isUpgrade" :version="review.version" :from="review.upgrade_from" :approved="review.consent_status === 'approved'" />
 
       <!-- warnings -->

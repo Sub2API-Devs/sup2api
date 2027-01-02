@@ -70,12 +70,11 @@ func pkgFor(dir string, data []byte, key, version string) *Package {
 func TestMaterializeAcceptsUnsignedAndLegacySignedAndRejectsRevoked(t *testing.T) {
 	db := testutil.DB(t)
 	ctx := context.Background()
-	trust := pluginpkg.NewTrustStore()
 
 	// Legacy signed package (even with mismatched/stale signature.json) loads without error.
 	legacyData := legacySignedPackage(t, "sig", "1.0.0")
 	dir := t.TempDir()
-	s := NewPackages(db, dir, WithVerifier(TrustVerifier(trust, db.Gorm, pluginpkg.Limits{})))
+	s := NewPackages(db, dir, WithVerifier(TrustVerifier(db.Gorm, pluginpkg.Limits{})))
 	lp := pkgFor(dir, legacyData, "sig", "1.0.0")
 	if err := s.materialize(ctx, lp, func() ([]byte, error) { return legacyData, nil }); err != nil {
 		t.Fatalf("legacy signed package rejected: %v", err)
@@ -106,7 +105,6 @@ func TestPackagesLoadHistoricalStatusesRestartCrossNodeAndSHAMismatch(t *testing
 	db := testutil.DB(t)
 	ctx := context.Background()
 	g := store.G(ctx, db.Gorm)
-	trust := pluginpkg.NewTrustStore()
 
 	pub := model.Publisher{Name: "sub2api", TrustLevel: pluginpkg.TrustOfficial}
 	if err := g.Create(&pub).Error; err != nil {
@@ -159,7 +157,7 @@ func TestPackagesLoadHistoricalStatusesRestartCrossNodeAndSHAMismatch(t *testing
 	}
 
 	newNode := func(nodeDir string, src *blobs.Source) *Packages {
-		return NewPackages(db, nodeDir, WithSource(src), WithVerifier(TrustVerifier(trust, db.Gorm, pluginpkg.Limits{})))
+		return NewPackages(db, nodeDir, WithSource(src), WithVerifier(TrustVerifier(db.Gorm, pluginpkg.Limits{})))
 	}
 
 	// Node 1 loads all versions, then restarts on the same DataDir (cached on disk, no blob store needed).

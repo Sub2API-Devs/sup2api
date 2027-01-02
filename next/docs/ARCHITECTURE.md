@@ -19,7 +19,7 @@
 | 8 | 插件后台任务与事件订阅 |
 | 9 | 插件网络：出口隧道与严格模式 |
 | 10 | 插件资源限制 |
-| 11 | 插件签名、信任与插件市场 |
+| 11 | 插件校验、信任与插件市场 |
 | 12 | 前端：控制台、插件界面（iframe / 原生微前端） |
 | 13 | 用户 / 角色 / 权限 |
 | 14 | 其他关键流程：账号录入、插件安装 |
@@ -52,7 +52,7 @@
 | | 插件能力 | 声明网关端点和协议格式、协议转换器、账号类型和录入界面、注册用户权限、数据库 schema 和迁移脚本（含数据迁移）、插件接口、菜单和页面、网关钩子、后台任务、事件订阅 |
 | | 出口隧道 + 严格模式 | 插件的对外连接经过核心转发并记录；Linux 上用 seccomp 保证无法绕过；默认全部放行，按插件可切换为只去授权的域名；管理员可在“插件联网”里屏蔽域名或只允许列出的域名，同样管核心替插件发出的上游请求、取回和账号请求（CONTRACTS §113） |
 | | 资源限制 | 每个插件的内存、CPU、文件数限制：GOMEMLIMIT + 内存看门狗 + oom_score_adj + nice + rlimit，都不需要特权（cgroup 预留） |
-| | 签名与市场 | Ed25519 发布者签名（手动上传、内置插件）、信任级别、发布者密钥管理与吊销；从插件市场索引（不签名的静态 JSON，由索引登记处的 PR 审核与其中的 sha256 保证可信，信任取自索引里的发布者，CONTRACTS §135、§136）浏览、安装、检查更新 |
+| | 校验与市场 | 包 sha256 与清单校验（插件包不签名，旧包的 `signature.json` 忽略，CONTRACTS §182）、发布者信任级别与吊销；从插件市场索引（不签名的静态 JSON，由索引登记处的 PR 审核与其中的 sha256 保证可信，信任取自索引里的发布者，CONTRACTS §135、§136）浏览、安装、检查更新 |
 | | 前端扩展 | 沙箱 iframe、**原生微前端**（受信插件把 Vue 组件挂进控制台；2026-11-19 起不再有声明式的 schema 表单与表格页，CONTRACTS §23） |
 | 演示插件 | anthropic | API Key 账号类型（内置插件）；另有市场插件 relay（中转 Key 账号类型） |
 | | guard | 网关钩子（关键词拦截）+ 事件订阅 + 后台任务 + 出口访问 + 原生界面 + 资源限制 |
@@ -137,7 +137,7 @@ flowchart TB
       end
 
       subgraph pr["插件运行时"]
-        pm["插件管理器<br/>上传 · 签名校验 · 授权确认 · 迁移 · 发布协调"]
+        pm["插件管理器<br/>上传 · 包校验 · 授权确认 · 迁移 · 发布协调"]
         reg["扩展点注册表<br/>平台 · 钩子 · 路由 · 菜单 · 任务 · 订阅<br/>generation 原子快照"]
         rt["Runtime 抽象<br/>grpcRuntime（本期）· jsRuntime（预留）"]
         hs["HostService 实现<br/>插件权限检查在这一层"]
@@ -224,7 +224,7 @@ flowchart LR
 | `gateway` | 网关流水线（协议无关）、动态端点路由、调度、粘性会话、并发、协议转换、发送与中继（插件构造的请求经核心的 HTTP 客户端发出）、失败切换、钩子执行、用量提取 | 核心 |
 | `event` / `job` | 事件 outbox 与投递、任务调度 | 核心 |
 | `cluster` | 节点注册、心跳、广播、分布式锁 | 核心 |
-| `plugin` | 插件包、签名与信任、manifest、授权确认、迁移、注册表、发布、Runtime 抽象、市场索引 | 核心 |
+| `plugin` | 插件包、校验与信任、manifest、授权确认、迁移、注册表、发布、Runtime 抽象、市场索引 | 核心 |
 | `plugin/grpcruntime` | go-plugin 进程管理、HostService、EgressService | 核心 |
 | `plugin/sandbox` | 启动器：Landlock、seccomp、rlimit、oom_score_adj、nice；内存看门狗 | 核心 |
 | anthropic 插件 | `apikey` 账号类型（支持内置平台 anthropic）：`Execute` 构造上游请求（`sdk/pluginsdk/standard`）、错误分类 | **插件** |
@@ -448,7 +448,6 @@ erDiagram
 guard-0.1.0-linux-amd64.s2plugin   # 商店按平台出包（内置包用 --all-platforms，名 <key>-<version>.s2plugin，CONTRACTS §146）
 ├── manifest.json               # 插件元数据
 ├── source.json                 # 插件源码摘要（pack 写入，released-check 核对，CONTRACTS §135）
-├── signature.json              # 发布者签名（手动上传与内置包；见第 11 章）
 ├── assets/                     # 插件图标等静态资源（可选）
 ├── runtimes/
 │   └── linux-amd64/plugin      # 单平台包只带目标平台（内置包可同时带 linux-amd64、linux-arm64）
@@ -467,7 +466,7 @@ guard-0.1.0-linux-amd64.s2plugin   # 商店按平台出包（内置包用 --all-
   "key": "guard",                               // 发布者内唯一：小写字母、数字、下划线；插件 id = 发布者 + key（CONTRACTS §137）
   "name": { "zh": "请求守卫", "en": "Guard" },
   "version": "0.1.0",                           // semver
-  "publisher": "sub2api",                       // 发布者 id，与 signature.json 中的发布者一致；sub2api 只给官方级别的包
+  "publisher": "sub2api",                       // 发布者 id；sub2api 保留给第一方官方插件（CONTRACTS §137、§182）
   "runtime": "grpc",                            // 预留 "js"
   "entry": { "grpc": { "binaries": "runtimes/{os}-{arch}/plugin" } },
   "hostCompat": ">=0.3.0 <0.4.0",
@@ -641,7 +640,7 @@ message EgressFrame {
 ```mermaid
 stateDiagram-v2
   [*] --> uploaded: 上传插件包
-  uploaded --> awaiting_consent: 校验通过（签名、信任级别、manifest、一致性检查）
+  uploaded --> awaiting_consent: 校验通过（信任级别、manifest、一致性检查）
   uploaded --> [*]: 校验失败，拒绝
   awaiting_consent --> installed: 管理员确认授权
   awaiting_consent --> [*]: 管理员拒绝
@@ -721,7 +720,7 @@ sequenceDiagram
   par 所有节点各自准备（包括 node-2）
     N1->>PG: 读取版本的 package_sha256 / package_url
     N1->>N1: 本机网关没有该包时，从市场下载或向其他在线节点取（任一持有者即可）
-    N1->>N1: 校验签名和 sha256 → 启动器启动新版本（受限）→ 健康检查
+    N1->>N1: 校验 sha256、清单与吊销状态 → 启动器启动新版本（受限）→ 健康检查
     N1->>R: 上报 ready
   and
     N2->>N2: 启动新版本 → 健康检查
@@ -1330,54 +1329,42 @@ cgroup 可以给每个插件单独设置硬性上限，超出直接被限制，�
 
 ---
 
-## 11. 插件签名、信任与插件市场
+## 11. 插件校验、信任与插件市场
 
-### 11.1 签名
+### 11.1 包完整性校验
 
-```jsonc
-// signature.json
-{
-  "publisher": "sub2api",
-  "keyId": "sub2api-2026-01",
-  "algorithm": "ed25519",
-  "digest": "sha256:...",     // 对"manifest.json 的 sha256 + 其余所有文件按路径排序后的 sha256 列表"再做 sha256
-  "signature": "base64..."
-}
-```
-
-- 校验：上传时重新计算 digest，用发布者公钥验证签名；插件包内任何文件被改动都会导致校验失败
-- 插件包不存 PG（PG 只记 `package_sha256`）：节点从市场或从持有它的其他在线节点取回插件包（MULTINODE-SYNC-PROTOCOL §6.2）后，按 sha256 校验，启动前再验一次签名（从市场安装的版本不验签，只查发布者未被吊销，CONTRACTS §136）
+- 插件包不签名（核心 0.3.38 起去掉插件包签名验证，旧包内的 `signature.json` 直接忽略，CONTRACTS §182）：上传与内置包在解包时校验 zip CRC32、文件数与大小上限、manifest 契约、各在线节点平台二进制完整性，以及同版本不同内容冲突拒绝
+- 插件包不存 PG（PG 只记 `package_sha256`）：节点从市场下载（按索引的大小与 `sha256` 校验）或从持有它的其他在线节点取回插件包（MULTINODE-SYNC-PROTOCOL §6.2）后，按 `package_sha256` 强校验，启动前再检查版本与发布者未被吊销（`pkg.VerifyRecorded`，CONTRACTS §136、§182）
 
 ### 11.2 信任体系
 
 ```mermaid
 flowchart TD
-  root["官方根公钥（编译进核心二进制）"] --> official["official：官方发布者"]
-  admin["持有 publisher:manage 🔴 的人（默认只有超级管理员）"] --> verified["verified：管理员确认过的发布者"]
-  admin --> community["community：已登记但未验证的发布者"]
-  unsigned["未签名"] -.->|"仅 plugins.allow_unsigned=true 时"| devonly["仅开发环境"]
+  firstparty["第一方发布者 sub2api（内置包 / 手动上传 / 官方商店索引列为 official）"] --> official["official：官方发布者"]
+  upload["其他发布者的手动上传包（首次登记 publishers 行）"] --> verified["verified：经操作者审查同意与高危权限门禁把关"]
+  store["官方商店索引列出的发布者"] --> version_trust["按索引发布者的 trust 记在版本行（official / verified / community）"]
 ```
 
 | 信任级别 | 可申请的权限 | 原生微前端 |
 |---|---|---|
 | official | 全部 | ✅ |
-| verified | 全部（极高风险仍需逐项确认） | ✅ |
+| verified | 全部（高危/极高危仍需逐项确认并持有对应 `plugin:grant:*`；非官方 `db.schema` 另需 `plugin:grant:db_schema_unconfined`） | ✅ |
 | community | 不能申请 🔴 极高风险权限 | ❌ |
-| 未签名 | 同 community，且仅限开发环境 | ❌ |
+| unsigned（历史无发布者行） | 同 community（已装历史版本照常加载） | ❌ |
 
-- `publishers(id, name, trust_level, status)`、`publisher_keys(key_id, publisher_id, public_key, status, not_before, not_after)`
-- **吊销**：发布者或密钥被吊销时，由其签名的插件立即标记为"签名已吊销"；按配置自动禁用（默认）或只告警
-- 密钥轮换：同一发布者可以有多把有效密钥
+- `publishers(id, name, trust_level, status)`、`plugin_versions(trust_level, signature_status, ...)`（`publisher_keys` 表与 `key_id` 列仅作数据库向前/回退兼容保留，核心不再读写公钥，CONTRACTS §182）
+- 手动上传审查页对手动上传包不显示“✓ 官方”徽章，注明发布者由安装包自行声明、未验证，并展示完整 `package_sha256` 供核对；升级已持有高危/极高危权限的插件时，手动上传即使沿用旧授权也检查操作者的 `plugin:grant:*`
+- **吊销**：商店索引或数据库中状态为 `revoked` 的发布者禁止新安装与加载
 
 ### 11.3 插件市场（本期只做客户端）
 
 - 商店与频道（CONTRACTS §137.6）：商店是登记处的 GitHub 仓库（`market_stores`），只有官方商店 touwaeriol/sup2api-plugin（2026-11-24 用户定只有官方仓库能做商店，表留着以后扩展）；频道是仓库的分支（`market_sources`，可增删改），索引在 `https://raw.githubusercontent.com/<仓库>/index-<分支>/index.json`（地址读时推出，不存库），一个默认频道；只接受 HTTPS，包只从 GitHub Release 下载（`SUB2API_MARKET_BASE_URL` 只给测试栈与本地开发把官方商店指向本地市场）；索引是一个**不签名的静态 JSON 文件**（index.json v2，CONTRACTS §11.1），由登记处仓库 touwaeriol/sup2api-plugin 经 PR 审核（`sub2api-plugin registry check`）后 CI 用 `sub2api-plugin index` 生成（CONTRACTS §135）：发布者（信任级别、状态）、插件、版本、GitHub Release 下载地址、sha256、弃用标记
 - 控制台"插件市场"页：先选商店再选频道，浏览、按发布者筛选、一键安装（下载 → 按索引校验大小与 sha256 → 进入授权确认）、检查已安装插件的更新（弃用的版本不算更新）
-- 可信来源是登记处仓库的审核与 HTTPS：没有索引签名，也没有市场公钥；从市场安装的包不看包签名，信任级别取自索引里发布者的 `trust`，记在这个版本上（`plugin_versions.trust_level`），不改本地发布者；发布者被吊销或不在索引中时拒绝安装；插件 id 相同即可从商店升级（CONTRACTS §136）
+- 可信来源是登记处仓库的审核与 HTTPS：没有索引签名，也没有市场公钥；从市场安装的包信任级别取自索引里发布者的 `trust`，记在这个版本上（`plugin_versions.trust_level`），不改本地发布者；发布者被吊销或不在索引中时拒绝安装；插件 id 相同即可从商店升级（CONTRACTS §136）
 
 ### 11.4 开发工具
 
-`sub2api-plugin` 命令行：`keygen`（生成发布者密钥）、`build`（默认只编译本机平台，`--platforms` 指定交叉编译目标）、`pack`（默认单平台包 `--platform`；商店分步构建用 `--shared-only` 与 `--shared`；内置包与本地市场用 `--all-platforms`；自动执行 `db check` 并写入 `source.json`，CONTRACTS §135、§146）、`platforms`（列出商店平台）、`compare`（核对同一版本的各平台包）、`sign`、`verify`、`index`（从索引登记处生成市场索引 v2，`--dev` 用于本地市场）、`registry check|add-version|add-artifact|codeowners|import`（审核登记处 PR、从 GitHub Release 写版本文件、给已发布版本追加平台、生成 CODEOWNERS、登记本地包，CONTRACTS §135）、`released-check`（核对已登记版本的源码摘要未变）、`manifest`（输出有效清单）、`validate`（不构建就按宿主规则检查清单）、`install`（让核心审查并带批准安装插件包，CONTRACTS §149）、`dev`（本地启动核心并监听重编插件）、`db diff|check`（对照 GORM 模型生成或检查 SQL 迁移）。
+`sub2api-plugin` 命令行：`build`（默认只编译本机平台，`--platforms` 指定交叉编译目标）、`pack`（默认单平台包 `--platform`；商店分步构建用 `--shared-only` 与 `--shared`；内置包与本地市场用 `--all-platforms`；自动执行 `db check` 并写入 `source.json`，CONTRACTS §135、§146）、`platforms`（列出商店平台）、`compare`（核对同一版本的各平台包）、`index`（从索引登记处生成市场索引 v2，`--dev` 用于本地市场）、`registry check|add-version|add-artifact|codeowners|import`（审核登记处 PR、从 GitHub Release 写版本文件、给已发布版本追加平台、生成 CODEOWNERS、登记本地包，CONTRACTS §135）、`released-check`（核对已登记版本的源码摘要未变）、`manifest`（输出有效清单）、`validate`（不构建就按宿主规则检查清单）、`install`（让核心审查并带批准安装插件包，CONTRACTS §149）、`dev`（本地启动核心并监听重编插件）、`db diff|check`（对照 GORM 模型生成或检查 SQL 迁移）。
 
 ---
 
@@ -1487,7 +1474,6 @@ flowchart TD
 | `usage`（使用记录） | `usage:self:read` `usage:all:read` `usage:account:read`🔐（范围同账号） `usage:settle`🔐 |
 | `sticky`（粘性会话） | `sticky:read` `sticky:manage` |
 | `plugin`（插件） | `plugin:read` `plugin:install`🔐🔑 `plugin:manage`🔐 `plugin:uninstall`🔐 `plugin:grant:high`🔐🔑 `plugin:grant:critical`🔐🔑👑 `plugin:grant:db_schema_unconfined`🔐🔑👑 `plugin:egress:read` `plugin:market:read` |
-| `publisher`（发布者） | `publisher:read` `publisher:manage`🔐🔑👑 |
 | `node`（集群） | `node:read` |
 | `audit`（审计） | `audit:read` |
 | `task`（定时任务） | `task:read` `task:run`🔐 `task:manage`🔐 |
@@ -1558,7 +1544,7 @@ sequenceDiagram
   else 手动上传
     A->>API: 选择 .s2plugin（review-upload，plugin:install）
   end
-  API->>API: 校验签名（市场安装取索引里的发布者信任级别，不看签名）、发布者信任级别、吊销状态
+  API->>API: 解析发布者信任级别（市场安装取索引，手动上传与内置按发布者登记）并检查吊销状态
   API->>API: 校验 manifest：hostCompat、一致性检查、权限冲突、资源申请上限
   API->>PG: 只读事务里读当前状态（升级的现有授予、运行版本），什么都不写
   API-->>A: 安装前确认页（权限分级、账号类型、钩子、任务、订阅、界面、资源、数据库），带 package_sha256
@@ -1642,14 +1628,14 @@ next/
 │   │   ├── app/  config/  core/  store/  migrations/  cluster/  task/  job/  event/
 │   │   ├── iam/  authz/  apikey/  group/  segment/  proxy/  account/  billing/  payment/  redeem/  usage/  clitransport/  ...
 │   │   ├── gateway/               # 流水线、调度、钩子执行、用量提取；convert/ 是协议转换
-│   │   ├── plugin/                # 包、签名与信任、manifest、授权、迁移、注册表、发布、市场
+│   │   ├── plugin/                # 包、校验与信任、manifest、授权、迁移、注册表、发布、市场
 │   │   │   ├── grpcruntime/       # 唯一允许引用 go-plugin 的包；HostService、EgressService
 │   │   │   └── sandbox/           # Landlock、seccomp、rlimit、oom_score_adj、nice、看门狗（//go:build linux）
 │   │   └── httpapi/               # gin 路由、handler、中间件
 │   └── web/                       # 嵌入前端构建产物（dist/index.html 是被跟踪的占位文件）
 ├── gateway/                       # 节点外壳（独立 Go module）
 │   ├── cmd/sub2api-gateway/       # 公网入口、本机核心的 supervisor、托管升级、节点间转发
-│   ├── cmd/sub2api-release/       # 核心与网关清单的打包（pack、pack-gateway）、镜像源（mirror）、插件公钥（pubkey）
+│   ├── cmd/sub2api-release/       # 核心与网关清单的打包（pack、pack-gateway）、镜像源（mirror）
 │   └── internal/                  # control、supervisor、proxy、peer、release、updatesource、pluginblob、sqlguard ...
 ├── plugins/                       # 官方插件，每个是独立 Go module；版本登记在 touwaeriol/sup2api-plugin（CONTRACTS §135）
 │   ├── anthropic/  openai/  gemini/  relay/  azure-openai/  bedrock/  vertex/
@@ -1657,7 +1643,7 @@ next/
 │   ├── dynweight/  guard/  moderation/  modelcheck/   # 含 ui/native
 │   └── mailer/
 ├── tools/
-│   ├── sub2api-plugin/            # keygen / build / pack / platforms / compare / sign / verify / index / registry / released-check / manifest / validate / install / db diff|check / dev
+│   ├── sub2api-plugin/            # build / pack / platforms / compare / index / registry / released-check / manifest / validate / install / db diff|check / dev
 ├── e2e/                           # 验收测试（需要部署好的 e2e 栈；CI 只编译）
 ├── web/                           # 控制台（Vue 3）
 │   ├── src/
@@ -1683,7 +1669,6 @@ next/
 | 缓存 / 实时状态 | Valkey（或 Redis 7+）+ go-redis v9；控制台会话 `s2s_` 也只存在这里（CONTRACTS §100） |
 | 插件 | hashicorp/go-plugin + gRPC + protobuf |
 | seccomp | elastic/go-seccomp-bpf（纯 Go，不需要 cgo） |
-| 签名 | crypto/ed25519 |
 | JSON | gjson / sjson；santhosh-tekuri/jsonschema 只用于校验账号类型的 `extensionsSchema`（`server/internal/account/extensions.go`） |
 | 金额 | numeric(20,8) + shopspring/decimal |
 | 计费表达式 | expr-lang/expr（MIT）；设计参考 new-api 的 billingexpr，代码自行实现（new-api 是 AGPL-3.0，不能直接复制） |
@@ -1705,7 +1690,7 @@ flowchart LR
   subgraph p1["阶段 1（并行）"]
     a["A 核心数据<br/>用户 · RBAC · Key · 分组<br/>代理 · 账号"]
     b["B 计费<br/>表达式引擎 · 价格 · 余额 · 账本<br/>结算 · 使用记录 · 事件 outbox"]
-    c["C 插件运行时<br/>包 · 签名信任 · 授权 · 迁移<br/>注册表 · 发布 · 节点 · 市场"]
+    c["C 插件运行时<br/>包 · 信任 · 授权 · 迁移<br/>注册表 · 发布 · 节点 · 市场"]
     d["D 沙箱与网络<br/>启动器 · seccomp · rlimit · oom_score_adj<br/>看门狗 · 出口隧道"]
     e["E SDK 与插件<br/>SDK · anthropic · guard<br/>命令行工具"]
     f["F 前端<br/>控制台 · iframe Bridge<br/>共享模块 · 原生加载器"]
@@ -1745,7 +1730,7 @@ flowchart LR
 2. 超级管理员创建角色"运营"（只有账号、代理权限）并分配给新用户，该用户只能看到对应菜单，调用其他接口返回 403
 
 **插件与平台**
-3. 从市场索引安装 anthropic（签名为 official）→ 确认授权 → 启用 → 两个节点均为 active；经 anthropic 账号分别发往两个节点的请求都成功，上游收到插件构造的请求
+3. 从市场索引安装 anthropic（信任级别为 official）→ 确认授权 → 启用 → 两个节点均为 active；经 anthropic 账号分别发往两个节点的请求都成功，上游收到插件构造的请求
 4. 新建账号：选择"Anthropic / API Key"→ 插件提供的录入界面 → 保存成功、凭证脱敏
 5. 在流量下把 anthropic 与 dynweight 升到测试版本：两个节点切换期间请求不中断；dynweight 的迁移执行一次，升级前保存的配置仍在并已回填
 6. 禁用插件：账号保留、插件权限变灰、其端点消失（404）；重新启用恢复；内置插件不能卸载
@@ -1760,7 +1745,7 @@ flowchart LR
 11. guard 通过事件订阅统计到的请求数与使用记录一致；禁用后重新启用，事件从断点继续投递
 12. guard 的 `rollup` 任务在两个节点的环境下每个周期只执行一次
 
-**网络、资源、签名、界面**
+**网络、资源、校验、界面**
 13. guard 发出的 webhook 告警出现在"外部访问"页；测试构建直接 `net.Dial` 失败
 14. 测试构建超量申请内存被重启，插件详情页显示重启原因；容器内存不足时被杀的是插件而不是核心；超过全局上限的资源申请在安装时被拒绝
 15. 篡改插件包中任一文件后安装失败；吊销发布者后其插件被自动禁用；community 发布者申请 `ui.native` 被拒绝
@@ -1781,7 +1766,7 @@ flowchart LR
 | 2 | 模型价格 | 独立页面，支持按次、按 token、按表达式；参考 new-api 的设计自行实现 |
 | 3 | 充值方式 | 本期只支持管理员调整余额 |
 | 4 | cgroup | 本期不用；采用不需要特权的组合（第 10 章），cgroup 预留 |
-| 5 | 签名密钥 | 官方根密钥由你们保管，开发环境生成测试密钥；市场索引先放 GitHub Releases |
+| 5 | ~~签名密钥~~ | ~~官方根密钥由你们保管，开发环境生成测试密钥；市场索引先放 GitHub Releases~~ 核心 0.3.38 起去掉插件包签名验证与公钥管理（CONTRACTS §182）；市场索引由官方登记处仓库发布（CONTRACTS §135、§136） |
 
 ### 18.2 采用默认建议（如有不同意见请指出）
 
@@ -1970,7 +1955,7 @@ flowchart LR
 
 ```
 ┌─ 安装插件：Guard v0.1.0 ─────────────────────────────────────────────────┐
-│ 发布者：sub2api   ✓ official 签名有效     兼容核心 >=0.1.0 <0.2.0 ✓      │
+│ 发布者：sub2api   ✓ official             兼容核心 >=0.1.0 <0.2.0 ✓      │
 │                                                                          │
 │ 插件提供                                                                 │
 │   · 网关钩子：检查请求（anthropic.messages，所有模型和分组）             │

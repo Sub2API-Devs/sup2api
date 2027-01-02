@@ -297,7 +297,6 @@ func newHarness(t *testing.T, guardConflicts ...core.ResourceConflict) (*harness
 		}
 	}
 	root := pkgtest.Key{}
-	ts := pkg.NewTrustStore()
 	cfg := config.PluginConfig{MaxPackageBytes: 10 << 20, MaxMemoryMB: 1024}
 	cipher, _ := secret.New(bytes.Repeat([]byte{7}, 32))
 	m := pkgtest.Guard("guard", "0.1.0", "sub2api")
@@ -305,7 +304,7 @@ func newHarness(t *testing.T, guardConflicts ...core.ResourceConflict) (*harness
 	reg := registry{gen{plugins: []core.PluginInfo{{Key: "guard", Version: "0.1.0", Manifest: m, Trust: "official", AssetBase: "/plugin-ui/guard/0.1.0-abc",
 		Conflicts: guardConflicts}}, settings: validators}}
 	conv := converters.New(converters.Deps{DB: db, Registry: reg, Usage: protocolUsage{}})
-	svc := install.New(install.Deps{DB: db, Trust: ts, Authz: authz{}, Permissions: noopPerms{},
+	svc := install.New(install.Deps{DB: db, Authz: authz{}, Permissions: noopPerms{},
 		Defaults: install.NewDefaultsApplier(noopPerms{}), Rollout: rollout{db}, Nodes: emptyLifecycleNodes{}, Packages: registrytest.Source(),
 		Converters: conv},
 		install.Options{HostVersion: testHostVersion, Plugins: cfg})

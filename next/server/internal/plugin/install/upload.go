@@ -29,8 +29,8 @@ type UploadOptions struct {
 	// from it. Empty for uploads, which nodes fetch from a node holding them.
 	PackageURL string
 	// Indexed is what the market index says of the package's publisher: a
-	// market install takes its trust level from it, not from the package
-	// signature (TrustStore.VerifyIndexed, CONTRACTS §136). Nil otherwise.
+	// market install takes its trust level from it (pkg.VerifyIndexed,
+	// CONTRACTS §136). Nil otherwise.
 	Indexed *pkg.IndexedPublisher
 	// Artifacts are the version's packages by platform from the market
 	// index (the package uploaded is this node's); recorded in
@@ -416,6 +416,8 @@ func (s *Service) carryOverConsent(ctx context.Context, r *Review, key, version 
 	_, err := s.consent(ctx, key, version, ConsentRequest{}, actorID, mode)
 	switch {
 	case errors.Is(err, errRoleGrantsNeedConsent):
+		return nil
+	case core.AsError(err) != nil && core.AsError(err).Code == core.ErrPermissionDenied.Code:
 		return nil
 	case err != nil:
 		return fmt.Errorf("carry over consent: %w", err)

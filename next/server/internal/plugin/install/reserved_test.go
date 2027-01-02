@@ -132,11 +132,13 @@ func checkRelease(t *testing.T, e *env, id string, other []byte, retiredPublishe
 	}
 }
 
-// A built-in plugin takes its key back from a retirement: the image decides.
+// A built-in plugin takes its key back from a retirement by another publisher:
+// the image decides.
 func TestBuiltinTakesBackRetiredKey(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
-	if _, err := e.db.SQL.ExecContext(ctx, `INSERT INTO plugin_key_retirements (plugin_key, publisher_id) VALUES ('acme_tool', NULL)`); err != nil {
+	if _, err := e.db.SQL.ExecContext(ctx, `INSERT INTO publishers (name, trust_level) VALUES ('former', 'community');
+		INSERT INTO plugin_key_retirements (plugin_key, publisher_id) SELECT 'acme_tool', id FROM publishers WHERE name = 'former'`); err != nil {
 		t.Fatal(err)
 	}
 	data := pkgtest.Build(pkgtest.Minimal("acme_tool", "1.0.0", "sub2api"), e.root)
