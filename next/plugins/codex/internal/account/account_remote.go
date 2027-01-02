@@ -9,10 +9,10 @@ import (
 	"github.com/tidwall/gjson"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/codexprim"
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk"
 )
 
 // AccountRemotePath is the admin route returning an account's live authoritative configuration from codex-hub.

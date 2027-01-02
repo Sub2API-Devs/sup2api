@@ -9,7 +9,7 @@ import (
 	"time"
 
 	acctpkg "github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/account"
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
 )
 
 // xErrorJSON is the x-error-json header of an error with code.

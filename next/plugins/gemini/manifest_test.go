@@ -9,11 +9,11 @@ import (
 	"testing"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/gemini/internal/gemini"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest/check"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/apikey/apikeytest"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/pluginsdktest"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/standard"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest/check"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/apikey/apikeytest"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/pluginsdktest"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/standard"
 )
 
 // The package and its one account type.

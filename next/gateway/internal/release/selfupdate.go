@@ -17,7 +17,7 @@ import (
 	"time"
 
 	"github.com/Masterminds/semver/v3"
-	rc "github.com/Sub2API-Devs/sup2api/next/runtime-contract"
+	rc "github.com/Sub2API-Devs/sup2api/runtime-contract"
 )
 
 // The installed gateways live under <root>/gateway: one directory per

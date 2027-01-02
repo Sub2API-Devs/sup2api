@@ -11,9 +11,9 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk"
 )
 
 // While the hub refuses the account's proxy nothing is sent for it, over HTTP or

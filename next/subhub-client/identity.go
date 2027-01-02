@@ -4,7 +4,7 @@ import (
 	"context"
 	"strings"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk"
 )
 
 // Paths of the hub API every hub serves. HubAccountsPrefix is followed by the

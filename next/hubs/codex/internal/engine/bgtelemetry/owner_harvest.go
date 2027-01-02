@@ -9,8 +9,8 @@ import (
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/persona"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/simstate"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/protocol"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk"
+	"github.com/Sub2API-Devs/sup2api/sdk/protocol"
 )
 
 type harvestedShardRef struct {

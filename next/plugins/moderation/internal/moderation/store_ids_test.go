@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pgdb"
+	"github.com/Sub2API-Devs/sup2api/sdk/pgdb"
 )
 
 // TestWriteEventsIDs: every record gets the id of its own row, ascending in

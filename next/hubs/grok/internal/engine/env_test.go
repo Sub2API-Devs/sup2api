@@ -17,12 +17,12 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/hubs/grok/internal/grok"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/grok/internal/identity"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/grok/internal/store"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pgdb/pgdbtool"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/testpg"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/bridge/bridgetest"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/config"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/crypto"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/valkey"
+	"github.com/Sub2API-Devs/sup2api/sdk/pgdb/pgdbtool"
+	"github.com/Sub2API-Devs/sup2api/sdk/testpg"
 )
 
 const testProxy = "http://proxyuser:proxy-secret@proxy.example.com:8080"

@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk"
 )
 
 // The settings page shows the same strings (ui/native/src/globalIdentity.spec.ts).

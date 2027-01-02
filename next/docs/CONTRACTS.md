@@ -28,8 +28,8 @@
 
 ## 2. 构建与测试
 
-- Go 1.27；`next/go.work` 包含 `server`、`gateway`、`runtime-contract`、`sdk`、`tools/sub2api-plugin`、`e2e`、`deploy/mock-upstream`、`protocol-codec`（`next/` 里已没有模块 import 它，只剩根目录旧版 `backend/` 经 `replace`依赖它）、`subhub`、`subhub-client`、每个 `plugins/<name>` 和 `hubs/<name>`；新增的 Go module（插件、工具、Hub）加入 `go.work`，并在自己的 `go.mod` 里 `replace github.com/Sub2API-Devs/sup2api/next/sdk => ../../sdk` 和 `replace github.com/Sub2API-Devs/sup2api/next/runtime-contract => ../../runtime-contract`（按相对路径；SDK 从 0.1.290 起依赖 runtime-contract，`GOWORK=off` 构建缺了后一条会找不到它）
-- **SDK 的版本**：`next/sdk` 与 `next/runtime-contract` 的发布版本就是核心版本，用子目录标签 `next/sdk/vX.Y.Z`、`next/runtime-contract/vX.Y.Z` 发布在 `Sub2API-Devs/sup2api`。各模块 `go.mod` 里的 `runtime-contract` 都写核心版本（仓库内仍由 `replace` 指向本地目录）；改核心版本用 `sh .github/next-ci/next-core-version.sh X.Y.Z` 一次改齐，不带参数是检查，CI 会跑。`pluginsdk.SDKVersion` 与 `irconv.LibraryVersion` 是 SDK 接口号，不随核心版本变，只上报和展示，不参与兼容判断。引用方法与发布步骤见 [PLUGIN-DEVELOPMENT.md](PLUGIN-DEVELOPMENT.md) 第 14 节
+- Go 1.27；`next/go.work` 包含 `server`、`gateway`、`runtime-contract`、`sdk`、`tools/sub2api-plugin`、`e2e`、`deploy/mock-upstream`、`protocol-codec`（`next/` 里已没有模块 import 它，只剩根目录旧版 `backend/` 经 `replace`依赖它）、`subhub`、`subhub-client`、每个 `plugins/<name>` 和 `hubs/<name>`；新增的 Go module（插件、工具、Hub）加入 `go.work`，并在自己的 `go.mod` 里 `replace github.com/Sub2API-Devs/sup2api/sdk => ../../sdk` 和 `replace github.com/Sub2API-Devs/sup2api/runtime-contract => ../../runtime-contract`（按相对路径；SDK 从 0.1.290 起依赖 runtime-contract，`GOWORK=off` 构建缺了后一条会找不到它）
+- **SDK 的版本**：`sdk` 与 `runtime-contract` 的发布版本就是核心版本，用子目录标签 `sdk/vX.Y.Z`、`runtime-contract/vX.Y.Z` 发布在 `Sub2API-Devs/sup2api`。各模块 `go.mod` 里的 `runtime-contract` 都写核心版本（仓库内仍由 `replace` 指向本地目录）；改核心版本用 `sh .github/next-ci/next-core-version.sh X.Y.Z` 一次改齐，不带参数是检查，CI 会跑。`pluginsdk.SDKVersion` 与 `irconv.LibraryVersion` 是 SDK 接口号，不随核心版本变，只上报和展示，不参与兼容判断。引用方法与发布步骤见 [PLUGIN-DEVELOPMENT.md](PLUGIN-DEVELOPMENT.md) 第 14 节
 - 下载依赖：`GOPROXY=https://goproxy.cn,direct`（只在命令里临时设置）；整理依赖用 `GOWORK=off go mod tidy`
 - 重新生成 proto：`cd sdk && buf generate`（工具在 `go env GOBIN`；版本 buf 1.47.2、protoc-gen-go v1.31.0、protoc-gen-go-grpc v1.2.0，输出与提交的生成代码逐字节相同，生成后 `git status --short gen` 应当没有意外的差异）
 - 每个模块完成时必须通过：`gofmt -l .` 无输出、`go vet ./...`、`go build ./...`、本模块的 `go test ./...`（工作区模式，不设 `GOWORK`）。CI（`.github/workflows/next-ci.yml`）对每个模块跑的就是这四条，脚本是 `.github/next-ci/next-check-module.sh`，可在仓库根本地执行（`sh .github/next-ci/next-check-module.sh next/server`）；`e2e` 只编译不运行（`--no-test`）。`hubs/*` 由 `next-check-hubs.sh` 检查：工作区模式和 `GOWORK=off` 各编译一次，再带 `-race` 跑测试（§179.6）。核心另在 CI 里交叉编译 `GOOS=linux/windows/darwin go build ./...`，并跑 `go test -race ./gateway/... ./runtime-contract/... ./server/internal/app/... ./server/internal/background/...`（在 `next/` 下）；`next-sums-clean.sh` 检查 `go.sum`/`go.work.sum` 没有未提交的改动
@@ -479,7 +479,7 @@ func DialContext(ctx context.Context, network, address string) (net.Conn, error)
 
 插件的 PostgreSQL 连接（`GetDSN` 的 DSN，§130）必须使用 `DialContext`。`Host.DB` 返回的 GORM 句柄已经这样拨号（`sdk/pgdb`，2026-11-15 起），插件用它就不必自己连库。
 
-**插件 SDK 0.2.0 的不兼容改动**（`pluginsdk.SDKVersion`，随 `GetInfoResponse.sdk_version` 上报）：`Host.DB(ctx)` 从返回 `*pgxpool.Pool` 改为返回绑定 ctx 的 `*gorm.DB`。第三方插件把 `next/sdk` 升到 0.2.0 后，`h.DB(ctx)` 的调用点和自己实现的 `pluginsdk.Host` 测试替身编译不过：改用 GORM 的模型与查询构建器（§2“插件数据库”，数组参数与数组列用 `pgdb.Array`），测试替身用 `pgdb.Open` 返回句柄；句柄每次调用重新取，不要跨调用缓存（见上文“插件数据库”）。已编译的旧插件不受影响：gRPC 协议没变。
+**插件 SDK 0.2.0 的不兼容改动**（`pluginsdk.SDKVersion`，随 `GetInfoResponse.sdk_version` 上报）：`Host.DB(ctx)` 从返回 `*pgxpool.Pool` 改为返回绑定 ctx 的 `*gorm.DB`。第三方插件把 `sdk` 升到 0.2.0 后，`h.DB(ctx)` 的调用点和自己实现的 `pluginsdk.Host` 测试替身编译不过：改用 GORM 的模型与查询构建器（§2“插件数据库”，数组参数与数组列用 `pgdb.Array`），测试替身用 `pgdb.Open` 返回句柄；句柄每次调用重新取，不要跨调用缓存（见上文“插件数据库”）。已编译的旧插件不受影响：gRPC 协议没变。
 
 ### 11.3 插件主进程启动（C2 调 D）
 
@@ -1215,7 +1215,7 @@ mock-upstream：`/v1/chat/completions` 请求里带名为 `submit_verdict` 的�
 
 - **语法**：`<动作>[:<范围>]`，范围 = `*` | `own` | `team`（0.1.292，§103.2） | 路径。账号动作（`account:read/create/update/delete/test/credential:view`）的路径为 `group/<g>`、`group/<g>/account/<a>`、`account/<a>`（`<g>` 可为 `*`，表示绑定在任意分组下）；代理动作（`proxy:read/manage`）为 `proxy/<id>`。id 为不带前导 0 的正整数。省略范围 = `*` = 全部行；其余动作不接受范围。`account:create` 只接受 `*`、`own`、`group/…`（不接受 id）。最后一段是 `*`、`own`、含 `/`，或可带范围的动作后跟 `team` 时才视为范围。
 - **规范形式**（`perm.Canonical`，唯一入口）：全部范围不带后缀（存量 key 一字不改）；结尾的 `/*` 只在跟着本资源的行类型或单独出现时去掉（`group/12/*` → `group/12`，`group/12/account/*` → `group/12`，`account/*` → 全部；`group/*` 保留）。8 个旧 key `account:own:<x>`、`proxy:own:<x>` 不是别名：它们只是不存在的无范围 key，角色写入 400 `unknown`，访问密钥 403 `missing`。不合法的 key 400 `permission_keys`（或 `permissions`）`invalid`。
-- **蕴含**（`perm.Implies`，纯语法，不按账号当前所在分组推导）：全部 ⊇ 一切；team ⊇ own，team 只蕴含 team 与 own；own 只蕴含 own；`group/*` ⊇ 任何 `group/…`；`group/G` ⊇ `group/G/account/X`；`account/X` ⊇ `group/…/account/X`；`group/*/account/X` ⊇ `group/G/account/X`。共享测试向量 `next/sdk/permvectors/vectors.json`（Go 与控制台 TS 共用）。
+- **蕴含**（`perm.Implies`，纯语法，不按账号当前所在分组推导）：全部 ⊇ 一切；team ⊇ own，team 只蕴含 team 与 own；own 只蕴含 own；`group/*` ⊇ 任何 `group/…`；`group/G` ⊇ `group/G/account/X`；`account/X` ⊇ `group/…/account/X`；`group/*/account/X` ⊇ `group/G/account/X`。共享测试向量 `sdk/permvectors/vectors.json`（Go 与控制台 TS 共用）。
 - **匹配**：`PermissionSet.Has(k)` = 持有的某个模式蕴含 k，所以只持有 `account:read:own` 时 `Has("account:read")` 为 false（“全量才能做”的判断保持全量语义）；`HasAction(a)` = 持有 a 的任意范围。路由 `Router.PermScoped(method, path, h, actions...)` 要求任一动作的任意范围，并把每个动作的 `core.DataScope` 放进 ctx（`core.Scope(ctx, az, action)` 取用）；全部范围的动作也记入 `Granted`。
 - **数据范围**：`core.DataScope{All, Owners, Teams, Groups, IDs, PairG, PairID}`（0.1.292 `Owner` 改为 `Owners`，own 与 team 共用，加 `Teams`：team 的持有者，其下级由语句按 owner 路径读，§103.2） 由用户在该动作上的全部模式编译（`Compile`），谓词 `core.AccountRows()` / `core.ProxyRows()` / `core.UserRows()`（0.1.292）的 GORM 作用域 `Scope(scope)`：文本固定，id 只是数组参数，team 的下级是一条子查询；列名是 `core.ScopeTable` 的未导出字段，只有这几个函数能设，别的包改不了条件的文本；分组成员关系实时读 `account_groups`（任一分组匹配即在范围内），不进缓存。
 - **存储**：`permissions.scope_type`（`''`/`account`/`proxy`）；授予是 `casbin_rule` 的 p 行（§99.1）：全部范围的范围列为 `*`，带范围的为规范后缀（0.1.290 之前分别在 `role_permissions` 与 `role_permission_scopes`，迁移 0100 转换后删除）。已移除、已停用的权限的授予保留，只是不生效。访问密钥仍是 `text[]`，存规范 key。
@@ -2178,7 +2178,7 @@ if err == nil || strings.Contains(err.Error(), "not allowed") { t.Fatalf(...) }
 
 #### 三条留给以后的规则
 
-1. **凡「本地某端口应当空闲」的测试假设，在 `server` job 里都会翻转。** 6379 目前没被踩到，但同类写法以后会踩。已全量搜过 `next/server` + `next/sdk` 测试里的硬编码端口，没有第二处会发起真实连接的同类假设。
+1. **凡「本地某端口应当空闲」的测试假设，在 `server` job 里都会翻转。** 6379 目前没被踩到，但同类写法以后会踩。已全量搜过 `next/server` + `sdk` 测试里的硬编码端口，没有第二处会发起真实连接的同类假设。
 2. **CI 日志是拿得到的。** `actions/jobs/{id}/logs` 对非 admin 返回 403，但本机 git credential helper 里存着 GitHub Desktop 的 `gho_` token（`git credential fill` 可读），用它下载 job 日志成功。**CI 红先看日志**，不要先猜。
 3. **`next-check-module.sh` 注释里的耗时数字不准**：`internal/usage` ~8.5 分钟、`internal/account` ~6 分钟是**本机经 SSH 隧道打 ovh** 的往返延迟造成的；数据库同网络时是 `usage 1.1s` / `account 0.9s`（CI 里 3.5s）。30m timeout 无害，但 `5519b3ff3` 的理由站不住——超时从来不是失败原因。
 
@@ -9781,7 +9781,7 @@ sub2api-plugin released-check --plugins <插件目录的上级> --index <index.j
 - `build` 的 `--platforms` 默认只编本机平台，CI 与脚本显式传入；`sub2api-plugin platforms` 每行输出一个商店平台（`linux/amd64`、`linux/arm64`），`build-demo.sh` 与 `deploy/ci/check.sh` 用它取默认的两个平台。
 - 发布：`.github/plugin-release/package-plugin.sh <tag> <outdir> <os/arch>...`（`SHARED_ONLY=1` 只出共享 tar，`SHARED_TAR=<tar>` 用它合包），`plugin-release.yml` 先由一个 job 构建共享 tar，再在 `ubuntu-latest`、`ubuntu-24.04-arm` 上原生编译各平台并合包，`compare` 通过后建 Release，附件是各平台包加 `-shared.tar`（工作流改动以补丁交付，见讨论串 #11）。已发布的 Release 只能追加新平台的附件（`gh release upload` 不带 `--clobber`），共享内容取自它的 `-shared.tar`，然后用 `registry add-artifact` 登记；没有 `-shared.tar` 的 Release（以前发布的）不能追加。
 
-**源码摘要**。`pack`（以及 `dev` 打的包）在包里写 `source.json`：`{"digest":"sha256:<hex>"}`，是 `--dir` 插件目录的源码摘要（`pluginDigest`，不含 overlay；算法沿用原 `TestReleasedPluginsBumped`：`manifest.json`、`pack` 复制的目录、`ui/` 与全部 Go 文件，去掉测试、文档、锁文件、`go.mod`/`go.sum` 与 `testdata`、`node_modules`、`dist`、`runtimes` 等目录，以及自带 `go.mod` 的独立子模块（被插件 `go.mod` 用本地 `replace` 引用、会编进插件的子模块仍计入，如 modelcheck 的 `third_party/lmfpd`），按路径、长度、内容求 SHA-256）。编进插件的目录外源码也计入：插件 `go.mod` 用本地 `replace` 引用的模块及它们再引用的模块（如 `next/subhub-client`，名字前加 `_replace/<模块>/`；除测试、文档、`go.mod`/`go.sum`、锁文件和隐藏文件外，全部普通文件都计入，因为 Go 代码可能 `//go:embed` 任何文件），以及 `ui/` 引用的 `next/subhub/plugin-ui`（前缀 `_shared_ui/subhub/plugin-ui/`，测试不算）。这两类共用源码里有符号链接时直接报错（`node_modules` 等不计入的目录除外）。`next/sdk` 与 `next/runtime-contract` 是和宿主的契约，不计入。所以改了共用模块，引用它的插件都要升版本，否则 `released-check` 失败。核心不读它，签名覆盖它（与包里其他文件一样）。index.json v2 的版本带可选的 `source_digest`（缺省省略），核心忽略。
+**源码摘要**。`pack`（以及 `dev` 打的包）在包里写 `source.json`：`{"digest":"sha256:<hex>"}`，是 `--dir` 插件目录的源码摘要（`pluginDigest`，不含 overlay；算法沿用原 `TestReleasedPluginsBumped`：`manifest.json`、`pack` 复制的目录、`ui/` 与全部 Go 文件，去掉测试、文档、锁文件、`go.mod`/`go.sum` 与 `testdata`、`node_modules`、`dist`、`runtimes` 等目录，以及自带 `go.mod` 的独立子模块（被插件 `go.mod` 用本地 `replace` 引用、会编进插件的子模块仍计入，如 modelcheck 的 `third_party/lmfpd`），按路径、长度、内容求 SHA-256）。编进插件的目录外源码也计入：插件 `go.mod` 用本地 `replace` 引用的模块及它们再引用的模块（如 `next/subhub-client`，名字前加 `_replace/<模块>/`；除测试、文档、`go.mod`/`go.sum`、锁文件和隐藏文件外，全部普通文件都计入，因为 Go 代码可能 `//go:embed` 任何文件），以及 `ui/` 引用的 `next/subhub/plugin-ui`（前缀 `_shared_ui/subhub/plugin-ui/`，测试不算）。这两类共用源码里有符号链接时直接报错（`node_modules` 等不计入的目录除外）。`sdk` 与 `runtime-contract` 是和宿主的契约，不计入。所以改了共用模块，引用它的插件都要升版本，否则 `released-check` 失败。核心不读它，签名覆盖它（与包里其他文件一样）。index.json v2 的版本带可选的 `source_digest`（缺省省略），核心忽略。
 
 测试：`tools/sub2api-plugin/registry_test.go`、`registry_check_test.go`、`registry_rules_test.go`、`registry_layout_test.go`、`released_test.go`、`platform_test.go`（按平台打包、`--shared` 与 `compare`、`artifacts`、追加平台、缺 helper 与多平台附件被拒）（假 GitHub 与索引用 httptest，不访问网络）。
 
@@ -10165,7 +10165,7 @@ cluster 任务，每分钟一次，单次至多 5 分钟，按下面的顺序：
 - 新字段 `Reason reason = 2`，枚举 `BuildRefreshRequestRequest.Reason`：`REASON_UNSPECIFIED`（0，不说原因的核心）、`REASON_SCHEDULED`（定时扫描，§48.3 第 1 条）、`REASON_FORCED`（管理员 `POST /accounts/:id/refresh-credentials`）、`REASON_SAVED`（保存后立即续期，§48.3 第 5 条）、`REASON_UNAUTHORIZED`（§141.2）。只是诊断信息，插件不必据此改变请求；不关心的插件忽略它。
 - 核心按原因决定检查（`account/refresh_renew.go` `renewalSkipped`）：扫描与保存后只续过期时间读得出且在 `beforeExpirySec` 以内的凭证；401 恢复不看过期时间；除管理员强制以外都跳过“已拒绝”的同一份凭证。各调用点各自填原因（`SweepRefresh`、`refreshCredentials`、`refreshSaved`、`RecoverCredentials`）。
 - codex 映射成官方的 `refresh_reason`：定时扫描与保存后续期都是临近过期才续，报 `proactive_expiry`（官方的 `scheduled` 是没有过期时间的令牌每 8 天续一次，核心没有对应），管理员强制 `forced`，401 恢复 `unauthorized_recovery`；`UNSPECIFIED` 时自 `codex` 0.3.0 起回退为 `proactive_expiry`（始终发送 `refresh_reason`；0.2.5 时不带这个字段）。注意官方的 `scheduled` 指“上次刷新太久以前”、`proactive_expiry` 指“访问令牌快过期”，核心的扫描其实是按快过期挑的；映射按所有者定的对应关系，只影响诊断字段。
-- `pb.go` 按 protoc-gen-go v1.31.0 的输出格式补写（本次环境装不了 buf 与生成器）：原始描述符由 Go 的描述符库序列化，已核对未改动时与原文件逐字节相同。下次有工具时 `cd next/sdk && buf generate` 应得到同样的文件。
+- `pb.go` 按 protoc-gen-go v1.31.0 的输出格式补写（本次环境装不了 buf 与生成器）：原始描述符由 Go 的描述符库序列化，已核对未改动时与原文件逐字节相同。下次有工具时 `cd sdk && buf generate` 应得到同样的文件。
 
 ### 141.4 换号时不交账号绑定的客户端头（清单 `accountBoundHeaders`）
 
@@ -12228,7 +12228,7 @@ var ErrKVCASUnsupported = errors.New("pluginsdk: KV compare-and-swap is not supp
 | `next/subhub/rust-bridge` | `subhub-bridge-core`：`sub2api-codex-cli` 与 `sub2api-grok-cli` 共用的本地 IPC 服务端（参数、令牌、就绪行、监听、信封、退出） | 不得加入 TLS 或 HTTP 客户端依赖：Cargo 会合并 feature，可能改变上游指纹 |
 | `next/subhub/rust-net-policy` | `subhub-net-policy`：两个传输桥共用的出站地址规则（IP、主机名、代理地址、DNS 结果、重定向目标） | 只做判断，不联网；除 `url` 外不加依赖，理由同上 |
 | `next/subhub/web-kit` | `@subhub/web-kit`：Hub 管理台的框架、登录页、密钥页、列表与设置的页面逻辑、双语与主题 | 按源码经 Vite 别名引用，不发布；已部署管理台的浏览器存储键不能改 |
-| `next/subhub-client` | 薄插件的 Hub 客户端：连接、绑定、事件同步、授权会话、签名、错误裁决、`ModelGate`、`AccountIssueStore` | 只依赖标准库与 `next/sdk` |
+| `next/subhub-client` | 薄插件的 Hub 客户端：连接、绑定、事件同步、授权会话、签名、错误裁决、`ModelGate`、`AccountIssueStore` | 只依赖标准库与 `sdk` |
 | `next/subhub/plugin-ui` | `@subhub/plugin-ui`：薄插件界面的授权流程、设置页逻辑、账号待处理事项徽标、双语文案、列表缓存 | 按源码引用；用控制台 `next/web` 的工具检查 |
 | `next/hubs/<平台>` | 各平台的 Hub 服务，自有 `Dockerfile`、迁移与 `web/` | 用 `GOWORK=off` 构建，`go.mod` 必须自足 |
 

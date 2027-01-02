@@ -11,8 +11,8 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/grok/internal/grok"
-	"github.com/Sub2API-Devs/sup2api/next/runtime-contract/gormpg"
 	subhubstore "github.com/Sub2API-Devs/sup2api/next/subhub/store"
+	"github.com/Sub2API-Devs/sup2api/runtime-contract/gormpg"
 )
 
 const (

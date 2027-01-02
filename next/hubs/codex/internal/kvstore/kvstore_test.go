@@ -20,15 +20,15 @@ import (
 
 	"github.com/tidwall/gjson"
 
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk"
 )
 
 func TestKVStoreStrictDependencyDAGAndZeroBusinessTypes(t *testing.T) {
 	allowedNonStd := map[string]bool{
-		"github.com/Sub2API-Devs/sup2api/next/subhub/hubcore":   true,
-		"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk":    true,
-		"github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1": true,
+		"github.com/Sub2API-Devs/sup2api/next/subhub/hubcore": true,
+		"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk":       true,
+		"github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1":    true,
 	}
 	entries, err := os.ReadDir(".")
 	if err != nil {

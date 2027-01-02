@@ -6,7 +6,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk"
 )
 
 // CASOptions configures optional behaviors for CASUpdateJSON.

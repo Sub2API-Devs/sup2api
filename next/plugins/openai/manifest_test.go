@@ -11,14 +11,14 @@ import (
 	"testing"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/openai/internal/openai"
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest/check"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/platforms"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/apikey/apikeytest"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/pluginsdktest"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/pluginsdktest/conformance"
-	preset "github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/providers/openai"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest/check"
+	"github.com/Sub2API-Devs/sup2api/sdk/platforms"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/apikey/apikeytest"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/pluginsdktest"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/pluginsdktest/conformance"
+	preset "github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/providers/openai"
 )
 
 const (

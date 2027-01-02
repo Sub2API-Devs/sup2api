@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/codexprim"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/fieldcheck"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/fieldcheck"
 )
 
 const (

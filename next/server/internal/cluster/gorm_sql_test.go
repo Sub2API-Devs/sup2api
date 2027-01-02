@@ -5,8 +5,8 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/Sub2API-Devs/sup2api/next/runtime-contract/gormpg"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store/gormtest"
+	"github.com/Sub2API-Devs/sup2api/runtime-contract/gormpg"
 )
 
 // The SQL snapshots of the cluster statements (testdata/*.golden): that of

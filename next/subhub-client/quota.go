@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
 )
 
 // UsageRequest is the core's usage query of an account at its hub.

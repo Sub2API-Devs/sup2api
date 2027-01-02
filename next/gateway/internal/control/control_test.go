@@ -14,7 +14,7 @@ import (
 
 	"github.com/Sub2API-Devs/sup2api/next/gateway/internal/peer"
 	"github.com/Sub2API-Devs/sup2api/next/gateway/internal/updatesource"
-	rc "github.com/Sub2API-Devs/sup2api/next/runtime-contract"
+	rc "github.com/Sub2API-Devs/sup2api/runtime-contract"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
 	"gorm.io/driver/postgres"

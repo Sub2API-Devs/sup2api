@@ -19,12 +19,12 @@
 |---|---|
 | `next/server` | 核心服务（模块化单体）：控制台 API、网关流水线、计费、插件运行时，二进制 `sub2api` |
 | `next/gateway` | 节点外壳 `sub2api-gateway`：公网入口、管理本机核心进程（supervisor）、托管升级；另有发布打包工具 `sub2api-release` |
-| `next/runtime-contract` | 外壳与核心的协议，以及核心、网关、SDK 共用的数据库层 `gormpg`（打开连接、组合器、SQL 检查器 `gormpg/sqlcheck`） |
-| `next/sdk` | 插件契约与公共库：`proto`/`gen`（gRPC）、`manifest`、`protocol`（go-plugin 握手与 Host API 版本）、`platforms`（内置平台定义）、`irconv`（协议转换 IR 库）、`pluginsdk`（插件开发包）、`pgdb`（插件的 GORM 句柄）、`hierarchy`（表里的树：物化路径，核心的用户上级也用它）、`testpg`（测试用 PostgreSQL） |
+| `runtime-contract` | 外壳与核心的协议，以及核心、网关、SDK 共用的数据库层 `gormpg`（打开连接、组合器、SQL 检查器 `gormpg/sqlcheck`） |
+| `sdk` | 插件契约与公共库：`proto`/`gen`（gRPC）、`manifest`、`protocol`（go-plugin 握手与 Host API 版本）、`platforms`（内置平台定义）、`irconv`（协议转换 IR 库）、`pluginsdk`（插件开发包）、`pgdb`（插件的 GORM 句柄）、`hierarchy`（表里的树：物化路径，核心的用户上级也用它）、`testpg`（测试用 PostgreSQL） |
 | `next/plugins/*` | 官方插件，每个是独立 Go 模块；发布过的版本登记在索引仓库 touwaeriol/sup2api-plugin（CONTRACTS §135）。其中 `codex` 0.9.12、`grok_build` 0.4.2（目录 `grok-build`）与 `antigravity` 0.1.2 是薄适配插件（无 `exec`、`net.direct`），请求分别交给独立服务 `next/hubs/codex`、`next/hubs/grok` 与 `next/hubs/antigravity` |
 | `next/hubs/*` | 独立部署的单实例 Hub 服务，每个平台一个独立 Go 模块，各有自己的 PG 与 Valkey 数据。现有 `next/hubs/codex`（`codex-hub`，单客户端反代服务，唯一权威配置源 Remote-SSOT，托管 `sub2api-codex-cli`，CONTRACTS §177.3；开发与审计红线见 `next/plugins/codex/AGENTS.md`）、`next/hubs/grok`（`grok-hub`，默认 `:18910`，Grok Build 订阅账号的授权、续期与转发，内嵌托管 `sub2api-grok-cli`，CONTRACTS §180、`next/docs/PLUGIN-GROK-BUILD.md`）与 `next/hubs/antigravity`（`antigravity-hub`，Google Antigravity 单实例服务，`:18920`，只经官方 `agy` CLI 子进程访问 Google，自身不联网（`archtest.NoEgress`），CONTRACTS §181）。CI 自动发现这里的新模块和它的 `web/` |
 | `next/subhub` | 各 Hub 服务端共用的底座（CONTRACTS §179）：Go 包 `hubcore`、`config`、`crypto`、`store`、`valkey`、`authz`、`httpapi`、`bridge`、`clibin`、`webui`、`hubmain`，以及只供测试用的 `archtest`，不含任何平台的名字和协议（`kvstore` 只有 Codex 用，在 `next/hubs/codex/internal/kvstore`）。同目录还有 Rust 传输桥的两个公共库 `rust-bridge`（`subhub-bridge-core`，本地 IPC 服务端）与 `rust-net-policy`（`subhub-net-policy`，出站地址规则），`codex-cli` 与 `grok-cli` 都依赖它们，Hub 管理台共用的 `web-kit`（`@subhub/web-kit`）、薄插件界面共用的 `plugin-ui`（`@subhub/plugin-ui`），后两者按源码引用、不发布 |
-| `next/subhub-client` | 薄适配插件共用的 Hub 客户端，只依赖标准库和 `next/sdk`：连接、绑定、事件同步、授权会话、网关签名、按标准 HTTP 错误裁决账号、按模型冷却（CONTRACTS §179） |
+| `next/subhub-client` | 薄适配插件共用的 Hub 客户端，只依赖标准库和 `sdk`：连接、绑定、事件同步、授权会话、网关签名、按标准 HTTP 错误裁决账号、按模型冷却（CONTRACTS §179） |
 | `next/codex-cli` | Codex 官方客户端传输桥与独立 CLI（Rust，`sub2api-codex-cli`，对齐 `codex-rs` rust-v0.180.0：macOS/Windows 身份与自定义 CA 走 `rustls` 0.23.46 + `aws-lc-rs` + `X25519MLKEM768` HTTP/2，Linux 身份走原生静态 OpenSSL HTTP/1.1，支持 zstd；Responses WebSocket 走 `rustls` + `aws-lc-rs` 和官方 fork 的 tungstenite，自实现帧层；由独立服务 `next/hubs/codex` 托管运行，CONTRACTS §143、§157、§162、§172、§177.3） |
 | `next/grok-cli` | Grok Build 官方客户端传输桥与独立 CLI（Rust，`sub2api-grok-cli`，对齐 `grok-build` 1.0.45 的纯 `rustls` HTTP2/zstd 传输；由独立服务 `next/hubs/grok` 内嵌托管运行，不再随 `grok_build` 插件包分发，CONTRACTS §144、§180） |
 | `next/tools/sub2api-plugin` | 插件 CLI：keygen、build（默认只编本机平台）、pack（一个包只含一个平台：`--platform`；`--shared-only` 先打 `runtimes/` 以外的共享内容，`--shared` 再按平台合包，同一版本各平台包的共享摘要一致；`--all-platforms` 把所有平台打进一个 `<key>-<版本>.s2plugin`，只给内置包和本地市场用；`--require-exec-helpers`）、`compare`（核对同一版本的各平台包）、`platforms`（列出商店平台 linux/amd64、linux/arm64）、sign、verify、index（版本条目带 `artifacts`）、`registry`（含 `add-artifact`：给已发布版本追加平台）、`released-check`、`db diff/check`、`dev`、`manifest`（输出合并 overlay 后的有效清单）、`validate`（不构建就按宿主规则检查清单）、`install`（让核心审查并带批准安装一个包，`--approve`、`--grant`、`--ack-answer-risk`、`--replace-converter`、`--confirm-builtin`、`--verify-code`，CONTRACTS §149） |
@@ -113,7 +113,7 @@ CCGateway 插件（Claude Code 托管账号、它的 companions 与 `cli-reverse
    - 用户能看到的变化、版本、迁移 → `CHANGELOG.md` 的“未发布”一节；
    - 发布、回退步骤 → `next/deploy/rollback/`（单向发布完成、不能再回退后删除）和 `next/deploy/gateway/*/README.md` 的手册。
 4. 插件改了内容就升版本（见上文 `released-check`）；manifest 用到新核心能力时同时提高 `hostCompat` 下限。
-5. 新增 Go 模块要加进 `next/go.work`，并在 `go.mod` 里按相对路径 `replace` `next/sdk` 和 `next/runtime-contract`（CONTRACTS §2）。整理依赖用 `GOWORK=off go mod tidy`，然后 `cd next && go work sync`，提交 `go.sum`/`go.work.sum` 的变化（CI 检查它们没有未提交的改动）。
+5. 新增 Go 模块要加进 `next/go.work`，并在 `go.mod` 里按相对路径 `replace` `sdk` 和 `runtime-contract`（CONTRACTS §2）。整理依赖用 `GOWORK=off go mod tidy`，然后 `cd next && go work sync`，提交 `go.sum`/`go.work.sum` 的变化（CI 检查它们没有未提交的改动）。
 6. Linux 专有代码用 `//go:build linux`，并提供非 Linux 的空实现。
 7. 测试不假设某个端口空闲：要证明“连不上”就 `net.Listen(":0")` 拿端口再立刻关掉。
 8. 本文件不写主机名、IP、密钥和个人信息；这些只放在部署手册或本机环境里。
@@ -151,8 +151,8 @@ go test -race -count=1 -timeout 30m ./...
 
 ```sh
 cd next/gateway && go test -race -count=1 ./...          # 控制器测试需要 PG，同样走 testpg
-cd next/runtime-contract && go test -race -count=1 ./...
-cd next/sdk && go test -count=1 ./...                    # 含 pgdb 的 TestNoRawSQL、TestNoPgxImports
+cd runtime-contract && go test -race -count=1 ./...
+cd sdk && go test -count=1 ./...                    # 含 pgdb 的 TestNoRawSQL、TestNoPgxImports
 cd next/tools/sub2api-plugin && go test -count=1 ./...   # 含 TestDBCheck、TestReleasedCheck
 cd next/tools/sub2api-plugin && go run . released-check --plugins ../../plugins --index https://raw.githubusercontent.com/touwaeriol/sup2api-plugin/index-main/index.json   # 读不到索引只警告，CI 加 --strict（同时核对 index-main 与 index-develop）
 cd next/plugins/<name> && go test -count=1 ./...         # 仓库根 sh .github/next-ci/next-check-plugins.sh 并行检查全部插件模块
@@ -177,7 +177,7 @@ sh .github/next-ci/next-check-static-tls.sh next/codex-cli/target/release/sub2ap
 - 平台插件的测试里调一致性套件 `sdk/pluginsdk/pluginsdktest/conformance`（`conformance.Run`）；它在运行期间替换进程的默认传输和解析器，不要和用网络的测试并行。用 `standard` 库写的插件另跑黄金样例（`sdk/pluginsdk/standard/goldentest`）。
 
 - 插件打包：`sub2api-plugin pack` 默认先跑 `db check`（需要 PostgreSQL，规则同上）。
-- 重新生成 proto：`cd next/sdk && buf generate`（buf 1.47.2、protoc-gen-go v1.31.0、protoc-gen-go-grpc v1.2.0）。
+- 重新生成 proto：`cd sdk && buf generate`（buf 1.47.2、protoc-gen-go v1.31.0、protoc-gen-go-grpc v1.2.0）。
 - e2e 不在 CI 里运行，需要专用的 e2e 栈，见 `next/deploy/e2e/README.md`（建 `.env`、构建镜像、`up -d --wait` 之后在仓库根执行 `sh next/deploy/e2e/test.sh`；只跑几个用例时加 `-run '^TestAC(30|36)'`）。整套约 27 分钟，脚本默认 `-timeout=150m`（直接 `go test` 时自己带上）。仓库现有十三个平台插件；AC30–AC36 是转发 V2 的用例（AC30 覆盖十一个平台插件经 `Execute`、运营方设置、换号与未上报、旧契约被拒、Responses WebSocket、请求体上限、官方 OpenAI / Anthropic Go SDK 作客户端），AC37 是插件联网，AC38 是 codex 授权经账号表单的代理（代理票据），AC39 是账号余额，AC40 是 OpenAI 生图，AC41 是 Responses 生图工具的 token 计入请求模型，AC42 是 Codex 账号经核心转换服务 OpenAI 生图，AC43 是插件账号上下文（`GetAccount` 的审计、账号请求经账号代理、带旧账号授权的包被拒），AC44 是插件回答（`answer: "plugin"`）与插件转换器（`ConverterService`），AC45 是 Codex 原生 WebSocket 与 WS 切换，AC46 是 Codex 跨节点共享状态，AC47 是协议转换会话缓存键（`prompt_cache_key`）。mock 按客户端请求的主机名（SNI）用自建 CA 现签证书，厂商主机名只写在 e2e `compose.yml` 的网络别名里。
 
 ### 控制台（`next/web`，Node 24，npm）
@@ -210,5 +210,5 @@ CI 只跑 `npm ci`、`typecheck`、`test`；`lint` 本地也要跑。
 - 架构与数据模型：`next/docs/ARCHITECTURE.md` §2–§5、§13、§16。
 - 最近发生了什么：`CHANGELOG.md` 的“未发布”与最新几节。
 - 组装入口：`next/server/cmd/sub2api/main.go`、`next/server/internal/app`。
-- 插件开发：`next/docs/PLUGIN-DEVELOPMENT.md`（平台插件）、`next/sdk/pluginsdk/doc.go`、`next/sdk/pluginsdk/standard/README.md`、`next/plugins/guard`（演示插件）、CONTRACTS §26、§47.2、§112。
+- 插件开发：`next/docs/PLUGIN-DEVELOPMENT.md`（平台插件）、`sdk/pluginsdk/doc.go`、`sdk/pluginsdk/standard/README.md`、`next/plugins/guard`（演示插件）、CONTRACTS §26、§47.2、§112。
 - 多节点与升级：`next/docs/MULTINODE-SYNC-PROTOCOL.md`、`next/deploy/gateway/README.md`。

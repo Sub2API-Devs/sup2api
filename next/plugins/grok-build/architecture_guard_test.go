@@ -31,7 +31,7 @@ var (
 	// guardDeps are the modules go.mod may require directly, and the only
 	// ones production code imports beside the standard library.
 	guardDeps = []string{
-		"github.com/Sub2API-Devs/sup2api/next/sdk",
+		"github.com/Sub2API-Devs/sup2api/sdk",
 		"github.com/Sub2API-Devs/sup2api/next/subhub-client",
 		"github.com/tidwall/gjson",
 		"google.golang.org/grpc",

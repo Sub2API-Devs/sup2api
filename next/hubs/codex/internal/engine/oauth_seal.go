@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/protocol"
+	"github.com/Sub2API-Devs/sup2api/sdk/protocol"
 )
 
 const maxAuxResponseBodyBytes = 4 << 20

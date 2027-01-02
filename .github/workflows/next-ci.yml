@@ -149,9 +149,9 @@ jobs:
         if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main')
         run: sh .github/next-ci/next-trim-gocache.sh mark "$RUNNER_TEMP/gocache.mark"
       - name: sdk
-        run: sh .github/next-ci/next-check-module.sh next/sdk
+        run: sh .github/next-ci/next-check-module.sh sdk
       - name: gateway/core runtime contract
-        run: sh .github/next-ci/next-check-module.sh next/runtime-contract
+        run: sh .github/next-ci/next-check-module.sh runtime-contract
       # Imported by no next/ module, only by the legacy root backend/ (via
       # replace), so it is checked here rather than through a dependent.
       - name: protocol-codec

@@ -7,7 +7,7 @@ import (
 	"log"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/antigravity/internal/antigravity"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk"
 )
 
 //go:embed manifest.json

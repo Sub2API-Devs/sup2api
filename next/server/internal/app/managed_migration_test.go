@@ -7,9 +7,9 @@ import (
 	"testing"
 	"testing/fstest"
 
-	rc "github.com/Sub2API-Devs/sup2api/next/runtime-contract"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/migrations"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/testutil"
+	rc "github.com/Sub2API-Devs/sup2api/runtime-contract"
 )
 
 func TestMigrationPermitOnlyAllowsApprovedAppendOnlyHistory(t *testing.T) {

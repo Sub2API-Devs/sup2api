@@ -14,11 +14,11 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/clientsim"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/simstate"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/wiredisguise"
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/platforms"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/bridge"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/sdk/platforms"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk"
 )
 
 var defaultCodexQuotaHeaders = []manifest.QuotaHeader{

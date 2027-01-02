@@ -13,8 +13,8 @@ import (
 	"google.golang.org/grpc/status"
 
 	acctpkg "github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/account"
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
 // deviceQuota is the codex_device quota declaration of the manifest.

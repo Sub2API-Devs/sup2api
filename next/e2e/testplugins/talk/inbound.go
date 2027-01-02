@@ -8,8 +8,8 @@ import (
 
 	"github.com/tidwall/gjson"
 
-	irv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/irv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/converter"
+	irv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/irv1"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/converter"
 )
 
 // Protocol is the protocol the plugin converts.

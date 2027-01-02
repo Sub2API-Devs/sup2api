@@ -7,7 +7,7 @@ import (
 
 	"github.com/tidwall/gjson"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/jsonedit"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/jsonedit"
 )
 
 // rawTextMessageItemWithID serializes "type":"message" BEFORE "id" ([P2] F-6).

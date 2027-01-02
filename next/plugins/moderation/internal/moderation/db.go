@@ -4,7 +4,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pgdb"
+	"github.com/Sub2API-Devs/sup2api/sdk/pgdb"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/moderation/internal/model"
 )

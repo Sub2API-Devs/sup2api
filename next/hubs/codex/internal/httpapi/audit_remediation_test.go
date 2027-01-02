@@ -18,7 +18,7 @@ import (
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/store"
-	"github.com/Sub2API-Devs/sup2api/next/runtime-contract/gormpg"
+	"github.com/Sub2API-Devs/sup2api/runtime-contract/gormpg"
 )
 
 func loginTestAdmin(t *testing.T, env *hubTestEnv) string {

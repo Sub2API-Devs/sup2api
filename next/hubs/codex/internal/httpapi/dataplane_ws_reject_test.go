@@ -15,7 +15,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/httpapi"
-	"github.com/Sub2API-Devs/sup2api/next/runtime-contract/gormpg"
+	"github.com/Sub2API-Devs/sup2api/runtime-contract/gormpg"
 )
 
 const preInitTurn = `{"type":"response.create","model":"gpt-6-sol","prompt_cache_key":"conv-a","has_turn_input":true,"first_user_sample":"one"}`

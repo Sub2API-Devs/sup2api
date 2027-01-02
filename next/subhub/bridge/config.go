@@ -5,8 +5,8 @@ package bridge
 import (
 	"log/slog"
 
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/clibin"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
 )
 
 // CompressPolicy decides whether the helper compresses a request body with zstd.

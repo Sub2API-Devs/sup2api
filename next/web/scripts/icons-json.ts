@@ -1,4 +1,4 @@
-// Exports the <SIcon> name vocabulary to next/sdk/manifest/check/icons.json,
+// Exports the <SIcon> name vocabulary to sdk/manifest/check/icons.json,
 // which Go embeds to validate manifest `ui.menus[].icon` statically.
 //
 //   npm run icons:json

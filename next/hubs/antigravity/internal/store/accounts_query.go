@@ -7,8 +7,8 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/Sub2API-Devs/sup2api/next/runtime-contract/gormpg"
 	subhubstore "github.com/Sub2API-Devs/sup2api/next/subhub/store"
+	"github.com/Sub2API-Devs/sup2api/runtime-contract/gormpg"
 )
 
 // ListAccountPeers loads what the family-group and egress indexes need of every account, with the decrypted proxy.

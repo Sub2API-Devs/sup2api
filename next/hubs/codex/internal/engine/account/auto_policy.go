@@ -5,7 +5,7 @@ import (
 	"math"
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/persona"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/accountform"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/accountform"
 )
 
 const (

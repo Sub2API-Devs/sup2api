@@ -5,8 +5,8 @@ package hubcfg
 import (
 	"strings"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/protocol"
 	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
+	"github.com/Sub2API-Devs/sup2api/sdk/protocol"
 )
 
 // HubIdentity distinguishes antigravity-hub from other hubs across gateway

@@ -10,8 +10,8 @@ import (
 	"testing"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/grok-build/internal/grokbuild"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest/check"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest/check"
 )
 
 func TestManifestPassesCoreChecks(t *testing.T) {

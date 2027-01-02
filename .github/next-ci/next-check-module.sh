@@ -9,7 +9,7 @@
 #   go build ./...
 #   go test ./...
 #
-# Run from the repository root; <module dir> is relative to it (e.g. next/sdk).
+# Run from the repository root; <module dir> is relative to it (e.g. sdk).
 # Usable locally: `sh .github/next-ci/next-check-module.sh next/plugins/guard`.
 #
 # Modules are checked in workspace mode (GOWORK is left alone), which is how

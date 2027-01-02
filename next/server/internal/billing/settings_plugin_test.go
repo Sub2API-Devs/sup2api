@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/protocol"
+	"github.com/Sub2API-Devs/sup2api/sdk/protocol"
 )
 
 // Plugins read the billing section with its defaults, read now; a saved

@@ -26,13 +26,13 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/hubs/grok/internal/httpapi"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/grok/internal/identity"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/grok/internal/store"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pgdb/pgdbtool"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/testpg"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/authz"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/config"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/crypto"
 	hubhttp "github.com/Sub2API-Devs/sup2api/next/subhub/httpapi"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/valkey"
+	"github.com/Sub2API-Devs/sup2api/sdk/pgdb/pgdbtool"
+	"github.com/Sub2API-Devs/sup2api/sdk/testpg"
 )
 
 const adminPassword = "synthetic-admin-password"

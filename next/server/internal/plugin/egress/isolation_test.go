@@ -10,8 +10,8 @@ import (
 
 	"golang.org/x/net/dns/dnsmessage"
 
-	sdkegress "github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/egress"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
+	sdkegress "github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/egress"
 )
 
 // dialRecorder is a Dial that records its targets and connects to nothing

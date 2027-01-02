@@ -13,10 +13,10 @@ import (
 
 	acctpkg "github.com/Sub2API-Devs/sup2api/next/plugins/antigravity/internal/account"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/antigravity/internal/hubcfg"
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
-	providers "github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/providers/gemini"
 	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk"
+	providers "github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/providers/gemini"
 )
 
 const countTokensTestBody = `{"contents":[{"role":"user","parts":[{"text":"ping"}]}]}`

@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pgdb"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pgdb/pgdbtool"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/testpg"
+	"github.com/Sub2API-Devs/sup2api/sdk/pgdb"
+	"github.com/Sub2API-Devs/sup2api/sdk/pgdb/pgdbtool"
+	"github.com/Sub2API-Devs/sup2api/sdk/testpg"
 )
 
 func TestIdempotentDDL(t *testing.T) {
@@ -188,9 +188,9 @@ func gormPlugin(t *testing.T) string {
 	// The SDK opens its handles with runtime-contract/gormpg: a plugin
 	// module outside the workspace replaces both.
 	writeFile(t, filepath.Join(dir, "go.mod"), "module example.com/demo\n\ngo 1.27\n\n"+
-		"require github.com/Sub2API-Devs/sup2api/next/sdk v0.0.0\n\n"+
-		"replace github.com/Sub2API-Devs/sup2api/next/sdk => "+sdk+"\n\n"+
-		"replace github.com/Sub2API-Devs/sup2api/next/runtime-contract => "+filepath.Join(sdk, "..", "runtime-contract")+"\n")
+		"require github.com/Sub2API-Devs/sup2api/sdk v0.0.0\n\n"+
+		"replace github.com/Sub2API-Devs/sup2api/sdk => "+sdk+"\n\n"+
+		"replace github.com/Sub2API-Devs/sup2api/runtime-contract => "+filepath.Join(sdk, "..", "runtime-contract")+"\n")
 	writeFile(t, filepath.Join(dir, "go.sum"), string(sum))
 	writeFile(t, filepath.Join(dir, "migrations", "0001_init.sql"), `CREATE TABLE plg__tester__demo__t (id bigserial PRIMARY KEY);`)
 	writeFile(t, filepath.Join(dir, filepath.FromSlash(modelDir), "model.go"), demoModel(""))

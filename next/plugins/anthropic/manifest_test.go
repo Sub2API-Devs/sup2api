@@ -14,9 +14,9 @@ import (
 	"github.com/Masterminds/semver/v3"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/anthropic/internal/anthropic"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest/check"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/apikey/apikeytest"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest/check"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/apikey/apikeytest"
 )
 
 // TestManifest runs manifest.json through the checks the core runs before

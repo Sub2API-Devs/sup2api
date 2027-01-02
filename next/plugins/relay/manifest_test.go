@@ -12,8 +12,8 @@ import (
 	"testing"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/relay/internal/relay"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest/check"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest/check"
 )
 
 // TestManifest runs manifest.json through the checks the core runs before

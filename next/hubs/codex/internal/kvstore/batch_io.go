@@ -5,7 +5,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk"
 )
 
 // GetMany fetches keys from L1 and batches misses via Host.KV without soft-age revalidation.

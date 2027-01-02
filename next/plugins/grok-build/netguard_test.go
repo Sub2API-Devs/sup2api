@@ -18,7 +18,7 @@ import (
 func TestNoDirectNetworkTLSOrProcess(t *testing.T) {
 	forbiddenImports := map[string]bool{
 		"os/exec": true,
-		"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/clibridge": true,
+		"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/clibridge": true,
 		"crypto/tls":                   true,
 		"net/http/httptrace":           true,
 		"net/http/cookiejar":           true,
