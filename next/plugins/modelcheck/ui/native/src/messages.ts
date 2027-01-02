@@ -91,7 +91,7 @@ const zh = {
       autoDisable: '自动停用指纹不符账号',
       autoDisableHint: '开启后，检测到某个模型指纹不符时自动将该账号置为自动停用。遵守账号与全局的自动停用开关，不覆盖手动停用。',
       autoRecover: '自动恢复因模型检测停用的账号',
-      autoRecoverHint: '只重测被本插件因模型不符而自动停用的账号，全部模型相符就自动启用；有任一不符、无法判定或请求失败则保持停用。关闭后不再自动重测也不自动恢复。其他情况下禁用或自动禁用的账号一律不检测、不恢复。'
+      autoRecoverHint: '开启定时检测周期后，按检测周期只重测被本插件因模型不符而自动停用的账号，全部模型相符就自动启用；有任一不符、无法判定或请求失败则保持停用（定时周期关闭时不会自动重测）。关闭本开关后不再自动重测也不自动恢复。其他情况下禁用或自动禁用的账号一律不检测、不恢复。'
     },
     everyN: '每 {every}',
     schedule: {
@@ -334,7 +334,7 @@ const en: typeof zh = {
       autoDisable: 'Disable mismatched accounts automatically',
       autoDisableHint: 'On: an account with a model whose fingerprint does not match is disabled automatically. Follows the account and global automatic-disable switches and never overrides a manual disable.',
       autoRecover: 'Recover accounts disabled by model verification automatically',
-      autoRecoverHint: 'Only rechecks accounts this plugin automatically disabled for a model mismatch, and enables them again once every model matches; any mismatch, inconclusive result or failed request leaves them disabled. Off: no automatic recheck or recovery. Accounts disabled manually or automatically for other reasons are neither checked nor recovered.'
+      autoRecoverHint: 'When a schedule is enabled, rechecks only accounts this plugin automatically disabled for a model mismatch on that schedule, and enables them again once every model matches; any mismatch, inconclusive result or failed request leaves them disabled (no automatic recheck runs while the schedule is off). Off: no automatic recheck or recovery. Accounts disabled manually or automatically for other reasons are neither checked nor recovered.'
     },
     everyN: 'Every {every}',
     schedule: {

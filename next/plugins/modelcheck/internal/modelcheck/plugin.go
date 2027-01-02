@@ -18,9 +18,6 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/plugins/modelcheck/internal/verifier/ikale"
 )
 
-// Version is the plugin version declared in manifest.json.
-const Version = "0.3.10"
-
 // Runtime task ids (host.Tasks, CONTRACTS §77.8) and the broadcast topic.
 const (
 	// JobPeriodic queues a verification of every target on the schedule

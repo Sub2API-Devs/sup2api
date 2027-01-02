@@ -82,6 +82,10 @@ const (
 // account_statuses when auto_recover_disabled is absent: explicit
 // auto_disabled=false becomes false, missing or true becomes true, and legacy
 // active/disabled flags are ignored.
+//
+// Removal condition: delete UnmarshalJSON's account_statuses fallback once
+// every environment has upgraded to 0.3.10, saved its configuration at least
+// once, and will no longer roll back to 0.3.9 (CONTRACTS §164.17).
 func (c *Config) UnmarshalJSON(data []byte) error {
 	type plain Config
 	var raw struct {

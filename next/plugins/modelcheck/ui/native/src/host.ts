@@ -608,6 +608,9 @@ export const defaultConfig = (): ModelCheckConfig => ({
   accounts: {}
 })
 
+// Removal condition for the legacy account_statuses fallback below: delete once
+// every environment has upgraded to 0.3.10, saved its configuration at least
+// once, and will no longer roll back to 0.3.9 (CONTRACTS §164.17).
 type RawConfig = Partial<ModelCheckConfig> & {
   rounds?: unknown
   account_statuses?: { active?: boolean; disabled?: boolean; auto_disabled?: boolean } | null

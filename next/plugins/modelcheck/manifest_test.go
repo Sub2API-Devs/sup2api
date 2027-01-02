@@ -44,8 +44,8 @@ func TestManifestShape(t *testing.T) {
 	if err := dec.Decode(&m); err != nil {
 		t.Fatalf("manifest.json: %v", err)
 	}
-	if m.Key != "modelcheck" || m.Version != modelcheck.Version || m.Database == nil || model.Prefix != manifest.TablePrefix(m.Key) {
-		t.Fatalf("identity = %s %s %+v", m.Key, m.Version, m.Database)
+	if m.Key != "modelcheck" || m.Database == nil || model.Prefix != manifest.TablePrefix(m.Key) {
+		t.Fatalf("identity = %s %+v", m.Key, m.Database)
 	}
 	perms := map[string]*manifest.HostPermission{}
 	for i, hp := range m.HostPermissions {

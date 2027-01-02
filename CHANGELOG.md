@@ -30,7 +30,7 @@
 - **内置插件 `modelcheck` 0.3.10（`hostCompat >=0.3.38 <0.4.0`）：去掉三个账号状态检测开关，改为按结构化来源「自动恢复因模型检测停用的账号」**（CONTRACTS §73.3、§163.1、§163.3、§164.14、§164.17）：
   - 检测配置去掉「检测启用 / 禁用 / 自动禁用状态的账号」三个开关；启用状态的账号固定参与检测，管理员手动禁用的账号与因其他原因自动禁用的账号（额度用完、令牌失效等，含先被本插件停用后又被手动禁用、被用量限制覆盖或被失败策略覆盖的账号）定时巡检一律不检测、不恢复。单账号交互式检测弹窗行为不变。
   - 新增默认开启的「自动恢复因模型检测停用的账号」开关（`auto_recover_disabled`，与「自动停用指纹不符账号」相互独立）：核心 `SetInspectedAccountAutoState` 按调用插件身份写入与清除 `accounts.auto_disabled_source`（模型检测为 `'modelcheck'`，去掉原因前缀匹配，保留 `status_reason` 的 `'modelcheck: '` 前缀供旧核心回退识别），并在 `InspectableAccount.auto_disabled_source` 下发来源字符串（不下发原因文本）；被用量限制暂缓的模型检测停用在交接时自动恢复来源 `'modelcheck'`。开关开启时按检测周期只重测 `auto_disabled_source == "modelcheck"` 的账号，全部受检模型相符后自动解除停用，有任一不符、无法判定或请求失败则保持停用；关闭后不再自动重测、也不自动恢复。
-  - **迁移 0140 与非托管滚动升级说明**：新增 `accounts.deferred_auto_disable_source` 保存暂缓停用来源并同步触发器清理，同时一次性将存量因模型检测自动停用（及暂缓中）的账号回填来源 `'modelcheck'`；网关托管多节点升级走 `primary-first-v1`，非托管环境滚动重启混跑期间旧核心节点写入的模型检测停用来源为 `''`，升级完成后可手动启用或重新检测这些账号。
+  - **迁移 0140 与非托管滚动升级说明**：新增 `accounts.deferred_auto_disable_source` 保存暂缓停用来源并同步触发器清理，同时一次性将存量因模型检测自动停用（及暂缓中）的账号回填来源 `'modelcheck'`；网关托管多节点升级走 `primary-first-v1`，非托管环境滚动重启混跑期间、或回退到旧核心期间写入后再升级时，旧核心节点写入的模型检测停用来源为 `''`，升级完成后需手动启用这些账号。
   - 旧配置里明确将 `account_statuses.auto_disabled` 设为 `false` 的自动读作关闭，其余读作开启；保存后不再写出旧 `account_statuses` 字段。
 
 ### Hub 与 `codex`、`grok_build`、`antigravity` 三个插件移到私有仓库（未发布；无迁移；插件协议 4、Host API 11 不变）

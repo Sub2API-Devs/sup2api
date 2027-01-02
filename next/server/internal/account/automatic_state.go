@@ -201,17 +201,24 @@ func (s *Service) applyAutomaticStateWithSource(ctx context.Context, owner, insp
 				// lasts longer; the limit applies again once that one ends.
 				// A shorter one is held back: if the limit lets the account
 				// go first (raised, turned off), it passes to that disable
-				// for the rest of its time (§73.3).
+				// for the rest of its time (§73.3). An inspecting plugin
+				// never overwrites a still-running deferred disable from
+				// another source.
+				running := deferred && (deferredUntil == nil || deferredUntil.After(now))
+				if inspectedSource != "" && running && deferredSource != inspectedSource {
+					return nil
+				}
 				if until == nil || release != nil && !release.After(*until) {
-					running := deferred && (deferredUntil == nil || deferredUntil.After(now))
 					if running && deferredUntil == nil && release != nil ||
 						running && deferredReason == reason && deferredSource == nextSource && sameTime(deferredUntil, release) {
 						return nil
 					}
 					return writeDeferredDisable(ctx, tx, id, true, reason, nextSource, release, viaPlugin)
 				}
-			} else if out.Status == "auto_disabled" && until == nil && release != nil {
-				return nil
+			} else if out.Status == "auto_disabled" {
+				if inspectedSource != "" && source != inspectedSource || until == nil && release != nil {
+					return nil
+				}
 			}
 		}
 		sameRelease := until == nil && release == nil || until != nil && release != nil && until.Equal(*release)

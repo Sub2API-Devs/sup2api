@@ -499,6 +499,68 @@ func TestInspectedAccountAutoDisabledSourceAndDeferredHandover(t *testing.T) {
 		t.Fatalf("recover after deferred handover failed: %v %s", out, rowState(overLimit))
 	}
 
+	// 5. Reverse cases: an inspecting plugin's ACTION_DISABLE never overwrites
+	// an active auto_disabled state from another source (failure policy '' or
+	// another plugin, whether timed or unlimited), nor a still-running deferred
+	// disable from another source under usage_limit.
+	policyFirst := pe.account("codex", "oauth", probeKey, "")
+	if _, err := pe.svc.ApplyAccountAutomaticState(ctx, policyFirst, &pluginv1.AccountAutomaticState{
+		Action: disable, Reason: "failure policy: 429 cooldown", Release: &pluginv1.AccountAutomaticState_DurationSeconds{DurationSeconds: 3600},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	policySnap := strings.Join(pe.accountRow(policyFirst, "status", "auto_disabled_source", "status_reason", "COALESCE(auto_disabled_until::text, '')"), "|")
+	if out := setInspected("modelcheck", policyFirst, disable, "mismatch during check"); out.GetChanged() ||
+		strings.Join(pe.accountRow(policyFirst, "status", "auto_disabled_source", "status_reason", "COALESCE(auto_disabled_until::text, '')"), "|") != policySnap {
+		t.Fatalf("modelcheck DISABLE overwrote failure policy disable: %v (before=%s)", out, policySnap)
+	}
+	if out := setInspected("modelcheck", otherPlugin, disable, "mismatch on other plugin's disable"); out.GetChanged() ||
+		rowState(otherPlugin) != "auto_disabled|otherprobe|otherprobe: other plugin disable" {
+		t.Fatalf("modelcheck DISABLE overwrote otherprobe disable: %v %s", out, rowState(otherPlugin))
+	}
+
+	// Deferred reverse case under both lifetime and timed usage_limit:
+	// while a deferred disable from failure policy (source='') is still running,
+	// modelcheck's DISABLE leaves it untouched; once expired, modelcheck may record its own.
+	for _, period := range []string{"none", "day"} {
+		limAcct := pe.account("codex", "oauth", probeKey, "")
+		pe.exec1(`INSERT INTO usage_logs (request_id, user_id, api_key_id, group_id, account_id, protocol, endpoint, status_code, success,
+			total_cost, billing_status, billing_detail, rate_multiplier, input_tokens, output_tokens)
+			VALUES ($1, 1, 1, 1, $2, 'openai.responses', '/v1/responses', 200, true, 10, 'billed', '{"cost":"10"}', 1, 10, 10) RETURNING id`,
+			"u-def-"+period, limAcct)
+		if err := foldUsage(ctx, pe.db.Gorm); err != nil {
+			t.Fatal(err)
+		}
+		if code, body := pe.do("PUT", "/accounts/"+itoa(limAcct)+"/usage-limit", map[string]any{
+			"enabled": true, "amount": "5", "period": period, "period_count": 1, "timezone": "UTC",
+		}); code != 200 {
+			t.Fatalf("PUT usage-limit (%s): %d %s", period, code, body)
+		}
+		// Failure policy records a shorter (60s) deferred disable under the usage limit.
+		if _, err := pe.svc.ApplyAccountAutomaticState(ctx, limAcct, &pluginv1.AccountAutomaticState{
+			Action: disable, Reason: "failure policy: upstream ban", Release: &pluginv1.AccountAutomaticState_DurationSeconds{DurationSeconds: 60},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		defCols := []string{"status", "auto_disabled_source", "deferred_auto_disable::text", "deferred_auto_disable_source", "deferred_auto_disable_reason", "COALESCE(deferred_auto_disabled_until::text, '')"}
+		defSnap := strings.Join(pe.accountRow(limAcct, defCols...), "|")
+		if !strings.HasPrefix(defSnap, "auto_disabled|usage_limit|true||failure policy: upstream ban|") {
+			t.Fatalf("expected running policy deferred disable (%s), got %s", period, defSnap)
+		}
+		if out := setInspected("modelcheck", limAcct, disable, "mismatch while policy deferred"); out.GetChanged() ||
+			strings.Join(pe.accountRow(limAcct, defCols...), "|") != defSnap {
+			t.Fatalf("modelcheck DISABLE overwrote running policy deferred disable (%s): %v (before=%s)", period, out, defSnap)
+		}
+		if period == "none" {
+			// Once the other source's deferred disable has expired, modelcheck can record its deferred disable.
+			pe.exec1(`UPDATE accounts SET deferred_auto_disabled_until = now() - interval '1 minute' WHERE id = $1 RETURNING id`, limAcct)
+			setInspected("modelcheck", limAcct, disable, "mismatch after policy deferred expired")
+			if got := strings.Join(pe.accountRow(limAcct, "deferred_auto_disable::text", "deferred_auto_disable_source", "deferred_auto_disable_reason"), "|"); got != "true|modelcheck|modelcheck: mismatch after policy deferred expired" {
+				t.Fatalf("after expired deferred disable: %s", got)
+			}
+		}
+	}
+
 	// Reserved source "usage_limit" cannot be impersonated as a pluginKey.
 	if _, err := pe.svc.SetInspectedAccountAutoState(ctx, "usage_limit", &pluginv1.SetInspectedAccountAutoStateRequest{
 		AccountId: own, Action: disable, Reason: "x",
