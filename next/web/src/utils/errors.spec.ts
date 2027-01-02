@@ -31,25 +31,6 @@ describe('errorMessage', () => {
       expect(errorMessage(e)).not.toBe('plugins.errors.publisherReserved')
     }
   })
-
-  it('words the manual plugin upload superadmin refusal in both languages without overriding host grant refusals', () => {
-    const manual = new ApiError(403, {
-      code: 'permission_denied',
-      message: 'manual plugin upload requires a super administrator (plugin:grant:critical)',
-      details: { permission: 'plugin:grant:critical', reason: 'manual_upload_superadmin' }
-    })
-    i18n.global.locale.value = 'zh'
-    expect(errorMessage(manual)).toContain('手动上传插件需要超级管理员')
-    i18n.global.locale.value = 'en'
-    expect(errorMessage(manual)).toContain('Manual plugin upload requires a super administrator')
-
-    const grant = new ApiError(403, {
-      code: 'permission_denied',
-      message: 'granting [ui.native] requires plugin:grant:critical',
-      details: { permission: 'plugin:grant:critical', host_permissions: ['ui.native'] }
-    })
-    expect(errorMessage(grant)).toBe('granting [ui.native] requires plugin:grant:critical')
-  })
 })
 
 describe('fieldErrors', () => {

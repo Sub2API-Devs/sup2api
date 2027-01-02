@@ -248,7 +248,7 @@ func cmdInstall(args []string, stdout, stderr io.Writer) error {
 	}
 	api := &coreAPI{base: strings.TrimRight(*server, "/") + "/api/v1", key: os.Getenv(envAccessKey), code: *verifyCode, password: os.Getenv(envPassword)}
 	if api.key == "" {
-		return errors.New(envAccessKey + " is not set: a super administrator access key with plugin:install and plugin:grant:critical")
+		return errors.New(envAccessKey + " is not set: an access key with plugin:install")
 	}
 	data, err := os.ReadFile(pos[0])
 	if err != nil {

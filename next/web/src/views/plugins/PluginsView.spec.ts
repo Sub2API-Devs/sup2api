@@ -101,22 +101,6 @@ describe('PluginsView', () => {
     expect(w.find('[data-testid="plugin-upgrade-badge"]').exists()).toBe(false)
   })
 
-  it('disables manual upload with a superadmin hint when lacking plugin:grant:critical while keeping market upgrade enabled', async () => {
-    mocks.perms = ['plugin:read', 'plugin:market:read', 'plugin:install']
-    const w = await render()
-    const upload = w.get('[data-testid="plugins-upload"]')
-    expect((upload.element as HTMLButtonElement).disabled).toBe(true)
-    expect(upload.attributes('title')).toBe(tt('plugins.list.uploadSuperadminOnly'))
-    expect(w.find('[data-testid="plugins-market"]').exists()).toBe(true)
-    expect(row(w, 'codex').find('[data-testid="plugin-upgrade"]').exists()).toBe(true)
-
-    mocks.perms = ['plugin:read', 'plugin:market:read', 'plugin:install', 'plugin:grant:critical']
-    const superW = await render()
-    const superUpload = superW.get('[data-testid="plugins-upload"]')
-    expect((superUpload.element as HTMLButtonElement).disabled).toBe(false)
-    expect(superUpload.attributes('title')).toBeUndefined()
-  })
-
   it('counts the converters not in force, says why on hover and links to the converters tab', async () => {
     mocks.firstPage.mockImplementation(
       serveStore({ installed: [...INSTALLED, installedPlugin('_acme__codec', '1.2.0', { converters: CONVERTERS, answer_modes: [{ account_type: 'acme_key', platform: 'acme', answer: 'plugin' }] })] })

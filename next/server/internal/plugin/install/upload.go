@@ -42,26 +42,6 @@ type UploadOptions struct {
 // SourceBuiltin is UploadOptions.Source of a built-in package.
 const SourceBuiltin = "builtin"
 
-// ErrManualUploadForbidden refuses manual package uploads (neither market-indexed
-// nor built-in) when the caller lacks plugin:grant:critical.
-var ErrManualUploadForbidden = core.ErrPermissionDenied.
-	WithMessage("manual plugin upload requires a super administrator (plugin:grant:critical)").
-	WithDetails(map[string]any{"permission": PermGrantCritical, "reason": "manual_upload_superadmin"})
-
-func (s *Service) requireManualUpload(ctx context.Context, actorID int64, opt UploadOptions) error {
-	if opt.Indexed != nil || opt.Source == SourceBuiltin || isSystem(ctx) {
-		return nil
-	}
-	if s.d.Authz == nil {
-		return core.ErrInternal.WithMessage("the authorizer is not available")
-	}
-	ok, err := s.d.Authz.Can(ctx, actorID, PermGrantCritical)
-	if err != nil || ok {
-		return err
-	}
-	return ErrManualUploadForbidden
-}
-
 // Upload validates a package, stores it and returns the review. New plugins
 // start in awaiting_consent; new versions of existing plugins wait for
 // consent without touching the running version, unless they request no new
@@ -77,9 +57,6 @@ func (s *Service) Upload(ctx context.Context, data []byte, actorID int64, opt Up
 // upload is Upload; with c, the operator's consent c follows instead of
 // carryOverConsent (InstallWithConsent).
 func (s *Service) upload(ctx context.Context, data []byte, actorID int64, opt UploadOptions, c *InstallConsent) (*InstallResult, error) {
-	if err := s.requireManualUpload(ctx, actorID, opt); err != nil {
-		return nil, err
-	}
 	p, err := s.preparePackage(ctx, data, opt, c)
 	if err != nil {
 		return nil, err

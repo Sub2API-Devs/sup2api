@@ -381,10 +381,9 @@ describe('plugin consent page', () => {
     expect(w.text()).toContain('db.core_read')
   })
 
-  it('on a market upgrade, keeps what was granted before without the grant right and sends only new grants', async () => {
+  it('on an upgrade, keeps what was granted before without the grant right and sends only new grants', async () => {
     mocks.lacks = new Set(['plugin:grant:critical'])
     const w = render(review({
-      signature_status: 'indexed',
       host_permissions: [
         { id: 'ui.native', risk: 'critical', current_status: 'granted', current_scope: null },
         { id: 'http.client', risk: 'high', current_status: 'granted' },

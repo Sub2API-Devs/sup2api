@@ -996,7 +996,7 @@ SUB2API_ACCESS_KEY=sak_… sub2api-plugin install --server <核心地址> --appr
 - `pack` 默认每个 `.s2plugin` 只含一个平台（`runtimes/` 下只有一个平台时可省略 `--platform`）；商店发布先用 `--shared-only` 打出 `runtimes/` 以外的共享归档，各平台作业再用 `--shared` 合包，以保证同一版本各平台包的共享摘要一致（`sub2api-plugin compare` 核验，CONTRACTS §135）；`--all-platforms` 只给内置插件包（`build-demo.sh`）和本地市场用。插件包不签名（核心 0.3.38 起去掉签名验证与 `keygen`/`sign`/`verify` 子命令，旧包带 `signature.json` 时直接忽略，CONTRACTS §182）。
 
 - `validate` 通过时打印 `<key> <version> ok`。告警（`converter_duplicate`）打到 stderr，不影响退出码。
-- `install` 属于手动上传（调 `POST /plugins/review-upload` 与 `/plugins/upload`），核心 0.3.38 起要求超级管理员身份：`SUB2API_ACCESS_KEY` 必须由持有 `plugin:grant:critical` 的用户（默认仅超级管理员）创建，并勾选 `plugin:install`、`plugin:grant:critical` 及包内权限所需的其他 `plugin:grant:*`（CONTRACTS §149.5、§182）。不带 `--approve` 时只把审查结果打到 stderr：宿主权限与风险、声明的转换器各侧现在由谁提供、风险项、告警。`suggested_unserved` 告警只在这里出现：离线的 `validate` 不知道宿主装了哪些转换器（CONTRACTS §149.2）。带 `--approve` 时版本被批准，**不启用**；启用或升级另走控制台或 `POST /plugins/:key/enable`、`/upgrade`。
+- `install` 不带 `--approve` 时只把审查结果打到 stderr：宿主权限与风险、声明的转换器各侧现在由谁提供、风险项、告警。`suggested_unserved` 告警只在这里出现：离线的 `validate` 不知道宿主装了哪些转换器（CONTRACTS §149.2）。带 `--approve` 时版本被批准，**不启用**；启用或升级另走控制台或 `POST /plugins/:key/enable`、`/upgrade`。注意：**包不再验签，`plugin:install` 等于可以在服务器上运行所上传的代码，只应授予信任的人**（CONTRACTS §182）。
 - `--ack-answer-risk`：审查里有**新增的高风险项**时，`--approve` 必须同时带它，否则工具在调用核心之前报错。风险项是 `answer_plugin`（有账号类型由插件写回答）和 `converter`（声明了转换器），被替换的版本没有的才算新增，首次安装都算。访问密钥还要有 `plugin:grant:high`，没有时核心回 403 `answer_risk_forbidden`。直通的账号插件升级到协议 3 没有这两项，不需要这个参数。
 - `--grant <宿主权限 id>`（可重复）：被管理员撤销过的宿主权限默认不再授出，可选的被放进拒绝列表，必需的让安装在调用核心之前报错；要重新授出就用它点名。不在审查列表里的 id 报错。没有被撤销过的权限不需要它，`--approve` 照清单申请的范围全部授出。
 - `--replace-converter <protocol>:inbound`（可重复）让插件的转换器接管该协议的入站侧；替换内置协议还要 `--confirm-builtin`。不带时全部保留现有的。
