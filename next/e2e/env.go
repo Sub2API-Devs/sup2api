@@ -13,7 +13,7 @@
 //	E2E_MOCK_URL          mock-upstream control URL, default $E2E_BASE_URL/__mock
 //	E2E_MOCK_INTERNAL_URL mock-upstream URL as seen by the nodes, default http://mock-upstream:8080
 //	E2E_NODE_URLS         comma separated direct node URLs, default $E2E_BASE_URL/__node1,$E2E_BASE_URL/__node2
-//	E2E_DOCKER_HOST       "ovh" (docker via ssh), "local", or empty (tests that
+//	E2E_DOCKER_HOST       an ssh host name (docker via ssh), "local", or empty (tests that
 //	                      kill containers / query PG and Redis are skipped)
 //	E2E_PROJECT           compose project name, default sub2api-next-e2e
 //	E2E_LONG=1            run tests that wait for multi-minute schedules
@@ -58,7 +58,7 @@ stack following deploy/README.md, then configure:
 
     export E2E_BASE_URL=http://127.0.0.1:3120
     export E2E_ADMIN_EMAIL=...  E2E_ADMIN_PASSWORD=...   # bootstrap admin of that stack
-    export E2E_DOCKER_HOST=ovh                           # for PG/Redis/container checks
+    export E2E_DOCKER_HOST=my-host                       # for PG/Redis/container checks
     export E2E_PROJECT=sub2api-next-e2e
 
 See deploy/README.md and deploy/e2e/README.md for the current test deployment.`
@@ -105,6 +105,8 @@ var (
 type Env struct {
 	*Config
 	T *testing.T
+	// remoteHub is the plugin id of InstallRemoteHub's plugin.
+	remoteHub string
 }
 
 // Setup must be the first call of every test. It fails the test (it does not
@@ -136,7 +138,7 @@ func Setup(t *testing.T) *Env {
 }
 
 // With returns a copy of e bound to a subtest.
-func (e *Env) With(t *testing.T) *Env { return &Env{Config: e.Config, T: t} }
+func (e *Env) With(t *testing.T) *Env { return &Env{Config: e.Config, T: t, remoteHub: e.remoteHub} }
 
 // RequireAdmin skips when admin credentials are not configured.
 func (e *Env) RequireAdmin() {

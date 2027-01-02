@@ -1,6 +1,6 @@
 # sup2api single-node deployment
 
-> 2026-10-02 起生产集群改为网关托管部署（最初在 ovh 为 3130–3133 四节点，后演进为主从双节点及独立单节点集群，见 [`../gateway/ovh`](../gateway/ovh/README.md)）。不要在运行网关托管栈的主机上执行本目录的 `deploy.sh`，否则会在相同端口重新拉起旧容器。
+> 2026-10-02 起生产集群改为网关托管部署（见 [`../gateway`](../gateway/README.md)）。不要在运行网关托管栈的主机上执行本目录的 `deploy.sh`，否则会在相同端口重新拉起旧容器。
 
 > 插件包从 2026-10-02 起不再存 PG（核心迁移 0022），没有网关的部署只用本机目录保存插件包，所以本栈的两个节点之间无法同步上传的插件；多节点请使用网关托管部署。
 
@@ -23,7 +23,7 @@ the service is published on `127.0.0.1:3130` by default; set
 
 | Path on the server | What |
 |---|---|
-| `~/sup2api/src` | sparse clone of the repo (`next/` only), branch `develop` |
+| `~/sup2api/src` | sparse clone of the repo (`next/`, `sdk/`, `runtime-contract/` and the files at the root), branch `develop` |
 | `~/sup2api/.env` | secrets and admin account, created on the first deploy (mode 600, never in git) |
 | volumes `sup2api_pgdata`, `sup2api_appdata`, `sup2api_market` | database, plugin files, market |
 
@@ -49,9 +49,9 @@ plenty of memory can use for example `PG_MEM_LIMIT=8g`,
 
 ```bash
 # from a checkout (local machine): pushes nothing, the server pulls from GitHub
-ssh ovh 'bash -s' < next/deploy/single/deploy.sh
+ssh my-server 'bash -s' < next/deploy/single/deploy.sh
 # another branch
-ssh ovh 'bash -s -- my-branch' < next/deploy/single/deploy.sh
+ssh my-server 'bash -s -- my-branch' < next/deploy/single/deploy.sh
 ```
 
 The script clones or fast-forwards `~/sup2api/src`, builds the image, runs
@@ -75,7 +75,7 @@ $C down            # stop, keep data
 grep ADMIN .env    # bootstrap admin account
 ```
 
-Open the console through an SSH tunnel (`ssh -N -L 3130:127.0.0.1:3130 ovh`,
+Open the console through an SSH tunnel (`ssh -N -L 3130:127.0.0.1:3130 my-server`,
 then http://127.0.0.1:3130), or add a site to the server's reverse proxy that
 forwards to `127.0.0.1:3130` with streaming enabled (`flush_interval -1` in
 Caddy) and set `SUP2API_PUBLIC_URL` in `.env` to the public URL.

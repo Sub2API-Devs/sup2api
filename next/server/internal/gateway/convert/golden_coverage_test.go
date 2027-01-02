@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/canon"
+	"github.com/Sub2API-Devs/sup2api/sdk/irconv/canon"
 )
 
 // goldenRequired are the samples every pair must have (CONVERT-MATRIX

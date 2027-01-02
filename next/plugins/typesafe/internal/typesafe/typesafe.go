@@ -3,8 +3,8 @@
 package typesafe
 
 import (
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/providers/typesafe"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/standard"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/providers/typesafe"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/standard"
 )
 
 // TypeAPIKey is the account type id (manifest.json accountTypes[0].id).

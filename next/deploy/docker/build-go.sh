@@ -111,19 +111,6 @@ ls -l "$OUT/market"
 # them and every package carries its runtimes.
 # moderation is the LLM prompt moderation hook (CONTRACTS §20):
 # enabled at install, but its mode defaults to off until configured.
-# codex adds the ChatGPT subscription account types (OAuth and device code,
-# docs/PLUGIN-CODEX.md, CONTRACTS §177.3) on the built-in openai platform as a
-# thin adapter to codex-hub (zero exec or net.direct permissions): enabled at
-# install; it does nothing until an operator connects a Codex Hub and adds an
-# account.
-# grok-build (key grok_build) adds the xAI Grok Build subscription account
-# types on the built-in openai platform and its grok_media platform
-# (docs/PLUGIN-GROK-BUILD.md): enabled at install; it does nothing until an
-# operator connects a Grok Hub and adds an account.
-# antigravity adds the Google Antigravity OAuth subscription account type on
-# the built-in gemini platform as a thin adapter to antigravity-hub (zero exec
-# or net.direct permissions, CONTRACTS §181): enabled at install; it does
-# nothing until an operator adds an account.
 #
 # mailer is install-only: it provides the "email" notification channel
 # (CONTRACTS §74.4) and does nothing until an operator sets its SMTP server.
@@ -143,7 +130,7 @@ ls -l "$OUT/market"
 #
 # Intentionally NOT built in: relay (a market-only account type), guard (an
 # optional gateway hook).
-BUILTIN_PLUGINS=${BUILTIN_PLUGINS:-anthropic openai gemini moderation codex grok-build antigravity}
+BUILTIN_PLUGINS=${BUILTIN_PLUGINS:-anthropic openai gemini moderation}
 BUILTIN_PLUGINS_INSTALL_ONLY=${BUILTIN_PLUGINS_INSTALL_ONLY:-mailer dynweight modelcheck newapi sub2api typesafe}
 for name in $BUILTIN_PLUGINS_INSTALL_ONLY; do
   case " $BUILTIN_PLUGINS " in

@@ -7,7 +7,7 @@ import (
 	"net"
 	"testing"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/pluginsdktest"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/pluginsdktest"
 )
 
 func TestDebugRoutes(t *testing.T) {

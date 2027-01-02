@@ -13,7 +13,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/textutil"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/textutil"
 	"github.com/tidwall/gjson"
 )
 

@@ -5,8 +5,8 @@ import (
 	"errors"
 	"fmt"
 
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
 )
 
 // fakeBuilder is an in-process plugin as the SDK's ExecuteDefault sees it:

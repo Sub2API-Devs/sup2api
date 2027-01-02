@@ -11,9 +11,9 @@ import (
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/moderation/internal/model"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/moderation/internal/moderation"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest/check"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/pluginsdktest"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest/check"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/pluginsdktest"
 )
 
 // TestManifestServes starts the plugin with its embedded manifest: the SDK
@@ -67,7 +67,7 @@ func TestManifest(t *testing.T) {
 	}
 	// hostCompat >=0.3.23 <0.4.0 and hostUICompat ^4.4: table filter URL sync
 	// via @sub2api/host useList(..., { url }) and useUrlState.
-	if m.Key != "moderation" || m.Version != "0.16.4" || m.HostCompat != ">=0.3.23 <0.4.0" || m.HostUICompat != "^4.4" || m.UI == nil || m.UI.Native == nil ||
+	if m.Key != "moderation" || m.Version != "0.16.5" || m.HostCompat != ">=0.3.23 <0.4.0" || m.HostUICompat != "^4.4" || m.UI == nil || m.UI.Native == nil ||
 		m.UI.Native.Entry != "ui/native/entry.js" || m.Database == nil || model.Prefix != manifest.TablePrefix(m.Key) {
 		t.Fatalf("manifest = %+v", m)
 	}

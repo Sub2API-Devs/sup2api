@@ -1,0 +1,91 @@
+{
+  "apiVersion": 1,
+  "key": "remotehub",
+  "name": { "en": "Remote Hub (e2e)", "zh": "Remote Hub（e2e）" },
+  "description": {
+    "en": "Test plugin of the e2e suite and of the core's two-node tests: an account type whose accounts live on a separate service named by the plugin's settings.",
+    "zh": "e2e 与核心双节点测试用的插件：账号保存在插件设置指向的独立服务上，请求都交给它。"
+  },
+  "version": "1.0.0",
+  "publisher": "sub2api",
+  "runtime": "grpc",
+  "entry": { "grpc": { "binaries": "runtimes/{os}-{arch}/plugin" } },
+  "hostCompat": ">=0.3.34 <0.4.0",
+  "hostUICompat": "^4.0",
+  "capabilities": [
+    { "id": "platform.adapter.v1" },
+    { "id": "platform.websocket.v1" },
+    { "id": "http.routes.v1" }
+  ],
+  "accountTypes": [
+    {
+      "id": "hub_key",
+      "upstreamFields": [],
+      "label": { "en": "Hub account", "zh": "Hub 账号" },
+      "form": { "mode": "native", "component": "RemoteHubForm" },
+      "sensitiveFields": ["account_key"],
+      "modelAvailability": true,
+      "quota": {
+        "query": true,
+        "headers": [
+          { "windowMinutes": "x-hub-primary-window-minutes", "utilization": "x-hub-primary-used-percent", "utilizationUnit": "percent", "reset": "x-hub-primary-reset-at" }
+        ],
+        "events": [
+          { "type": "hub.rate_limits", "windows": [
+            { "windowMinutes": "primary.window_minutes", "utilization": "primary.used_percent", "utilizationUnit": "percent", "reset": "primary.reset_at" },
+            { "windowMinutes": "secondary.window_minutes", "utilization": "secondary.used_percent", "utilizationUnit": "percent", "reset": "secondary.reset_at" }
+          ] }
+        ],
+        "windows": [
+          { "key": "5h", "label": { "en": "5-hour usage", "zh": "5 小时用量" } },
+          { "key": "7d", "label": { "en": "Weekly usage", "zh": "周用量" } }
+        ]
+      },
+      "defaultModels": ["hub-1"],
+      "platforms": [
+        {
+          "platform": "openai",
+          "answer": "passthrough",
+          "endpoints": ["responses", "responses_websocket", "images_generations", "images_edits"],
+          "passHeaders": ["session-id", "x-codex-turn-state"],
+          "accountBoundHeaders": ["x-codex-turn-state"],
+          "streamOnly": ["openai.responses"]
+        }
+      ]
+    }
+  ],
+  "userPermissions": [
+    {
+      "key": "remotehub:manage",
+      "risk": "sensitive",
+      "defaults": { "admin": true },
+      "label": { "en": "Manage hub accounts", "zh": "管理 Hub 账号" },
+      "description": { "en": "Log hub accounts in and use their credits", "zh": "登录 Hub 账号、使用它的额度次数" }
+    }
+  ],
+  "routes": [
+    { "method": "GET", "path": "/status", "scope": "admin", "permission": "remotehub:manage" },
+    { "method": "POST", "path": "/login/start", "scope": "admin", "permission": "remotehub:manage" },
+    { "method": "POST", "path": "/login/poll", "scope": "admin", "permission": "remotehub:manage" },
+    { "method": "POST", "path": "/credits/list", "scope": "admin", "permission": "remotehub:manage", "accounts": { "action": "read", "from": ["body:account_id"] } },
+    { "method": "POST", "path": "/credits/counts", "scope": "admin", "permission": "remotehub:manage", "accounts": { "action": "read", "from": ["body:account_ids"] } },
+    { "method": "POST", "path": "/credits/use", "scope": "admin", "permission": "remotehub:manage", "accounts": { "action": "update", "from": ["body:account_id"] } }
+  ],
+  "resources": { "memoryMB": 64, "cpu": 0.1, "maxThreads": 64, "maxOpenFiles": 256 },
+  "ui": {
+    "native": { "entry": "ui/native/entry.js" },
+    "settings": {
+      "mode": "native",
+      "component": "RemoteHubSettings",
+      "secrets": [{ "path": "hub_api_key" }],
+      "upstreamFields": ["hub_base_url"]
+    }
+  },
+  "hostPermissions": [
+    { "id": "platform.register", "reason": { "en": "Register the hub_key account type of the openai platform", "zh": "注册 openai 平台的 hub_key 账号类型" } },
+    { "id": "accounts.auto_state", "scope": { "types": "own" }, "reason": { "en": "Put a used-up account back into use after a credit was spent", "zh": "用掉一次额度次数后恢复因用量用尽而停用的账号" } },
+    { "id": "kv", "reason": { "en": "Share logins, credits and model cooldowns between nodes", "zh": "在节点之间共享登录、额度次数和按模型的冷却" } },
+    { "id": "routes.admin", "reason": { "en": "Log accounts in and use their credits", "zh": "登录账号、使用额度次数" } },
+    { "id": "ui.native", "reason": { "en": "The account form and the settings form", "zh": "账号表单与设置表单" } }
+  ]
+}

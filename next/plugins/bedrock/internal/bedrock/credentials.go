@@ -12,9 +12,9 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/accountform"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/reqsign"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/accountform"
+	"github.com/Sub2API-Devs/sup2api/sdk/reqsign"
 )
 
 // object is a decoded JSON object: credentials or settings.

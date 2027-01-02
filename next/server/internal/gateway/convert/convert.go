@@ -28,7 +28,7 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/canon"
+	"github.com/Sub2API-Devs/sup2api/sdk/irconv/canon"
 )
 
 // The IR, the built-in protocols and the interfaces of a protocol's two

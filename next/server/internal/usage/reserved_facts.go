@@ -4,9 +4,9 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/usagerules"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
 // reconciledFacts types the facts the plugin reported for the real usage

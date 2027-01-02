@@ -19,15 +19,15 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 	"gorm.io/gorm"
 
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pgdb"
-	sdkegress "github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/egress"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/protocol"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/dbschema"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/egress"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/testutil"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/sdk/pgdb"
+	sdkegress "github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/egress"
+	"github.com/Sub2API-Devs/sup2api/sdk/protocol"
 )
 
 // tunnel serves the egress tunnel of plugin key, with the database proxy of

@@ -21,8 +21,8 @@ import (
 	"github.com/Masterminds/semver/v3"
 	"github.com/Sub2API-Devs/sup2api/next/gateway/internal/peer"
 	"github.com/Sub2API-Devs/sup2api/next/gateway/internal/updatesource"
-	rc "github.com/Sub2API-Devs/sup2api/next/runtime-contract"
-	"github.com/Sub2API-Devs/sup2api/next/runtime-contract/gormpg"
+	rc "github.com/Sub2API-Devs/sup2api/runtime-contract"
+	"github.com/Sub2API-Devs/sup2api/runtime-contract/gormpg"
 
 	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"

@@ -1,6 +1,6 @@
 package store
 
-import "github.com/Sub2API-Devs/sup2api/next/runtime-contract/gormpg"
+import "github.com/Sub2API-Devs/sup2api/runtime-contract/gormpg"
 
 // Array is one array parameter for GORM, which would expand a plain slice
 // into a list, for the element types that Int64s and its kind do not cover:
