@@ -100,7 +100,7 @@ CCGateway 插件（Claude Code 托管账号、它的 companions 与 `cli-reverse
 ### 前端（`next/web`）
 
 - 控制台构建产物输出到 `server/web/dist`，由核心用 `embed` 嵌入。`server/web/dist/index.html` 是被跟踪的占位文件，本地 `npm run build` 会覆盖它，**提交前 `git checkout` 还原**。各 Hub 的管理台相同：在 `next/hubs/<平台>/web` 跑过 `npm run build` 后，执行 `git checkout -- ../internal/webui/dist/index.html`。
-- 插件的原生界面在各插件的 `ui/native/`，依赖 `@sub2api/ui`、`@sub2api/host`。改这三个包的公开接口要同步升级它们和 `packages/sdk` 的版本（目前 4.6.0，`HOST_UI_VERSION`；带原生界面的插件声明 `hostUICompat: "^4.0"`，用到 4.1–4.6 新增接口的声明 `"^4.1"` 到 `"^4.6"`；4.3 是 `STabs #end`、`SAutoRefresh button`，4.4 是 `useUrlState` 与 `useList(..., { url })`（表格筛选与分页 URL 同步，CONTRACTS §23.8、§173），4.5 是 `ui.accountActions[].component`（§174），4.6 是 `createApiKeyForm` 的 `countTokens` 与 `defaultOn`（§176））和 CONTRACTS §23、`web/packages/ui/README.md`。表单用 `@sub2api/ui` 的 `useForm`/`SForm`、`createApiKeyForm`、`usePluginSettings` 等写成代码，多个标签页一次请求保存的编辑弹窗用 `STabbedForm`/`useTabbedForm`（CONTRACTS §23.6；账号、账号分组、用户分组的编辑器都用它），测试辅助在 `@sub2api/ui/testing`（只能在 spec 里引用）。
+- 插件的原生界面在各插件的 `ui/native/`，依赖 `@sub2api/ui`、`@sub2api/host`。改这三个包的公开接口要同步升级它们的版本（目前 4.6.0，`HOST_UI_VERSION`；带原生界面的插件声明 `hostUICompat: "^4.0"`，用到 4.1–4.6 新增接口的声明 `"^4.1"` 到 `"^4.6"`；4.3 是 `STabs #end`、`SAutoRefresh button`，4.4 是 `useUrlState` 与 `useList(..., { url })`（表格筛选与分页 URL 同步，CONTRACTS §23.8、§173），4.5 是 `ui.accountActions[].component`（§174），4.6 是 `createApiKeyForm` 的 `countTokens` 与 `defaultOn`（§176））和 CONTRACTS §23、`web/packages/ui/README.md`。表单用 `@sub2api/ui` 的 `useForm`/`SForm`、`createApiKeyForm`、`usePluginSettings` 等写成代码，多个标签页一次请求保存的编辑弹窗用 `STabbedForm`/`useTabbedForm`（CONTRACTS §23.6；账号、账号分组、用户分组的编辑器都用它），测试辅助在 `@sub2api/ui/testing`（只能在 spec 里引用）。
 - 插件 UI 与控制台的写法约定见 CONTRACTS §23.4：用 `@sub2api/ui` 组件，不用控制台全局类和 Tailwind 工具类，颜色只用契约里的 8 个 CSS 变量，操作按钮写文字，私有样式以插件 key 为前缀，接口走 `host.api` / `host.pluginApi`（原始字节类请求用 `fetchWithSession`）。
 
 ## 开发规则
@@ -202,7 +202,7 @@ CI 只跑 `npm ci`、`typecheck`、`test`；`lint` 本地也要跑。
 - 提交说明用英文，格式是 `<范围>: <小写开头的短句>`，范围写模块或包名，多个用逗号分开，例如 `authz: lazy enforcer users, in-place reloads`、`store, billing: ...`、`web(session): ...`、`docs: ...`；发布用 `release 0.1.290: ...`。说清楚改了什么、为什么，不写空泛的 `fix bug`。
 - 推送前先问用户。
 - `Sub2API-Devs/sup2api` 只在用户明确要求时同步。
-- npm 包 `@sub2api/sdk` 由 `Sub2API-Devs/sup2api` 上的标签 `npm-sdk-v<版本>` 触发 CI 发布（CONTRACTS §23.9）；打标签等于发布，版本号不能再用，先经用户同意。
+- npm 包 `@sub2api/sdk` 由 `Sub2API-Devs/sup2api` 上的标签 `npm-sdk-v<核心版本>` 触发 CI 发布，包版本打包时取自核心（CONTRACTS §23.9）；打标签等于发布，版本号不能再用，先经用户同意。
 - 发布（核心、网关、插件三条版本线）按 `next/deploy/` 下的手册做：`deploy/gateway/README.md`（发布包与托管升级）、`deploy/gateway/*/README.md`（各环境的部署记录）、`deploy/rollback/<版本>-*.md`（单向迁移的发布与回退）。发布后更新 `CHANGELOG.md`；插件版本变了的，用 `sub2api-plugin registry add-version` 向 touwaeriol/sup2api-plugin 的 `develop` 提 PR 登记（测试通过后由 `develop` 合进 `main` 进入正式频道）。
 
 ## 读代码从哪里开始

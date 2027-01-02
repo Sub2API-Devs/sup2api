@@ -1,7 +1,8 @@
 name: npm sdk release
 
 # Publishes the npm package @sub2api/sdk (next/web/packages/sdk, CONTRACTS
-# §23.9) when a tag npm-sdk-v<version> is pushed to Sub2API-Devs/sup2api.
+# §23.9) when a tag npm-sdk-v<version> is pushed to Sub2API-Devs/sup2api. The
+# version is the core's (next/server/cmd/sub2api/main.go).
 #
 # npm trusted publishing (https://docs.npmjs.com/trusted-publishers): npm
 # takes the workflow's OIDC identity, so there is no npm token anywhere. On
@@ -50,7 +51,6 @@ jobs:
         run: sh packages/sdk/check-release.sh tag "$TAG" "$REPOSITORY"
       - run: npm ci
       - run: npm run typecheck
-      # Includes packages/sdk/version.spec.ts: the version follows HOST_UI_VERSION.
       - run: npm test
       - run: npm run pack:sdk
       - name: check the packed files

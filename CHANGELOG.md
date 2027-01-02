@@ -8,11 +8,12 @@
 
 记录已合入 `develop`（部分或全部生产环境已先行灰度上线核验、待晋升 `main` 打 tag 发 GitHub Release）或尚未上线的改动。晋升 `main` 发正式 Release 时改成对应发布日期的一节。
 
-### npm 包 `@sub2api/sdk` 4.6.0（尚未发布到 npm；不影响核心、网关和已有插件）：在仓库外开发插件界面
+### npm 包 `@sub2api/sdk` 0.3.38（尚未发布到 npm；不影响核心、网关和已有插件）：在仓库外开发插件界面
 
 - **`npm install -D @sub2api/sdk` 就能在任何仓库里开发插件界面**（CONTRACTS §23.9）：组件库、宿主 API、测试辅助和构建配置都在一个包里，可以做类型检查、测试和打包。
 - 打出的插件仍只引用控制台提供的 `@sub2api/ui`、`@sub2api/host`，在现有核心上就能用；原来的导入写法不用改。
-- **发布由 CI 完成**：在 `Sub2API-Devs/sup2api` 打标签 `npm-sdk-v<版本>` 就会发布到 npm，仓库里不存 npm 令牌。
+- **包版本跟核心走**；插件清单的 `hostUICompat` 仍按界面契约版本（现为 4.6.0）填写，不填包版本。
+- **发布由 CI 完成**：在 `Sub2API-Devs/sup2api` 打标签 `npm-sdk-v<核心版本>` 就会发布到 npm，仓库里不存 npm 令牌。
 
 ### 核心 0.3.38（未发布；无核心与插件数据库迁移，多节点升级可走 rolling-v1；插件协议 4、Host API 11 不变，内置插件只有 `codex` 升到 0.9.12（见下一节））：Gemini 客户只写 includeThoughts 也能看到思考摘要
 
