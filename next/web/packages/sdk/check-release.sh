@@ -1,12 +1,13 @@
 #!/bin/sh
-# Checks of .github/workflows/npm-sdk-release.yml, runnable locally in next/web:
+# Checks of .github/workflows/sdk-release.yml, runnable locally:
 #
-#   check-release.sh tag <tag> <owner/repo>   before the build: the tag names
-#       the version of the core, package.json names the publishing repository
-#       (npm compares them, case included), npm does not have the version yet
-#   check-release.sh tarball                  after `npm run pack:sdk`: the
-#       package has the version of the core and holds dist/ (checked by
-#       build.mjs) and the three root files
+#   check-release.sh npm <owner/repo>   prints publish=true when npm does not
+#       have the core's version of the package, publish=false when it does;
+#       fails when npm gives no clear answer, or when package.json does not
+#       name the publishing repository (npm compares them, case included)
+#   check-release.sh tarball            after `npm run pack:sdk`: the package
+#       has the version of the core and holds dist/ (checked by build.mjs) and
+#       the three root files
 set -eu
 cd "$(dirname "$0")"
 
@@ -19,14 +20,20 @@ main=../../../server/cmd/sub2api/main.go
 version=$(sed -n 's/^var Version = "\(.*\)"$/\1/p' "$main")
 [ -n "$version" ] || fail "no core version in $main"
 
-check_tag() {
-  [ "$1" = "npm-sdk-v$version" ] || fail "tag $1 does not match the core version $version (next/server/cmd/sub2api/main.go), which needs the tag npm-sdk-v$version"
+check_npm() {
   url=$(node -p "require('./package.json').repository.url")
-  [ "$url" = "git+https://github.com/$2.git" ] || fail "repository.url $url is not the publishing repository $2"
-  status=$(curl -sS --retry 3 -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/@sub2api%2fsdk/$version")
+  [ "$url" = "git+https://github.com/$1.git" ] || fail "repository.url $url is not the publishing repository $1"
+  status=$(curl -sS --retry 3 -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/@sub2api%2fsdk/$version") ||
+    fail "cannot ask npm for @sub2api/sdk@$version"
   case $status in
-    404) echo "@sub2api/sdk@$version is not on npm yet" ;;
-    200) fail "@sub2api/sdk@$version is already on npm; a version cannot be published twice, the next one needs a higher core version" ;;
+    404)
+      echo "@sub2api/sdk@$version is not on npm yet" >&2
+      echo publish=true
+      ;;
+    200)
+      echo "@sub2api/sdk@$version is on npm already, nothing to publish" >&2
+      echo publish=false
+      ;;
     *) fail "npm answered $status when asked for @sub2api/sdk@$version" ;;
   esac
 }
@@ -43,7 +50,7 @@ check_tarball() {
 }
 
 case ${1-} in
-  tag) check_tag "$2" "$3" ;;
+  npm) check_npm "$2" ;;
   tarball) check_tarball ;;
-  *) fail "usage: check-release.sh tag <tag> <owner/repo> | tarball" ;;
+  *) fail "usage: check-release.sh npm <owner/repo> | tarball" ;;
 esac

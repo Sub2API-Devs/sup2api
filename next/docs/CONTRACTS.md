@@ -1685,13 +1685,12 @@ type ProxyResolver interface {
 - **依赖**：只有 `vue` 是必需的 peer，其余都是可选 peer，按用到的入口安装。
 - **版本**：包版本等于核心版本（2027-01-02 用户定），`web/packages/sdk/build.mjs` 打包时直接读 `server/cmd/sub2api/main.go` 的 `Version`，没有要手改的地方；`web/packages/sdk/package.json` 是 `private`、版本写 `0.0.0`，只有打包生成的 `packages/sdk/package/` 能发布。npm 的版本号发出后不能再用，所以一个核心版本只能发一次包，只修包的问题也要等核心升版本。
 - **契约版本单独看**：`HOST_UI_VERSION`（4.6.0）照旧独立编号，插件清单的 `hostUICompat` 只和它比较，不能写成包版本。已装的包用 `@sub2api/sdk/vite-preset` 导出的 `HOST_UI_VERSION` 查看。`web/packages/sdk/version.spec.ts` 检查 host、preset 和三个源码包的契约版本一致。
-- **发布由 CI 做**，只在 `Sub2API-Devs/sup2api`，由标签触发（`.github/workflows/npm-sdk-release.yml`）。发新版的步骤：
+- **发布由 CI 做**（2027-01-02 用户定）：`Sub2API-Devs/sup2api` 的 `main` 每次有新提交就运行 `.github/workflows/sdk-release.yml`，也可以在 `main` 上手动运行；别的仓库和分支不运行。步骤：
   1. 核心照常升版本（包版本随之改变，不用另改）；
   2. 本地检查：`npm test`、`npm run pack:sdk`、`sh packages/sdk/check-release.sh tarball`（都在 `web/` 下）；
-  3. 合并，并同步到 `Sub2API-Devs/sup2api`；
-  4. 在 `Sub2API-Devs/sup2api` 的那个提交上打标签 `npm-sdk-v<核心版本>`（现在是 `npm-sdk-v0.3.38`）并推送，CI 检查、打包、发布。
-- **CI 检查什么**：标签、包版本、核心版本三者一致，`repository.url` 是发布仓库、npm 上还没有这个版本（已有就报错，要等核心升版本）、类型检查、测试、包里只有 `dist/` 和三个根文件。版本带 `-`（预发布）时发到 `next`，其余发到 `latest`。别的仓库推同名标签不会运行。
-- **npm 可信发布（OIDC）**：仓库里没有 npm 令牌。npmjs.com 上该包的 Trusted Publisher 填 GitHub Actions、组织 `Sub2API-Devs`、仓库 `sup2api`、工作流文件名 `npm-sdk-release.yml`、环境留空，并在允许的操作里勾选 `npm publish`（默认只允许 `npm stage publish`）。这些值区分大小写，保存时不校验；新配置要在 2 天内完成第一次发布，否则失效。改工作流文件名或仓库名要同时改这里和 `repository.url`。发布任务必须用 GitHub 托管的 `ubuntu-latest`，npm 不接受自托管 runner。
+  3. 合并，并同步到 `Sub2API-Devs/sup2api` 的 `main`，其余由 CI 做。**合进 `main` 就等于发布**，核心版本没变时什么都不发；同一核心版本第一次发布之后对组件库或 Go SDK 的改动，要等下一个核心版本才会发出去。
+- **npm 部分**：查询 npm 上有没有 `@sub2api/sdk` 的核心版本：没有（404）就做类型检查、测试、打包、核对包版本与文件清单，再发布；已有就跳过并成功结束；其他回答或连不上都算失败。`repository.url` 必须就是发布仓库（npm 会比对，区分大小写）。版本带 `-`（预发布）时发到 `next`，其余发到 `latest`。执行 `npm publish` 的是单独的 job `npm-publish`（`packages/sdk/publish.sh`），只上传前一个 job 检查过的包；**它的 npm 登录方式还没定，定下来之前这一步会因为没有登录而失败**。仓库里不放 npm 令牌。
+- **Go SDK 部分**（job `go-tags`，`.github/sdk-release/tag-go-modules.sh`）：在同一个提交上先打 `runtime-contract/v<核心版本>`，再打 `sdk/v<核心版本>`。已有的标签不移动、不覆盖；只有其中一个时，另一个补在它所在的提交上。打之前检查 `sdk/go.mod` 依赖的 `runtime-contract` 就是这个版本。这两个标签不会触发别的工作流。
 
 ## 24. 插件改写候选账号的调度参数（priority / weight）（2026-09-29，用户要求）
 

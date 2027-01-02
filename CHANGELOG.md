@@ -13,7 +13,7 @@
 - **`npm install -D @sub2api/sdk` 就能在任何仓库里开发插件界面**（CONTRACTS §23.9）：组件库、宿主 API、测试辅助和构建配置都在一个包里，可以做类型检查、测试和打包。
 - 打出的插件仍只引用控制台提供的 `@sub2api/ui`、`@sub2api/host`，在现有核心上就能用；原来的导入写法不用改。
 - **包版本跟核心走**；插件清单的 `hostUICompat` 仍按界面契约版本（现为 4.6.0）填写，不填包版本。
-- **发布由 CI 完成**：在 `Sub2API-Devs/sup2api` 打标签 `npm-sdk-v<核心版本>` 就会发布到 npm，仓库里不存 npm 令牌。
+- **发布由 CI 完成**：核心的新版本合进 `Sub2API-Devs/sup2api` 的 `main` 时自动发布，同时给 Go SDK 打版本标签；仓库里不存 npm 令牌。
 
 ### 核心 0.3.38（未发布；无核心与插件数据库迁移，多节点升级可走 rolling-v1；插件协议 4、Host API 11 不变，内置插件只有 `codex` 升到 0.9.12（见下一节））：Gemini 客户只写 includeThoughts 也能看到思考摘要
 

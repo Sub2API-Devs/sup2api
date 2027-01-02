@@ -1022,6 +1022,6 @@ SUB2API_ACCESS_KEY=sak_… sub2api-plugin install --server <核心地址> --appr
 3. 按协议选路径的代码改为按 `meta.upstream_endpoint` 选（2.10 节）：同一协议的生图与改图、非流式与流式、v1 与 v1beta 都靠它区分。用 `standard` 库的在路径函数里读 `Request.Endpoint`；自己写 `BuildTestRequest` 的用 `pluginsdk.TestEndpoint` 取测试端点。审核类插件区分生图与改图时看客户端端点（`meta.endpoint`）。
 4. 一致性套件的用例没写 `upstream_endpoint` 时由套件按核心的规则补上；按端点分支的插件给每个端点各写一条用例。
 
-## 14. 在仓库外开发插件界面：npm 包 `@sub2api/sdk`
+## 15. 在仓库外开发插件界面：npm 包 `@sub2api/sdk`
 
 原生界面（`ui/native/`）的组件库、宿主 API、测试辅助和 Vite preset 合成一个 npm 包，插件不用放在 sup2api 仓库里。安装命令和最小的 `tsconfig.json`、`vite.config.ts`、`vitest.config.ts` 见 [`web/packages/sdk/README.md`](../web/packages/sdk/README.md)，约定见 CONTRACTS §23.9。从本仓库搬出去的插件保留 `@sub2api/ui`、`@sub2api/host` 的写法，只改配置。

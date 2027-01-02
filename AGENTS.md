@@ -202,7 +202,7 @@ CI 只跑 `npm ci`、`typecheck`、`test`；`lint` 本地也要跑。
 - 提交说明用英文，格式是 `<范围>: <小写开头的短句>`，范围写模块或包名，多个用逗号分开，例如 `authz: lazy enforcer users, in-place reloads`、`store, billing: ...`、`web(session): ...`、`docs: ...`；发布用 `release 0.1.290: ...`。说清楚改了什么、为什么，不写空泛的 `fix bug`。
 - 推送前先问用户。
 - `Sub2API-Devs/sup2api` 只在用户明确要求时同步。
-- npm 包 `@sub2api/sdk` 由 `Sub2API-Devs/sup2api` 上的标签 `npm-sdk-v<核心版本>` 触发 CI 发布，包版本打包时取自核心（CONTRACTS §23.9）；打标签等于发布，版本号不能再用，先经用户同意。
+- 核心的新版本合进 `Sub2API-Devs/sup2api` 的 `main` 时，CI 会自动发布 npm 包 `@sub2api/sdk` 并给 Go SDK 打版本标签（`sdk-release.yml`，CONTRACTS §23.9）；发出去的版本不能改，也不能重用版本号，所以把升了核心版本的提交推到那个 `main` 前先经用户同意。
 - 发布（核心、网关、插件三条版本线）按 `next/deploy/` 下的手册做：`deploy/gateway/README.md`（发布包与托管升级）、`deploy/gateway/*/README.md`（各环境的部署记录）、`deploy/rollback/<版本>-*.md`（单向迁移的发布与回退）。发布后更新 `CHANGELOG.md`；插件版本变了的，用 `sub2api-plugin registry add-version` 向 touwaeriol/sup2api-plugin 的 `develop` 提 PR 登记（测试通过后由 `develop` 合进 `main` 进入正式频道）。
 
 ## 读代码从哪里开始
