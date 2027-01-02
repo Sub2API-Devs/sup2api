@@ -16,7 +16,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/protocol"
+	"github.com/Sub2API-Devs/sup2api/sdk/protocol"
 )
 
 // SubcommandName is the hidden subcommand dispatched by main.

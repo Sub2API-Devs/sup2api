@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/canon"
+	"github.com/Sub2API-Devs/sup2api/sdk/irconv/canon"
 )
 
 // A parsed request is built for every account it is tried on: a build

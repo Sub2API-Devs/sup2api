@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	rc "github.com/Sub2API-Devs/sup2api/next/runtime-contract"
+	rc "github.com/Sub2API-Devs/sup2api/runtime-contract"
 )
 
 // TestRealCoreFaultsDuringPrimaryFirstUpgrade drives a real R1->R2 primary

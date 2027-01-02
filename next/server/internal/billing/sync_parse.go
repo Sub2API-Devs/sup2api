@@ -11,8 +11,8 @@ import (
 
 	"github.com/shopspring/decimal"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/billing/expr"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
 // perMillion converts a USD-per-token price to USD per million tokens.

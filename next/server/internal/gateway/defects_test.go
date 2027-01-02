@@ -11,14 +11,14 @@ import (
 	"sync"
 	"testing"
 
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 	"github.com/tidwall/gjson"
 )
 
-// Regression tests of the gateway defects of the survey of thread 26 (t2,
-// .project-files/thread25-full/defects.md).
+// Regression tests of the gateway defects found by the survey of
+// the protocol conversions.
 
 // cutJSONUpstream is a Gemini upstream whose first cuts answers a JSON body
 // halfway (a 200 promising more than it sends); later calls answer whole.

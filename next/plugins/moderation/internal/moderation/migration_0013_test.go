@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/moderation/internal/model"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/pluginsdktest"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/pluginsdktest"
 )
 
 // The statements of 0.10.0 (48339b0668) on the tables 0013 changes, copied

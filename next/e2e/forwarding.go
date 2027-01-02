@@ -99,8 +99,8 @@ func mockCallsOf(t testing.TB, m *Mock, mark int64, key string) []MockRequest {
 }
 
 // balancePaths are the paths of the upstream sites' background balance and
-// quota reads (newapi, sub2api, codex).
-var balancePaths = map[string]bool{"/api/usage/token/": true, "/v1/usage": true, "/api/v1/account/usage": true}
+// quota reads (newapi, sub2api, remotehub).
+var balancePaths = map[string]bool{"/api/usage/token/": true, "/v1/usage": true, "/hub/account/usage": true}
 
 // oneMockCall requires exactly one mock request with key since mark.
 func oneMockCall(t testing.TB, m *Mock, mark int64, key, what string) MockRequest {
@@ -130,16 +130,17 @@ func validJSONBody(t testing.TB, r MockRequest, model, prompt, what string) {
 // singleAccount builds a tenant (group named after name, credit "20")
 // with one account, spec, whose upstream key is key (the one spec
 // carries), and a run-priced model "<family>-e2e-<run>-<suffix>". The
-// account's plugin is enabled first.
+// account's plugin is enabled first (remotehub: InstallRemoteHub did).
 func (e *Env) singleAccount(admin *Session, name string, spec AccountSpec, key, family, suffix string) *Tenant {
 	e.T.Helper()
 	plugin := spec.PluginKey
 	if plugin == "" {
 		plugin = AnthropicPlugin
 	}
-	e.EnsurePlugin(admin, plugin, "")
-	if plugin == "codex" {
-		e.ensureCodexHubSettings(admin)
+	if plugin == RemoteHubPlugin {
+		spec = e.onHub(spec)
+	} else {
+		e.EnsurePlugin(admin, plugin, "")
 	}
 	tn := e.newTenantShell(admin, e.Name(name), 1, "20")
 	tn.addAccount(e, admin, spec, key)
@@ -165,44 +166,13 @@ func bedrockCreds(k string) map[string]any {
 	return map[string]any{"access_key_id": k, "secret_access_key": "mock-secret-" + k, "region": "us-east-1", "inference_profile_prefix": "none"}
 }
 
-// codexHubAdminKey is the mock codex-hub management key configured on the
-// codex plugin in E2E runs.
-const codexHubAdminKey = "cxh_adm_e2e"
-
-// ensureCodexHubSettings points the codex plugin's single-hub settings
-// (hub_base_url, hub_api_key) at mock-upstream when not already set there.
-func (e *Env) ensureCodexHubSettings(admin *Session) {
-	e.T.Helper()
-	cur := admin.OK(e.T, http.MethodGet, "/plugins/codex/settings", nil).Get("values")
-	if cur.Get("hub_base_url").String() == e.MockInternalURL && cur.Get("hub_api_key").String() != "" {
-		return
-	}
-	values := map[string]any{}
-	if cur.IsObject() {
-		_ = json.Unmarshal([]byte(cur.Raw), &values)
-	}
-	values["hub_base_url"] = e.MockInternalURL
-	if rawKey, _ := values["hub_api_key"].(string); strings.TrimSpace(rawKey) == "" {
-		values["hub_api_key"] = codexHubAdminKey
-	}
-	admin.OK(e.T, http.MethodPut, "/plugins/codex/settings", map[string]any{"values": values})
-}
-
-// codexCreds are the credentials of a codex account bound to codex-hub
-// account API key k.
-func codexCreds(k string) map[string]any {
-	return map[string]any{"account_api_key": k, "chatgpt_account_id": "acct-e2e"}
-}
-
 // wsCalls splits recorded WebSocket traffic into the handshakes (GET) and
 // the turns (one recorded "WS" request per message).
 func wsCalls(calls []MockRequest) (handshakes, turns []MockRequest) {
 	for _, r := range calls {
 		switch r.Method {
 		case http.MethodGet:
-			// Only upgrades: the codex helper also reads the workspace
-			// routing (GET /backend-api/wham/accounts/check) as the official
-			// client does before its first connection.
+			// Only upgrades: an account's plugin may read its usage too.
 			if strings.EqualFold(r.Header("upgrade"), "websocket") {
 				handshakes = append(handshakes, r)
 			}

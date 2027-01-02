@@ -4,9 +4,9 @@ import (
 	"context"
 	"testing"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/protocol"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/event"
+	"github.com/Sub2API-Devs/sup2api/sdk/protocol"
 )
 
 // Plugins read the global layer over the process layer, read now; a saved

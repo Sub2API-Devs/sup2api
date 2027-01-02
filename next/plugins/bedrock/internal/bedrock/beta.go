@@ -6,7 +6,7 @@ import (
 
 	"github.com/tidwall/gjson"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/jsonedit"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/jsonedit"
 )
 
 // InvokeModel takes beta features in the body (anthropic_beta), not in the

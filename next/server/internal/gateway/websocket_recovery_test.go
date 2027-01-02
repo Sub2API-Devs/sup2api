@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
 // A handshake the upstream refuses with 401 renews the account's credentials

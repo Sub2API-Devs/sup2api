@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	rc "github.com/Sub2API-Devs/sup2api/next/runtime-contract"
+	rc "github.com/Sub2API-Devs/sup2api/runtime-contract"
 )
 
 // fixture is the manifest bytes of a one-file release and its bundle.

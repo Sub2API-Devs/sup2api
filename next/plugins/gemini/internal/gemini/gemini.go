@@ -4,8 +4,8 @@
 package gemini
 
 import (
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/providers/gemini"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/standard"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/providers/gemini"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/standard"
 )
 
 // TypeAPIKey is the plugin's one account type (manifest accountTypes[].id).

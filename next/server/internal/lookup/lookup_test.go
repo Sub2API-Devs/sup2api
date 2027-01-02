@@ -13,13 +13,13 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 
-	"github.com/Sub2API-Devs/sup2api/next/runtime-contract/secret"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/billing"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/group"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/httpapi"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/testutil"
+	"github.com/Sub2API-Devs/sup2api/runtime-contract/secret"
 )
 
 // fakeTokens reads the bearer token as the user id, and "sak_<user id>:<a>,<b>"
@@ -458,23 +458,23 @@ func TestLookupGroupOnlyModels(t *testing.T) {
 
 func TestLookupProxiesMaskedAuthAndSearch(t *testing.T) {
 	f := newFixture(t)
-	enc1, err := f.cipher.Encrypt([]byte("FgIkcAOi"), core.ProxyPasswordAAD)
+	enc1, err := f.cipher.Encrypt([]byte("password"), core.ProxyPasswordAAD)
 	require.NoError(t, err)
 	enc2, err := f.cipher.Encrypt([]byte("1234"), core.ProxyPasswordAAD)
 	require.NoError(t, err)
 
 	ins := `INSERT INTO proxies (name, protocol, host, port, username, password_enc, real_ip, created_by)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`
-	p1 := f.insert(ins, "http://isp.decodo.com:10148", "http", "isp.decodo.com", 10148, "erio_us1", enc1, "38.10.20.30", f.admin)
-	p2 := f.insert(ins, "http://isp.decodo.com:10148", "http", "isp.decodo.com", 10148, "erio_us2", enc2, nil, f.admin)
-	p3 := f.insert(ins, "user-only", "socks5", "::1", 1080, "erio_v6", nil, nil, f.admin)
+	p1 := f.insert(ins, "http://proxy.example.com:8080", "http", "proxy.example.com", 8080, "user_us1", enc1, "203.0.113.30", f.admin)
+	p2 := f.insert(ins, "http://proxy.example.com:8080", "http", "proxy.example.com", 8080, "user_us2", enc2, nil, f.admin)
+	p3 := f.insert(ins, "user-only", "socks5", "::1", 1080, "user_v6", nil, nil, f.admin)
 
 	// Search by username, host and exit IP.
-	got, _ := found(t, f.get(f.admin, "proxies?q=erio_us1"))
-	require.Equal(t, []string{"http://isp.decodo.com:10148"}, got)
-	got, _ = found(t, f.get(f.admin, "proxies?q=38.10.20.30"))
-	require.Equal(t, []string{"http://isp.decodo.com:10148"}, got)
-	got, _ = found(t, f.get(f.admin, "proxies?q=decodo.com"))
+	got, _ := found(t, f.get(f.admin, "proxies?q=user_us1"))
+	require.Equal(t, []string{"http://proxy.example.com:8080"}, got)
+	got, _ = found(t, f.get(f.admin, "proxies?q=203.0.113.30"))
+	require.Equal(t, []string{"http://proxy.example.com:8080"}, got)
+	got, _ = found(t, f.get(f.admin, "proxies?q=proxy.example.com"))
 	require.Len(t, got, 2)
 
 	// Hints include masked credentials and optional real_ip, omitting empty auth.
@@ -485,7 +485,7 @@ func TestLookupProxiesMaskedAuthAndSearch(t *testing.T) {
 	for _, it := range res.Items {
 		hints[int64(it.ID.(float64))] = it.Hint
 	}
-	require.Equal(t, "http://erio_us1:Fg****Oi@isp.decodo.com:10148 · 38.10.20.30", hints[p1])
-	require.Equal(t, "http://erio_us2:****@isp.decodo.com:10148", hints[p2])
-	require.Equal(t, "socks5://erio_v6@[::1]:1080", hints[p3])
+	require.Equal(t, "http://user_us1:pa****rd@proxy.example.com:8080 · 203.0.113.30", hints[p1])
+	require.Equal(t, "http://user_us2:****@proxy.example.com:8080", hints[p2])
+	require.Equal(t, "socks5://user_v6@[::1]:1080", hints[p3])
 }

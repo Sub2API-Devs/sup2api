@@ -19,9 +19,8 @@ import (
 //     of the type): the upstream sees prompt_cache_key = metadata.user_id,
 //     its SHA-256 when longer than 64 characters, the same on every turn;
 //     none without user_id.
-//   - /v1/messages to a codex 0.9.0 account (converted to Responses): the
-//     thin codex adapter forwards the core conversion's prompt_cache_key to
-//     codex-hub unchanged (long user_id hashed as its SHA-256, short user_id
+//   - /v1/messages to a remotehub account (converted to Responses): the
+//     plugin forwards the core conversion's prompt_cache_key unchanged (long user_id hashed as its SHA-256, short user_id
 //     kept as-is, none without user_id, and a chat client's own
 //     prompt_cache_key preserved).
 //   - The x-anthropic-billing-header system block is left out, the rest of
@@ -33,6 +32,7 @@ func TestConversionCacheKey(t *testing.T) {
 	admin := e.Admin()
 	e.ensureSticky(admin)
 	m := e.Mock()
+	e.InstallRemoteHub(admin)
 
 	// Claude Code's user_id is longer than 64 characters.
 	long := fmt.Sprintf(`{"device_id":"%s","account_uuid":"","session_id":"%s"}`, strings.Repeat("d", 64), e.Name("s"))
@@ -84,11 +84,11 @@ func TestConversionCacheKey(t *testing.T) {
 		})
 	})
 
-	t.Run("codex account, messages to responses", func(t *testing.T) {
+	t.Run("hub account, messages to responses", func(t *testing.T) {
 		e := e.With(t)
-		tn := e.codexCacheKeyTenant(admin, "grp-cachekey-codex", 1)
+		tn := e.hubCacheKeyTenant(admin, "grp-cachekey-hub", 1)
 		turns := func(t *testing.T, session string, system func() any, prompt ...string) []MockRequest {
-			return e.With(t).cacheKeyTurns(m, tn, session, system, codexResponsesPath, prompt...)
+			return e.With(t).cacheKeyTurns(m, tn, session, system, responsesPath, prompt...)
 		}
 		sum := sha256.Sum256([]byte(long))
 		wantLong := hex.EncodeToString(sum[:])
@@ -108,7 +108,7 @@ func TestConversionCacheKey(t *testing.T) {
 			if g := e.With(t).OpenAI(tn.APIKey, "/v1/chat/completions", body); g.Status != 200 {
 				t.Fatalf("chat: HTTP %d %s", g.Status, g.Body)
 			}
-			calls := codexCalls(mockCallsOf(t, m, mark, tn.Accounts[0].Key))
+			calls := modelCalls(mockCallsOf(t, m, mark, tn.Accounts[0].Key))
 			if len(calls) != 1 {
 				t.Fatalf("upstream calls %+v, want one", calls)
 			}
@@ -123,13 +123,13 @@ func TestConversionCacheKey(t *testing.T) {
 		})
 	})
 
-	t.Run("two codex accounts: a session stays on one", func(t *testing.T) {
+	t.Run("two hub accounts: a session stays on one", func(t *testing.T) {
 		e := e.With(t)
-		tn := e.codexCacheKeyTenant(admin, "grp-cachekey-two", 2)
+		tn := e.hubCacheKeyTenant(admin, "grp-cachekey-two", 2)
 		used := map[string]int{}
 		for s := 0; s < 4; s++ {
 			session := fmt.Sprintf(`{"device_id":"%s","session_id":"%s-%d"}`, strings.Repeat("e", 64), e.RunID, s)
-			calls := e.cacheKeyTurns(m, tn, session, nil, codexResponsesPath)
+			calls := e.cacheKeyTurns(m, tn, session, nil, responsesPath)
 			stableCacheKey(t, calls)
 			for _, c := range calls[1:] {
 				if c.Key() != calls[0].Key() {
@@ -142,20 +142,18 @@ func TestConversionCacheKey(t *testing.T) {
 	})
 }
 
-// codexResponsesPath is codex-hub's OpenAI Responses endpoint.
-const codexResponsesPath = "/v1/responses"
+// responsesPath is the OpenAI Responses endpoint.
+const responsesPath = "/v1/responses"
 
-// codexCacheKeyTenant is a group of n codex_oauth accounts behind the mock
+// hubCacheKeyTenant is a group of n remotehub accounts behind the mock
 // as their proxy, taking /v1/messages and /v1/chat/completions converted.
-func (e *Env) codexCacheKeyTenant(admin *Session, name string, n int) *Tenant {
+func (e *Env) hubCacheKeyTenant(admin *Session, name string, n int) *Tenant {
 	e.T.Helper()
-	e.EnsurePlugin(admin, "codex", "")
-	e.ensureCodexHubSettings(admin)
 	tn := e.newTenantShell(admin, e.Name(name), 1, "20")
 	tn.Model = e.RunModelOf(admin, "gpt", "cachekey")
 	for i := 0; i < n; i++ {
-		k := fmt.Sprintf("cxh_ak_cachekey_%s_%d", e.RunID, nextSeq())
-		a := tn.addAccount(e, admin, AccountSpec{PluginKey: "codex", Type: "codex_oauth", Credentials: codexCreds(k),
+		k := fmt.Sprintf("hk-cachekey-%s_%d", e.RunID, nextSeq())
+		a := tn.addAccount(e, admin, AccountSpec{PluginKey: e.remoteHub, Type: RemoteHubType, Credentials: hubCreds(k),
 			Extra: map[string]any{"proxy_url": e.MockInternalURL}}, k)
 		e.enableProtocols(admin, a.ID, tn.Model, "openai.responses", "anthropic.messages", "openai.chat")
 	}
@@ -189,7 +187,7 @@ func (e *Env) cacheKeyTurns(m *Mock, tn *Tenant, session string, system func() a
 		e.MustMessages(tn.APIKey, body, nil)
 		var calls []MockRequest
 		for k := range tn.AccountKeys() {
-			calls = append(calls, codexCalls(mockCallsOf(t, m, mark, k))...)
+			calls = append(calls, modelCalls(mockCallsOf(t, m, mark, k))...)
 		}
 		if len(calls) != 1 || calls[0].Path != path {
 			t.Fatalf("turn %d: upstream calls %+v, want one on %s", i, calls, path)
@@ -200,9 +198,8 @@ func (e *Env) cacheKeyTurns(m *Mock, tn *Tenant, session string, system func() a
 	return out
 }
 
-// codexCalls drops the codex helper's own reads (the workspace routing
-// check) and WebSocket handshakes: what is left are the model requests.
-func codexCalls(calls []MockRequest) []MockRequest {
+// modelCalls drops a plugin's own reads and WebSocket handshakes: what is left are the model requests.
+func modelCalls(calls []MockRequest) []MockRequest {
 	var out []MockRequest
 	for _, r := range calls {
 		if r.Method == http.MethodPost || r.Method == "WS" {

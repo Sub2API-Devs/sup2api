@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 // The vectors the server's perm package runs too (CONTRACTS §21).
-import vectors from '../../../sdk/permvectors/vectors.json'
+import vectors from '../../../../sdk/permvectors/vectors.json'
 import { ALL_SCOPE, OWN_SCOPE, canonicalPermission, implies, parsePermission, permissionIndex, reduceScopes, scopeAllowsRow, scopeImplies, type Scope, type ScopedRow } from './implies'
 
 interface CanonicalVector { in: string; out?: string; invalid?: boolean }

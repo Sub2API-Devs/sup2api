@@ -5,8 +5,8 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/hierarchy"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/perm"
+	"github.com/Sub2API-Devs/sup2api/sdk/hierarchy"
 )
 
 // Can asks az whether the caller (UserID) holds k; the request's access key

@@ -7,10 +7,10 @@
 
 | 上游 | 插件（键） | 版本 | 最低核心版本 | 服务的平台 | 来源 |
 |---|---|---|---|---|---|
-| OpenAI 组织 / 项目 | `openai` | 0.7.3 | 0.3.0 | openai | 内置 |
-| Azure OpenAI | `azure_openai` | 0.3.2 | 0.3.0 | openai | 市场，自己安装 |
-| Vertex AI（Gemini） | `vertex` | 0.3.2 | 0.3.0 | gemini | 市场，自己安装 |
-| AWS Bedrock | `bedrock` | 0.3.2 | 0.3.0 | anthropic | 市场，自己安装 |
+| OpenAI 组织 / 项目 | `openai` | 0.7.4 | 0.3.0 | openai | 内置 |
+| Azure OpenAI | `azure_openai` | 0.3.3 | 0.3.0 | openai | 市场，自己安装 |
+| Vertex AI（Gemini） | `vertex` | 0.3.3 | 0.3.0 | gemini | 市场，自己安装 |
+| AWS Bedrock | `bedrock` | 0.3.3 | 0.3.0 | anthropic | 市场，自己安装 |
 
 四个插件都是插件协议 4 的代码插件（`hostCompat` `>=0.3.0 <0.4.0`），要和核心、其余第一方插件一起升级；按旧插件协议构建的包装不上新核心（CONTRACTS §112.10、§156.4）。
 

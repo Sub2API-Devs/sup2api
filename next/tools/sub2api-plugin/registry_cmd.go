@@ -12,7 +12,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
 const registryUsage = "usage: sub2api-plugin registry check|add-version|add-artifact|codeowners|import --registry <dir> ..."

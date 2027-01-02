@@ -233,26 +233,26 @@ func platformCases() []platformCase {
 					t.Fatalf("bedrock body: %s", r.Body)
 				}
 			}},
-		// The Codex thin adapter forwards OpenAI Responses to codex-hub
-		// (streamOnly: non-stream requests are streamed upstream and gathered).
-		{name: "codex", plugin: "codex", typ: "codex_oauth", family: "gpt", usage: usageOpenAI, streamOnly: true,
-			creds: func(_ *Env, k string) map[string]any { return codexCreds(k) }, call: responsesCall,
+		// The hub of the remotehub test plugin only streams (streamOnly:
+		// non-stream requests are streamed upstream and gathered).
+		{name: "remotehub", plugin: RemoteHubPlugin, typ: RemoteHubType, family: "gpt", usage: usageOpenAI, streamOnly: true,
+			creds: func(_ *Env, k string) map[string]any { return hubCreds(k) }, call: responsesCall,
 			check: func(t *testing.T, r MockRequest, k, model, prompt string, stream bool) {
 				expectPath(t, r, "", "/v1/responses")
-				if r.Header("authorization") != "Bearer "+k || r.Header("x-codex-hub-request-id") == "" || r.Header("x-codex-hub-upstream-model") != model {
-					t.Fatalf("codex hub headers: %s", r.Headers.Raw)
+				if r.Header("authorization") != "Bearer "+k || r.Header("x-hub-client-protocol") != "openai.responses" || r.Header("x-hub-upstream-model") != model {
+					t.Fatalf("hub headers: %s", r.Headers.Raw)
 				}
-				validJSONBody(t, r, model, prompt, "codex")
+				validJSONBody(t, r, model, prompt, "remotehub")
 				if !gjson.Get(r.Body, "stream").Bool() {
-					t.Fatalf("codex body must stream: %s", r.Body)
+					t.Fatalf("hub body must stream: %s", r.Body)
 				}
 			}},
 	}
 }
 
 // AC 30: every platform plugin forwards through Execute (forwarding v2).
-// For each of the eleven plugins (and a New API key on TypeSafe's
-// platform), a non-stream and a stream request (non-stream only on
+// For each of ten plugins and the remotehub test plugin (and a New API key
+// on TypeSafe's platform), a non-stream and a stream request (non-stream only on
 // /v1/systemone) reach the mock as the request the plugin built (address,
 // credential header, body), the client gets a complete answer, and the
 // request is billed once from the usage the core read under the facts the
@@ -262,6 +262,7 @@ func TestAC30_PlatformPluginsForwardThroughExecute(t *testing.T) {
 	e := Setup(t)
 	admin := e.Admin()
 	m := e.Mock()
+	e.InstallRemoteHub(admin)
 	for _, pc := range platformCases() {
 		t.Run(pc.name, func(t *testing.T) {
 			e := e.With(t)

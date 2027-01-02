@@ -38,7 +38,7 @@ var (
 	// directStats: a caller waits on the query alone (their own overview and
 	// summaries, not cached). 15s rather than 5s: a cold page cache (the
 	// database bigger than PostgreSQL's memory) made a whole console page of
-	// otherwise millisecond queries time out together (2026-12-09, ec2pool).
+	// otherwise millisecond queries time out together (2026-12-09).
 	directStats = statsLimits{timeout: "15s"}
 	// realtimeStats: the realtime figures, polled every few seconds over the
 	// last hour of rows; a slow answer is dropped (the UI shows a dash), so

@@ -125,8 +125,8 @@ const market: Any[] = [
     [v('touwaeriol/sup2api', '0.1.0', '>=0.1.0 <0.2.0', 8_650_752)],
     { builtin: true }
   ),
-  third(erio, 'codex', L('Codex Plus', 'Codex 增强版'), L('A community Codex plugin: not the official codex, both can be installed.', '第三方 Codex 插件，与官方 codex 是两个不同的插件，可以同时安装。'), 'erio/s2-codex', [
-    v('erio/s2-codex', '1.2.0', '>=0.1.4', 5_242_880)
+  third(erio, 'gemini', L('Gemini Plus', 'Gemini 增强版'), L('A community Gemini plugin: not the official gemini, both can be installed.', '第三方 Gemini 插件，与官方 gemini 是两个不同的插件，可以同时安装。'), 'erio/s2-gemini', [
+    v('erio/s2-gemini', '1.2.0', '>=0.1.4', 5_242_880)
   ]),
   third(barlabs, 'bar_platform', L('Bar Platform', 'Bar 平台'), L('Community adapter for the Bar API.', 'Bar API 的社区适配器。'), 'barlabs/s2a-bar', [
     v('barlabs/s2a-bar', '1.0.0', '>=0.1.0', 6_291_456)
@@ -198,7 +198,7 @@ function listed(m: Any, c: Listed): Any {
 /** Versions only the develop-built channels list yet (testing before main). */
 const testing: Record<string, Any[]> = {
   anthropic: [v('touwaeriol/sup2api', '0.2.1', '>=0.1.0 <0.2.0', 10_354_688)],
-  _erio__codex: [v('erio/s2-codex', '1.3.0', '>=0.1.4', 5_373_952)]
+  _erio__gemini: [v('erio/s2-gemini', '1.3.0', '>=0.1.4', 5_373_952)]
 }
 
 /** The store as a channel lists it: the main branch's index, or that plus the versions in testing; a branch without an index fails as the core does. */

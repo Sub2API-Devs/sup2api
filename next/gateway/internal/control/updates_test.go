@@ -21,8 +21,8 @@ import (
 
 	"github.com/Sub2API-Devs/sup2api/next/gateway/internal/release"
 	"github.com/Sub2API-Devs/sup2api/next/gateway/internal/updatesource"
-	rc "github.com/Sub2API-Devs/sup2api/next/runtime-contract"
-	"github.com/Sub2API-Devs/sup2api/next/runtime-contract/secret"
+	rc "github.com/Sub2API-Devs/sup2api/runtime-contract"
+	"github.com/Sub2API-Devs/sup2api/runtime-contract/secret"
 )
 
 // fixtureURL is the url source the fixture serves; every host is routed to

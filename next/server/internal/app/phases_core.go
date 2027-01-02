@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"time"
 
-	runtimecontract "github.com/Sub2API-Devs/sup2api/next/runtime-contract"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/account"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/apikey"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/authz"
@@ -30,6 +29,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/segment"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/site"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/usage"
+	runtimecontract "github.com/Sub2API-Devs/sup2api/runtime-contract"
 )
 
 // buildCoreServices builds and starts the modules the request path depends on:
