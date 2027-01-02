@@ -114,7 +114,8 @@ func TestReviewPackageUpgrade(t *testing.T) {
 func TestReviewPackageFailsAsUpload(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
-	if _, err := e.db.SQL.ExecContext(ctx, `INSERT INTO plugin_key_retirements (plugin_key, publisher_id) VALUES ('tool', NULL)`); err != nil {
+	if _, err := e.db.SQL.ExecContext(ctx, `INSERT INTO publishers (name, trust_level) VALUES ('former', 'community');
+		INSERT INTO plugin_key_retirements (plugin_key, publisher_id) SELECT 'tool', id FROM publishers WHERE name = 'former'`); err != nil {
 		t.Fatal(err)
 	}
 	tool := pkgtest.Build(pkgtest.Guard("tool", "1.0.0", "sub2api"), e.root)

@@ -13,6 +13,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/background"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/billing"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/clitransport"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/config"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/environment"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/event"
@@ -34,39 +35,30 @@ import (
 
 // buildCoreServices builds and starts the modules the request path depends on:
 // billing, usage settlement, authz/iam and the account and proxy
-// directories. The trust store is returned for the plugin runtime
-// phase instead of being kept on the boot.
-func (b *boot) buildCoreServices() (*pkg.TrustStore, error) {
+// directories.
+func (b *boot) buildCoreServices() error {
 	b.events = event.NewPublisher(b.db)
 	b.reg = registry.New()
-	trust, err := b.trustStore()
-	if err != nil {
-		return nil, err
-	}
-	b.buildPackages(trust)
+	b.logDeprecatedPluginEnv()
+	b.buildPackages()
 	for _, step := range []func() error{b.buildBilling, b.buildSettlement, b.buildIdentity, b.buildKeys, b.buildAccounts, b.startReconcile, b.buildMoney} {
 		if err := step(); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	return trust, nil
+	return nil
 }
 
-// trustStore is what plugin packages are verified against.
-func (b *boot) trustStore() (*pkg.TrustStore, error) {
-	trust, err := pkg.NewTrustStore(b.cfg.Plugins.OfficialRootKeys, b.cfg.Plugins.AllowUnsigned)
-	if err != nil {
-		return nil, fmt.Errorf("plugin trust: %w", err)
+// logDeprecatedPluginEnv logs any deprecated plugin signature environment
+// variables left in old deployment configurations.
+func (b *boot) logDeprecatedPluginEnv() {
+	if vars := config.DeprecatedPluginEnv(); len(vars) > 0 {
+		b.log.Info("ignoring deprecated plugin signature environment variables", "vars", vars)
 	}
-	if !b.cfg.Plugins.VerifySignatures {
-		trust.SetVerifySignatures(false)
-		b.log.Warn("plugin signature verification is disabled (SUB2API_PLUGIN_VERIFY_SIGNATURES=false)")
-	}
-	return trust, nil
 }
 
 // buildPackages builds the plugin package store and the market client.
-func (b *boot) buildPackages(trust *pkg.TrustStore) {
+func (b *boot) buildPackages() {
 	cfg := b.cfg
 	// Package bytes are not in PostgreSQL. Under the shell every node keeps
 	// the packages it stored or used and fetches a missing one from any online
@@ -83,10 +75,10 @@ func (b *boot) buildPackages(trust *pkg.TrustStore) {
 		Download: func(ctx context.Context, url string, limit int64) ([]byte, error) {
 			return market.Fetch(ctx, packageHTTP, url, limit)
 		}}
-	// Nodes re-verify package signatures before unpacking, so revoked keys
-	// and publishers stop loading everywhere.
+	// Nodes check manifest identity and revocation state before unpacking, so
+	// revoked versions and publishers stop loading everywhere.
 	opts := []registry.PackagesOption{registry.WithSource(b.packageSrc), registry.WithVerifier(
-		registry.TrustVerifier(trust, b.db.Gorm, pkg.Limits{MaxPackageBytes: cfg.Plugins.MaxPackageBytes}))}
+		registry.TrustVerifier(b.db.Gorm, pkg.Limits{MaxPackageBytes: cfg.Plugins.MaxPackageBytes}))}
 	if p := cfg.NodePlatform(); p != "" {
 		opts = append(opts, registry.WithPlatform(p))
 	}

@@ -10,10 +10,9 @@ name: next release
 #                   image ghcr.io/<owner>/sup2api-gateway:X.Y.Z
 #
 # meta (tag, previous release, CHANGELOG notes) -> gate (next CI) -> build
-# (no secrets) -> package (environment `release`: approval, and for the core
-# line the only job with the plugin key, which re-signs the builtin plugins)
-# -> publish (tag the image pushed by digest, draft, upload every asset, then
-# publish, so update checks never see half a release). Operator guide:
+# (no secrets) -> package (environment `release`: approval) -> publish (tag the
+# image pushed by digest, draft, upload every asset, then publish, so update
+# checks never see half a release). Operator guide:
 # next/deploy/gateway/github/README.md.
 #
 # Release builds use no Actions caches. Untrusted values reach `run:` only
@@ -64,7 +63,6 @@ jobs:
       line: ${{ steps.meta.outputs.line }}
       version: ${{ steps.meta.outputs.version }}
       schema_before: ${{ steps.meta.outputs.schema_before }}
-      prev_trust_sha256: ${{ steps.meta.outputs.prev_trust_sha256 }}
     steps:
       - id: tag
         env:
@@ -163,17 +161,16 @@ jobs:
           node-version: '24'
       - name: Console and native plugin UIs
         run: sh next/deploy/docker/build-ui.sh "$PWD/next" "$RUNNER_TEMP/ui"
-      # Same script and builtin set as the image build. It signs with a key it
-      # generates here; the package job re-signs builtin/ with the plugin key.
+      # Same script and builtin set as the image build.
       - name: Core, plugin CLI and plugins (linux/amd64)
         env:
           SKIP_DB_CHECK: '0'
-        run: sh next/deploy/docker/build-go.sh "$PWD/next" "$RUNNER_TEMP/out/amd64" "$RUNNER_TEMP/throwaway-key"
+        run: sh next/deploy/docker/build-go.sh "$PWD/next" "$RUNNER_TEMP/out/amd64"
       - name: Core and plugin CLI (linux/arm64)
         env:
           GOARCH: arm64
           GO_BINARIES_ONLY: '1'
-        run: sh next/deploy/docker/build-go.sh "$PWD/next" "$RUNNER_TEMP/out/arm64" "$RUNNER_TEMP/throwaway-key"
+        run: sh next/deploy/docker/build-go.sh "$PWD/next" "$RUNNER_TEMP/out/arm64"
       - id: core
         name: Core version and schema contract
         run: |
@@ -193,7 +190,6 @@ jobs:
           cp -a "$RUNNER_TEMP/out/amd64/bin" "$s/bin-amd64"
           cp -a "$RUNNER_TEMP/out/arm64/bin" "$s/bin-arm64"
           cp -a "$RUNNER_TEMP/out/amd64/builtin" "$s/builtin"
-          rm "$s/builtin/trust.pub" "$s/builtin/trust.keyid"
           tar -C "$s" -cf "$RUNNER_TEMP/build/core-stage.tar" .
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -284,7 +280,6 @@ jobs:
       SOURCE_COMMIT: ${{ needs.meta.outputs.sha }}
       SCHEMA: ${{ needs.core-build.outputs.schema }}
       SCHEMA_BEFORE: ${{ needs.meta.outputs.schema_before }}
-      PREV_TRUST_SHA256: ${{ needs.meta.outputs.prev_trust_sha256 }}
       IMAGE: ${{ needs.gateway-build.outputs.image }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -295,36 +290,21 @@ jobs:
         with:
           go-version: ${{ needs.meta.outputs.go_version }}
           cache: false
-      # Release tools are built here from the checked-out commit; nothing from
-      # the build artifact is ever executed next to the plugin key.
       - name: sub2api-release
         working-directory: next/gateway
         run: |
           go build -trimpath -o "$RUNNER_TEMP/tools/sub2api-release" ./cmd/sub2api-release
           echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
-      - name: sub2api-plugin
-        if: env.LINE == 'core'
-        working-directory: next/tools/sub2api-plugin
-        run: go build -trimpath -o "$RUNNER_TEMP/tools/sub2api-plugin" .
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: build
           path: ${{ runner.temp }}/build
-      - name: Plugin signing key
-        if: env.LINE == 'core'
-        env:
-          SUB2API_PLUGIN_SIGNING_KEY: ${{ secrets.SUB2API_PLUGIN_SIGNING_KEY }}
-          SUB2API_PLUGIN_KEY_ID: ${{ vars.SUB2API_PLUGIN_KEY_ID }}
-        run: sh .github/next-release/signing-keys.sh "$RUNNER_TEMP/keys"
       - name: Package the core
         if: env.LINE == 'core'
-        run: sh .github/next-release/package-core.sh "$RUNNER_TEMP/build" "$RUNNER_TEMP/keys" "$RUNNER_TEMP/assets"
+        run: sh .github/next-release/package-core.sh "$RUNNER_TEMP/build" "$RUNNER_TEMP/assets"
       - name: Package the gateway
         if: env.LINE == 'gateway'
         run: sh .github/next-release/package-gateway.sh "$RUNNER_TEMP/build" "$RUNNER_TEMP/assets"
-      - name: Remove the plugin key
-        if: always()
-        run: rm -rf "$RUNNER_TEMP/keys"
       - name: Summary
         run: |
           {

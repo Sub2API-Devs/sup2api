@@ -32,7 +32,6 @@ export default {
     user_delete: 'Delete user',
     plugin_install: 'Install plugin',
     plugin_grant: 'Grant plugin permissions',
-    publisher_manage: 'Manage publishers',
     system_update: 'Core upgrade',
     self_access_key_write: 'Create or change an access key',
     superadmin_identity: 'Change the super admin account'

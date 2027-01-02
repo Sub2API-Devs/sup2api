@@ -18,19 +18,20 @@ import (
 // row and, for an installed plugin, its grants (nil for a first install),
 // its revoked host permissions and the version an upgrade replaces.
 type uploadState struct {
-	verification *pkg.Verification
-	existing     bool
-	current      map[string]Grant
-	revoked      map[string]bool
-	upgradeOf    string
+	verification   *pkg.Verification
+	existing       bool
+	claimPublisher bool
+	current        map[string]Grant
+	revoked        map[string]bool
+	upgradeOf      string
 }
 
-// readUploadState verifies p and checks it against the plugin it goes to,
-// in tx. write: tx goes on to record the upload (recordUpload), so the
-// plugin row is locked, an official publisher registered and a retired key
-// claimed; otherwise tx is the install preview's read-only transaction
-// (ReviewPackage), which only reads and checks them. Upload and the preview
-// share it, so the preview fails as the upload would.
+// readUploadState resolves publisher trust for p and checks it against the
+// plugin it goes to, in tx. write: tx goes on to record the upload
+// (recordUpload), so the plugin row is locked, the publisher registered and a
+// retired key claimed; otherwise tx is the install preview's read-only
+// transaction (ReviewPackage), which only reads and checks them. Upload and
+// the preview share it, so the preview fails as the upload would.
 func (s *Service) readUploadState(ctx context.Context, tx *gorm.DB, p *pkg.Package, opt UploadOptions, write bool) (*uploadState, error) {
 	ver, err := s.verifyTrust(ctx, tx, p, opt, write)
 	if err != nil {
@@ -43,7 +44,11 @@ func (s *Service) readUploadState(ctx context.Context, tx *gorm.DB, p *pkg.Packa
 	if err := s.checkTarget(ctx, tx, p, opt, ver, plugin, write); err != nil {
 		return nil, err
 	}
-	st := &uploadState{verification: ver, existing: plugin != nil}
+	st := &uploadState{
+		verification:   ver,
+		existing:       plugin != nil,
+		claimPublisher: plugin != nil && plugin.PublisherID == nil,
+	}
 	if plugin == nil || plugin.Status == StatusAwaitingConsent {
 		return st, nil
 	}
@@ -67,18 +72,17 @@ func (s *Service) verifyTrust(ctx context.Context, tx *gorm.DB, p *pkg.Package, 
 }
 
 // verifyPackage takes the trust of a market install from its index
-// (VerifyIndexed) and verifies the signature of any other package. A write
-// registers the publisher (Verify), otherwise it is only read
-// (VerifyReadOnly).
+// (pkg.VerifyIndexed) and resolves any other package from its declared
+// publisher. A write registers the publisher (pkg.Verify), otherwise it is
+// only read (pkg.VerifyReadOnly).
 func (s *Service) verifyPackage(ctx context.Context, tx *gorm.DB, p *pkg.Package, opt UploadOptions, write bool) (*pkg.Verification, error) {
 	if opt.Indexed != nil {
-		return s.d.Trust.VerifyIndexed(ctx, tx, p, *opt.Indexed, write)
+		return pkg.VerifyIndexed(ctx, tx, p, *opt.Indexed, write)
 	}
-	verify := s.d.Trust.VerifyReadOnly
 	if write {
-		verify = s.d.Trust.Verify
+		return pkg.Verify(ctx, tx, p)
 	}
-	return verify(ctx, tx, p)
+	return pkg.VerifyReadOnly(ctx, tx, p)
 }
 
 // readPlugin reads the status and publisher of plugin key, locking its row
@@ -116,7 +120,7 @@ func (s *Service) checkTarget(ctx context.Context, tx *gorm.DB, p *pkg.Package, 
 		return claimRetiredKey(ctx, tx, m.ID(), ver.PublisherID, opt.Source)
 	case plugin == nil:
 		return checkRetiredKey(ctx, tx, m.ID(), ver.PublisherID)
-	case !sameID(plugin.PublisherID, ver.PublisherID):
+	case plugin.PublisherID != nil && !sameID(plugin.PublisherID, ver.PublisherID):
 		return core.ErrConflict.WithMessage(fmt.Sprintf("plugin %q is owned by another publisher", manifest.DisplayID(m.ID())))
 	}
 	return checkUninstall(ctx, tx, m.ID())

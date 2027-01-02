@@ -103,18 +103,12 @@ services:
       SUB2API_BOOTSTRAP_ADMIN_PASSWORD: ${SUB2API_BOOTSTRAP_ADMIN_PASSWORD:?set SUB2API_BOOTSTRAP_ADMIN_PASSWORD in .env}
       SUB2API_PLUGIN_DIR: /var/lib/sub2api/plugins
       SUB2API_PLUGIN_DEV_MODE: "false"
-      SUB2API_PLUGIN_ALLOW_UNSIGNED: "false"
-      # Test stack: packages are rebuilt with fresh dev keys, so the signature
-      # check is off by default (publisher and revocation checks still apply).
-      SUB2API_PLUGIN_VERIFY_SIGNATURES: ${SUB2API_PLUGIN_VERIFY_SIGNATURES:-false}
       SUB2API_PLUGIN_STRICT_NETWORK: "true"
       SUB2API_PLUGIN_SECCOMP: "true"
       # Landlock (files, unix sockets, signals of plugins; CONTRACTS §43.8) is
       # on by default; "false" turns it off.
       SUB2API_PLUGIN_LANDLOCK: ${SUB2API_PLUGIN_LANDLOCK:-true}
       SUB2API_PLUGIN_MAX_MEMORY_MB: ${SUB2API_PLUGIN_MAX_MEMORY_MB:-}
-      # Empty = trust the signing key generated at image build time.
-      SUB2API_PLUGIN_OFFICIAL_KEYS: ${SUB2API_PLUGIN_OFFICIAL_KEYS:-}
       # The official store's base is the bundled market below (the real
       # store when set to https://raw.githubusercontent.com/touwaeriol/sup2api-plugin).
       SUB2API_MARKET_BASE_URL: ${SUB2API_MARKET_BASE_URL:-http://market:8080}
