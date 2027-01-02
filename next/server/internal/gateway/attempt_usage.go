@@ -1,7 +1,7 @@
 package gateway
 
 import (
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 	"github.com/tidwall/gjson"
 )
 

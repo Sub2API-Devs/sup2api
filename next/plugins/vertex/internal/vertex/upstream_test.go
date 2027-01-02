@@ -9,11 +9,11 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/platforms"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/pluginsdktest"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/providers/gemini"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/sdk/platforms"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/pluginsdktest"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/providers/gemini"
 )
 
 // geminiBody is a client's Gemini body as the core hands it over, with

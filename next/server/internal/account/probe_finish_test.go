@@ -9,8 +9,8 @@ import (
 
 	"github.com/shopspring/decimal"
 
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
 )
 
 // A probe is ok only for a complete reply that ended normally, has a time

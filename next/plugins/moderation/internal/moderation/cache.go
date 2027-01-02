@@ -20,10 +20,10 @@ import (
 	"gorm.io/gorm/clause"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/moderation/internal/model"
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pgdb"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/protocol"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/sdk/pgdb"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk"
+	"github.com/Sub2API-Devs/sup2api/sdk/protocol"
 )
 
 // Verdict cache (CONTRACTS §72.4, §72.5 step 8; new-api verdict_cache.go):

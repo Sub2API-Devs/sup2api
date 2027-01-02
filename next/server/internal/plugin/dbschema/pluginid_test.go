@@ -5,10 +5,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/dbschema"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/testutil"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
 // The schema objects are keyed by plugin id (CONTRACTS §137): a first-party

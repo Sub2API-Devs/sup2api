@@ -5,9 +5,9 @@
 package platforms
 
 import (
-	sdkplatforms "github.com/Sub2API-Devs/sup2api/next/sdk/platforms"
+	sdkplatforms "github.com/Sub2API-Devs/sup2api/sdk/platforms"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
 // Builtin returns copies of the built-in platforms, sorted by id.

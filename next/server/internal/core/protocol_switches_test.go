@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
 func TestSwitchedOff(t *testing.T) {

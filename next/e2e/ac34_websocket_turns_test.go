@@ -57,17 +57,18 @@ func wsTurn(ctx context.Context, t testing.TB, conn *websocket.Conn, msg map[str
 // Execute: the plugin's first turn opens the upstream connection (one
 // handshake, with the account's credential), every turn's message is the
 // one the plugin built, and every turn is billed: on openai/apikey, and on
-// codex/codex_oauth, whose upstream WebSocket is forwarded to codex-hub
-// GET /v1/responses (AC45 has the codex specifics).
+// remotehub/hub_key, whose hub keeps state per connection (AC45 has the
+// rest of it).
 func TestAC34_ResponsesWebSocketTurns(t *testing.T) {
 	e := Setup(t)
 	admin := e.Admin()
 	m := e.Mock()
+	e.InstallRemoteHub(admin)
 	for _, c := range []struct {
 		name, path string
 	}{
 		{name: "openai", path: "/v1/responses"},
-		{name: "codex", path: "/v1/responses"},
+		{name: "remotehub", path: "/v1/responses"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := e.With(t)

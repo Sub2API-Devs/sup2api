@@ -3,7 +3,7 @@ package dynweight
 import (
 	"testing"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/protocol"
+	"github.com/Sub2API-Devs/sup2api/sdk/protocol"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/dynweight/internal/rules"
 )

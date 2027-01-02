@@ -2,7 +2,7 @@ package main
 
 import (
 	"encoding/json"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 	"path/filepath"
 	"strings"
 	"testing"

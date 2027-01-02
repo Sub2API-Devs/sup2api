@@ -17,7 +17,7 @@ import (
 
 	"github.com/Sub2API-Devs/sup2api/next/gateway/internal/control"
 	"github.com/Sub2API-Devs/sup2api/next/gateway/internal/release"
-	rc "github.com/Sub2API-Devs/sup2api/next/runtime-contract"
+	rc "github.com/Sub2API-Devs/sup2api/runtime-contract"
 )
 
 // gatewayManifestAsset is the release asset holding the gateway manifest.

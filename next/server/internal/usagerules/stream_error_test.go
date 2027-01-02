@@ -3,7 +3,7 @@ package usagerules
 import (
 	"testing"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
 // The last error event is kept as sent, independent of the caller's buffer;

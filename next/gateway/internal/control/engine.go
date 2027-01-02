@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"github.com/Sub2API-Devs/sup2api/next/gateway/internal/release"
-	rc "github.com/Sub2API-Devs/sup2api/next/runtime-contract"
-	"github.com/Sub2API-Devs/sup2api/next/runtime-contract/gormpg"
+	rc "github.com/Sub2API-Devs/sup2api/runtime-contract"
+	"github.com/Sub2API-Devs/sup2api/runtime-contract/gormpg"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -164,7 +164,7 @@ func (e *Engine) Run(ctx context.Context) error {
 }
 
 // Yield makes this node send its new requests to the other serving nodes,
-// for an operator who is about to restart the shell (deploy/gateway/*/README):
+// for an operator who is about to restart the shell (deploy/gateway/README.md):
 // the heartbeat marks the node offloading, the router forwards, and the
 // readiness probe answers 503 when drain is set so that an ingress with a
 // health check moves on. Yield fails, and changes nothing, when no other

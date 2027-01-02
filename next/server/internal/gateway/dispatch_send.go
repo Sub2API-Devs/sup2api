@@ -9,11 +9,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/observation"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/execfetch"
+	"github.com/Sub2API-Devs/sup2api/sdk/observation"
 )
 
 // send makes the request the plugin relayed for x: after Execute returned,

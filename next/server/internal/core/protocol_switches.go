@@ -5,7 +5,7 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
 // SwitchedOff lists the protocols an account of type b does not serve

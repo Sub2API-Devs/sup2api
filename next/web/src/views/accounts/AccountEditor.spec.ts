@@ -376,11 +376,11 @@ describe('native plugin account form', () => {
 
     // Also preserves pasted proxy URL mode across auth method switch
     await w.get('[data-testid="proxy-mode"] input[value="url"]').setValue(true)
-    await w.get('[data-testid="proxy-url"]').setValue('http://erio:pass@isp.decodo.com:10148')
+    await w.get('[data-testid="proxy-url"]').setValue('http://user:pass@proxy.example.com:8080')
     await w.setProps({ accountType: nativeType })
     await flushPromises()
 
-    expect((w.get('[data-testid="proxy-url"]').element as HTMLInputElement).value).toBe('http://erio:pass@isp.decodo.com:10148')
+    expect((w.get('[data-testid="proxy-url"]').element as HTMLInputElement).value).toBe('http://user:pass@proxy.example.com:8080')
 
     // Switching to an unrelated type resets the basics
     await w.setProps({ accountType: { ...accountType, plugin_key: 'openai', type: 'apikey', creation_group: 'openai' } as unknown as AccountType })
