@@ -53,6 +53,10 @@
   height: 0.875rem;
   flex-shrink: 0;
 }
+/* A segmented control whose options do not fit a phone in one line. */
+.codex-wrap {
+  flex-wrap: wrap;
+}
 .codex-row-nowrap {
   display: flex;
   align-items: center;
@@ -155,6 +159,10 @@
   gap: 0.625rem;
   width: 100%;
   max-width: 44rem;
+}
+.codex-timezone-select {
+  width: 18rem;
+  max-width: 100%;
 }
 /* Locks every remote setting at once; laid out like the page around it. */
 .codex-remote-groups {

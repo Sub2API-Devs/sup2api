@@ -136,6 +136,7 @@ export function useCodexRemoteAccount(draft: Ref<Model>, editing: () => boolean,
   return {
     remote,
     warning: computed(() => (failure.value === null ? '' : errorMessage(failure.value, host.t('settings.remoteUnknownReason')))),
+    failed: computed(() => failure.value !== null),
     shown,
     agentTouched,
     load,

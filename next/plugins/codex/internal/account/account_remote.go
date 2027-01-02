@@ -25,22 +25,23 @@ type AccountRemoteRequest struct {
 
 // RemoteAccountView holds an account's authoritative identity, subscription, and automation settings from codex-hub.
 type RemoteAccountView struct {
-	RemoteAccountID         int64            `json:"remote_account_id,omitempty"`
-	Email                   string           `json:"email,omitempty"`
-	PlanType                string           `json:"plan_type,omitempty"`
-	ChatGPTAccountID        string           `json:"chatgpt_account_id,omitempty"`
-	ExpiresAt               int64            `json:"expires_at,omitempty"`
-	SubscriptionActiveUntil string           `json:"subscription_active_until,omitempty"`
-	SubscriptionVerifiedAt  int64            `json:"subscription_verified_at,omitempty"`
-	InstallationID          string           `json:"installation_id,omitempty"`
-	UserAgent               string           `json:"user_agent"`
-	Originator              string           `json:"originator"`
-	PinUserAgentVersion     bool             `json:"pin_user_agent_version"`
-	AutoResetMode           string           `json:"auto_reset_mode"`
-	AutoResetThresholdDir   string           `json:"auto_reset_threshold_dir,omitempty"`
-	AutoResetDays           *float64         `json:"auto_reset_days"`
-	AutoCreditsMode         string           `json:"auto_credits_mode"`
-	Credits                 *CreditsSnapshot `json:"credits,omitempty"`
+	RemoteAccountID         int64    `json:"remote_account_id,omitempty"`
+	Email                   string   `json:"email,omitempty"`
+	PlanType                string   `json:"plan_type,omitempty"`
+	ChatGPTAccountID        string   `json:"chatgpt_account_id,omitempty"`
+	ExpiresAt               int64    `json:"expires_at,omitempty"`
+	SubscriptionActiveUntil string   `json:"subscription_active_until,omitempty"`
+	SubscriptionVerifiedAt  int64    `json:"subscription_verified_at,omitempty"`
+	InstallationID          string   `json:"installation_id,omitempty"`
+	UserAgent               string   `json:"user_agent"`
+	Originator              string   `json:"originator"`
+	PinUserAgentVersion     bool     `json:"pin_user_agent_version"`
+	AutoResetMode           string   `json:"auto_reset_mode"`
+	AutoResetThresholdDir   string   `json:"auto_reset_threshold_dir,omitempty"`
+	AutoResetDays           *float64 `json:"auto_reset_days"`
+	AutoCreditsMode         string   `json:"auto_credits_mode"`
+	HubAccountSettings
+	Credits *CreditsSnapshot `json:"credits,omitempty"`
 }
 
 // AccountRemoteResponse answers POST /account/remote.
@@ -129,6 +130,7 @@ func parseRemoteAccountView(accObj gjson.Result, fallbackRemoteID, nowUnix int64
 		AutoResetThresholdDir:   ov.OverrideThresholdDir,
 		AutoResetDays:           ov.OverrideDays,
 		AutoCreditsMode:         ov.AutoCreditsMode,
+		HubAccountSettings:      parseHubAccountSettings(accObj),
 		Credits:                 creditsPtr,
 	}
 }
