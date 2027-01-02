@@ -1,6 +1,6 @@
 # 网关托管的主节点优先升级
 
-> 状态：生产环境（`server` + `dmit` 双节点集群与 `ec2pool` 独立集群，现运行核心 `0.3.x`）均采用网关托管部署，各环境部署记录见 [ovh/README.md](ovh/README.md)、[clicodeplus/README.md](clicodeplus/README.md) 与 [ec2pool/README.md](ec2pool/README.md)。组件源码、构建入口和命令统一使用 `gateway`。为兼容已有部署，容器仍读取 `/etc/sub2api/shell.json`，现有管理 socket、数据库字段及协议名称保持兼容。从早期 mTLS/`allowed_peers` 网关迁移须先人工更新全部网关。
+> 线上的双节点集群和单节点环境都采用网关托管部署，具体记录见内部部署记录。组件源码、构建入口和命令统一使用 `gateway`。为兼容已有部署，容器仍读取 `/etc/sub2api/shell.json`，现有管理 socket、数据库字段及协议名称保持兼容。从早期 mTLS/`allowed_peers` 网关迁移须先人工更新全部网关。
 
 本入口适用于 Linux、共享 PostgreSQL 和 Redis 的集群。网关监听公网入口并管理本机核心进程，核心只监听回环地址。节点间通过HTTPS传输，并使用Redis中每节点一份的可复用密钥鉴权。每个节点运行自己的核心及插件，不通过远程RPC代替插件运行。
 

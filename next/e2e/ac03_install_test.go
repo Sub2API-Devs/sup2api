@@ -8,7 +8,7 @@ import (
 // AC 3: anthropic is a built-in plugin: the core installs and enables it at
 // startup (signed as official, every host permission granted), it is active
 // on both nodes (a core image of one platform with built-in packages of both,
-// node-2 reporting another platform in a mixed stack: thread #9), it cannot be uninstalled, its only console UI is the native
+// node-2 reporting another platform in a mixed stack), it cannot be uninstalled, its only console UI is the native
 // API key form, it keeps no database and each node serves requests through
 // its account type. The market still lists it.
 func TestAC03_InstallAnthropicFromMarket(t *testing.T) {

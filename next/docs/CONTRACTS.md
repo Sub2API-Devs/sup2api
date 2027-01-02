@@ -34,7 +34,7 @@
 - 重新生成 proto：`cd sdk && buf generate`（工具在 `go env GOBIN`；版本 buf 1.47.2、protoc-gen-go v1.31.0、protoc-gen-go-grpc v1.2.0，输出与提交的生成代码逐字节相同，生成后 `git status --short gen` 应当没有意外的差异）
 - 每个模块完成时必须通过：`gofmt -l .` 无输出、`go vet ./...`、`go build ./...`、本模块的 `go test ./...`（工作区模式，不设 `GOWORK`）。CI（`.github/workflows/next-ci.yml`）对每个模块跑的就是这四条，脚本是 `.github/next-ci/next-check-module.sh`，可在仓库根本地执行（`sh .github/next-ci/next-check-module.sh next/server`）；`e2e` 只编译不运行（`--no-test`）。核心另在 CI 里交叉编译 `GOOS=linux/windows/darwin go build ./...`，并跑 `go test -race ./gateway/... ../runtime-contract/... ./server/internal/app/... ./server/internal/background/...`（在 `next/` 下）；`next-sums-clean.sh` 检查 `go.sum`/`go.work.sum` 没有未提交的改动
 - **插件数据库**（2026-11-15，2026-11-16 改为目录比对、共用 `runtime-contract/gormpg`；插件 SDK 0.2.0）：插件用 `Host.DB` 返回的 `*gorm.DB`（`sdk/pgdb`），插件、SDK、网关和工具都不 import pgx（`sdk/pgdb` 的 `TestNoPgxImports` 检查，测试文件也算；核心是 gormguard `[pgx-import]`）。连接的打开由 `runtime-contract/gormpg` 一处实现，核心、网关、SDK 共用：pgx 解析 DSN（URL 或 key=value），连接池大小由调用方给定（`gormpg.Settings`：核心默认 20 个、`SUB2API_PG_MAX_CONNS` 可改，网关默认 8 个、`SUB2API_GATEWAY_POOL_MAX_CONNS` 可改，插件按 `pgdb.Options`），DSN 不带 `pool_*` 参数（带了 `gormpg.ParseConfig` 启动即报错，只列参数名，见 §101.2），固定 `datestyle=ISO`、`intervalstyle=postgres`，`stdlib.OpenDB` 交给 database/sql 池，GORM 跑在 `sqlpool` 上；拨号钩子（严格网络模式的出口隧道）装在它解析出的驱动配置上；数组参数类型 `gormpg.Array`（`pgdb.Array`、`store.Array` 是它的别名）和 PostgreSQL 错误的读取（`IsNoRows`、`IsUniqueViolation`、`IsForeignKeyViolation`、`IsDeadlock`、`SQLState`、`ConstraintName`、`Hint`，核心经 `store` 的同名函数）也在这里，它是唯一 import pgx 的包。句柄绑定调用时的 ctx，每次调用重新取（连接共享，开销很小），不要缓存（例如在 Init 里取了交给后台任务）：ctx 结束后缓存的句柄每条语句都报错，语句不执行，错误包装 ctx 的错误（`context.Canceled` 或 `context.DeadlineExceeded`），并提示缓存的句柄是可能的原因（正常的取消、超时也是这条错误，提示写成条件句）。连接池默认每节点每插件 4 个（`pgdb.DefaultMaxConns`，`pluginsdk.WithDBPoolSize` 可改）；插件的连接由核心代为登录、用插件自己的数据库身份（§130），这些连接与核心自己的连接池一起计入数据库的连接上限，规划 `max_connections` 时按“节点数 ×（核心池 + 每个用数据库的插件 4 个）”算。表结构以插件 `internal/model` 包的 GORM 模型为唯一描述（导出 `func All() []any`；迁移里有模型描述不了的视图、物化视图、序列、类型时再导出 `func Unmanaged() []string`，如 `"view plg_shop__order_totals"`、`"sequence plg_shop__ticket_seq"`，只能是这四种（2026-11-20 起迁移不能建函数、触发器等，§130.3）），宿主仍只执行 `migrations/*.sql`，运行时不跑 AutoMigrate。`sub2api-plugin db diff|check` 在比对库的一个事务里完成全部工作，结束时回滚（中断也不留下 schema，见 `sdk/pgdb/pgdbtool`）：以一个临时的 `NOLOGIN` 角色执行迁移（`SET LOCAL ROLE`，跑完 `RESET ROLE`），它只有临时 schema 的 `USAGE`、`CREATE`，`search_path` 只设为这个 schema，对应宿主 2026-11-20 起以插件自己的数据库身份、只临时给 `CREATE` 在核心的模式里执行（表名带前缀 `plg_<key>__`，§130）；需要更多权限的语句（`ALTER … OWNER TO` 别的角色、`CREATE SCHEMA`、`CREATE PUBLICATION`、`CREATE EXTENSION` 等）在工具里就失败，和安装时一样；临时角色在临时 schema 之外拥有的对象按属主列为差异（`pg_class`、`pg_type` 的属主列加 `pg_shdepend`，与核心 `dbschema.strayObjects` 同法；不用 `xmin`，它查不到 `EXCEPTION` 块这种子事务里建的对象，§130.3），只在 PUBLIC 能建的地方出现（PostgreSQL 14 及更早的 `public`、PUBLIC 仍有 `TEMPORARY` 时的 `pg_temp`）；比对库的连接用户要能建角色和 schema。每个迁移文件跑完后按与宿主相同的规则检查（2026-11-20 起，§130.3）：只允许带前缀的 relation 和带前缀的类型，函数、运算符、collation、全文检索配置、统计对象、触发器、规则、策略以及不带前缀的对象一律拒绝；在另一个空 schema 上对模型跑 AutoMigrate，比较两边的系统目录：表；每列的 `format_type`、NOT NULL、默认值（按值比较，`0` 与 `'0'::numeric` 相同）；主键；索引与约束按定义（`pg_get_indexdef`、`pg_get_constraintdef`，与名字无关，唯一约束与同列唯一索引视为相同）。模型的 `TableName` 不得带 schema。`db diff` 把 AutoMigrate 在迁移 schema 上执行的 DDL（改写成可重复执行）写成下一个编号的迁移（编号位数沿用已有文件），写之前在临时 schema 上把它连跑两次并确认再无差异；无变化时提示；改列类型、删除、`SET NOT NULL`、无默认值的 `NOT NULL` 新列、给已有表加 CHECK/唯一/外键约束或唯一索引（标 `!`），AutoMigrate 不处理的差异（给已有列加 NOT NULL、改主键、同名索引或约束改定义），以及库里有而模型里没有的表、列、索引、约束、未声明为 Unmanaged 的视图、序列、函数、触发器、类型只打印、不生成。`db check` 有任何差异就失败，`pack` 自动执行（含 `--overlay` 的迁移；插件没有 `internal/model` 或 manifest 没有 `database` 时跳过；没设 `TEST_DATABASE_URL` 时启动本机 testpg 服务器，由它启动且没有其他程序在用时在结束时停掉；`--skip-db-check` 关闭，镜像构建用它，CI 由 `tools/sub2api-plugin` 的 `TestDBCheck` 检查所有带模型的内置插件）。说明见 `sdk/pluginsdk/doc.go` 的 Database 一节。插件和 SDK 的语句（2026-11-16 起）全部由 GORM 按模型生成（`Model`/`Table`、`Where`、`Select`、`Create`、`Updates`、`Delete`、`clause.OnConflict`、`clause.Returning`），不手写整条 SQL：`Raw`/`Exec` 只组合已生成的查询（`(?) UNION ALL (?)`、`pgdb.Exists`、`pgdb.InsertSelect`），序列和锁走 `pgdb.NextIDs`、`pgdb.LockTable`、`pgdb.TryXactLock`（键为 `hashtextextended(名字 || ':' || current_user, 0)`；2026-11-20 起各插件的 `current_schema()` 相同，`current_user` 是插件自己的身份，§130）；`Exists`、`InsertSelect`、`NextIDs`、`TryXactLock` 是 `runtime-contract/gormpg` 同名组合器的转交，核心和网关用的是同一份。SQL 文本的规则与核心相同（见下条“核心的 SQL”，同一个检查器 `runtime-contract/gormpg/sqlcheck`）：必须是常量或只由常量拼成，值只走 `?` 参数，请求选择的列和排序经固定白名单进 `clause.Column`/`clause.OrderByColumn`；`pgdb.SQL` 标记交给辅助函数的 SQL 片段（只有常量能隐式转换）。`sdk/pgdb` 的 `TestNoRawSQL` 检查 SDK、仓库里全部插件和 `tools` 的非测试代码（`[raw-sql]`、`[sql-const]`，以及不经 gorm 的 `ConnPool` 或 `(*gorm.DB).DB()` 拿连接、`*sql.DB` 执行语句的 `[gorm-instance]`；GORM 的泛型 API `gorm.G` 不许用，它的方法检查器看不到），例外按声明（`包.函数`）登记原因，目前只有 `pgdbtool` 的系统目录读取、迁移执行与 DDL（标识符经 `clause.Table` 引用）和 `pgdb.LockTable`，连接池上只有 `pgdb.Close`、testpg 的探测和 `hierarchy.requireTx`（只看句柄是否在事务里）。插件要在自己的表上存树（层级）用 `sdk/hierarchy`（0.1.292，核心的用户上级是它的第一个使用者，§103.2）：表按约定有 `id`、`parent_id`（无 ON DELETE）、`path bigint[] NOT NULL DEFAULT '{}'`（祖先，自顶向下到父节点，GIN 索引）和 `CHECK (path[cardinality(path)] IS NOT DISTINCT FROM parent_id)`，`hierarchy.New(table, maxDepth)` 给出 `Tree`（列名不同时直接填 `Tree` 的字段）；新行作为根插入，同一事务里 `Move` 放到父节点下，`Move` 是父列与路径的唯一写入者
-- **核心的 SQL**（raw-SQL 策略，2026-11-16，0.1.290；gormguard `[raw-sql]`、`[sql-const]`，规则在 `runtime-contract/gormpg/sqlcheck`，允许列表在 `server/internal/store/gormguard/rawsql_test.go`）：核心的语句一律由 GORM 的模型与查询构造器生成（`Create`、`Updates`、`clause.OnConflict`、`clause.Returning`、`store.ForUpdate()`，统计用 `Select`/`Group` 里的表达式，子查询与 `UNION ALL` 用 `(?)` 组合构造器查询），多行插入一次 `Create` 一个切片，需要按顺序拿 id 时先 `gormpg.NextIDs`，行数随批次变化的写入按 `store.InsertChunk` 行一条（`CreateInBatches`，满条的文本相同）。插入的行用类型化的行结构体（带 `TableName`，只含要写的列，没有默认值标签，所以不读回；数据库时钟的列用 `store.DBNow`，值是其他 SQL 表达式（子查询、时钟加间隔）的列用 `store.ExprValue`），行从查询里来的用 `gormpg.InsertSelect`；不用没有 `Model` 的列映射（GORM 每次把映射当模型解析，失败后把整个映射格式化进丢弃的错误）。整条手写的语句只留在允许列表里按名字（`包.函数`）登记、写明理由的地方：账本的 data-modifying CTE（`billing` 的 apply、bill_usage（每个请求一条自动提交的记账语句，§63.7）；预扣与结算的 CTE 在 #50 删除，清理旧预扣的 release 在 #78 删除，§170）、`store/system.go` 里非数据语句的小助手（事务级 advisory 锁 `XactLock`/`TryXactLock`（按名字，`hashtextextended`）与 `XactLockID`（按 id，只用于要与同 id 的迁移会话锁互斥的插件迁移锁）、`SetLocal`（`set_config(名, 值, true)`，只在事务里）、`ClockTimestamp`、`CurrentSnapshot`、`CurrentDatabase`）、`DDL`、迁移执行器、开发工具 `modelgen`，以及插件迁移记录的 SECURITY DEFINER 函数调用；核心、网关、SDK 共用的组合器 `runtime-contract/gormpg` 的 `ExistsQuery`/`Exists`、`InsertSelect`、`NextIDs`（核对取到的个数）、`RelationExists`、`TryXactLock` 在那个模块登记；只由 `(?)`（或 `?`）与集合运算组成的组合文本自动放行。交给 GORM 的 SQL 文本必须由常量构成，值只走 `?` 参数：`Raw`、`Exec`、`Where`、`Not`、`Or`、`Having`、`Order`、`Group`、`Joins`、`InnerJoins`、`Table`、`Pluck` 的第一个参数，`Select`/`Distinct` 的全部参数（字符串或 `[]string`），`Find`/`First`/`Take`/`Last`/`Delete`/`FirstOrInit`/`FirstOrCreate`/`Preload` 的内联条件，`gorm.Expr`、`clause.Expr`/`NamedExpr` 的 SQL（含给 `.SQL` 字段赋值），`Raw: true` 的 `clause.Column`/`clause.Table` 的名字（字面量之外给 `Name`/`Table`/`Alias` 赋值一律要常量，`Raw` 只能在字面量里设），经 `WriteString`/`WriteByte` 等直接写进语句的文本（`gorm.Statement`、它的 `SQL`、`clause.Builder`/`Writer`），放进 `any` 参数的字符串，登记为 SQL 文本的函数（`store.Conds.And`、`UpdateFrom`、`NewNumbered`，`DDL` 按签名取第一个字符串参数即格式串）；经接口、方法值或方法表达式调用的同名方法同样检查，把这些方法当值用（不调用）直接失败。常量跟踪是保守的，只认：常量及其 `+`、`strings.Join`/`fmt.Sprintf`/`Repeat`/修剪、`append`/`slices.Concat`；本包里每个取值（声明、赋值、`range`、`v, ok := m[k]`）都是常量、没有被取地址或交给可能改写它的函数的局部变量、未导出的包变量和未导出字段；本包未导出、无接收者、只被直接调用的函数的参数（每个调用都传常量）；本包函数的返回值（多返回值也算）。其余一律当未知：导出的包变量（别的包能改）、导出函数和方法的参数、接收者、函数字面量的参数、type switch 的绑定。GORM 的泛型 API `gorm.G` 不许用（`[raw-sql]`）；gorm 的 `ConnPool`（读或写）和 `(*gorm.DB).DB()` 只在允许列表 `Pool` 登记的声明里出现（`[gorm-instance]`，核心是 `store` 的 `WithConn`、`SQLTx`、`InTx`、迁移执行器和测试设施）；运行时选的列名经固定映射变成 `clause.Column`/`clause.OrderByColumn`，不拼进文本；检查跟不出的（如账本 CTE 的拼接、统计的度量表）在允许列表 `Dynamic` 里登记理由。允许列表（`Raw`、`Dynamic`、`Quoting` 等）里没有命中的条目也算失败（名字写错、函数已删除都会报）。规则实现在 `runtime-contract/gormpg/sqlcheck`，核心、网关（§39）、SDK 与插件共用，各模块只保留自己的允许列表（核心是 `server/internal/store/gormguard/rawsql_test.go` 的 `sqlPolicy`）。
+- **核心的 SQL**（raw-SQL 策略，2026-11-16，0.1.290；gormguard `[raw-sql]`、`[sql-const]`，规则在 `runtime-contract/gormpg/sqlcheck`，允许列表在 `server/internal/store/gormguard/rawsql_test.go`）：核心的语句一律由 GORM 的模型与查询构造器生成（`Create`、`Updates`、`clause.OnConflict`、`clause.Returning`、`store.ForUpdate()`，统计用 `Select`/`Group` 里的表达式，子查询与 `UNION ALL` 用 `(?)` 组合构造器查询），多行插入一次 `Create` 一个切片，需要按顺序拿 id 时先 `gormpg.NextIDs`，行数随批次变化的写入按 `store.InsertChunk` 行一条（`CreateInBatches`，满条的文本相同）。插入的行用类型化的行结构体（带 `TableName`，只含要写的列，没有默认值标签，所以不读回；数据库时钟的列用 `store.DBNow`，值是其他 SQL 表达式（子查询、时钟加间隔）的列用 `store.ExprValue`），行从查询里来的用 `gormpg.InsertSelect`；不用没有 `Model` 的列映射（GORM 每次把映射当模型解析，失败后把整个映射格式化进丢弃的错误）。整条手写的语句只留在允许列表里按名字（`包.函数`）登记、写明理由的地方：账本的 data-modifying CTE（`billing` 的 apply、bill_usage（每个请求一条自动提交的记账语句，§63.7）；预扣与结算的 CTE 在 0.3.11 删除，清理旧预扣的 release 在 0.3.17 删除，§170）、`store/system.go` 里非数据语句的小助手（事务级 advisory 锁 `XactLock`/`TryXactLock`（按名字，`hashtextextended`）与 `XactLockID`（按 id，只用于要与同 id 的迁移会话锁互斥的插件迁移锁）、`SetLocal`（`set_config(名, 值, true)`，只在事务里）、`ClockTimestamp`、`CurrentSnapshot`、`CurrentDatabase`）、`DDL`、迁移执行器、开发工具 `modelgen`，以及插件迁移记录的 SECURITY DEFINER 函数调用；核心、网关、SDK 共用的组合器 `runtime-contract/gormpg` 的 `ExistsQuery`/`Exists`、`InsertSelect`、`NextIDs`（核对取到的个数）、`RelationExists`、`TryXactLock` 在那个模块登记；只由 `(?)`（或 `?`）与集合运算组成的组合文本自动放行。交给 GORM 的 SQL 文本必须由常量构成，值只走 `?` 参数：`Raw`、`Exec`、`Where`、`Not`、`Or`、`Having`、`Order`、`Group`、`Joins`、`InnerJoins`、`Table`、`Pluck` 的第一个参数，`Select`/`Distinct` 的全部参数（字符串或 `[]string`），`Find`/`First`/`Take`/`Last`/`Delete`/`FirstOrInit`/`FirstOrCreate`/`Preload` 的内联条件，`gorm.Expr`、`clause.Expr`/`NamedExpr` 的 SQL（含给 `.SQL` 字段赋值），`Raw: true` 的 `clause.Column`/`clause.Table` 的名字（字面量之外给 `Name`/`Table`/`Alias` 赋值一律要常量，`Raw` 只能在字面量里设），经 `WriteString`/`WriteByte` 等直接写进语句的文本（`gorm.Statement`、它的 `SQL`、`clause.Builder`/`Writer`），放进 `any` 参数的字符串，登记为 SQL 文本的函数（`store.Conds.And`、`UpdateFrom`、`NewNumbered`，`DDL` 按签名取第一个字符串参数即格式串）；经接口、方法值或方法表达式调用的同名方法同样检查，把这些方法当值用（不调用）直接失败。常量跟踪是保守的，只认：常量及其 `+`、`strings.Join`/`fmt.Sprintf`/`Repeat`/修剪、`append`/`slices.Concat`；本包里每个取值（声明、赋值、`range`、`v, ok := m[k]`）都是常量、没有被取地址或交给可能改写它的函数的局部变量、未导出的包变量和未导出字段；本包未导出、无接收者、只被直接调用的函数的参数（每个调用都传常量）；本包函数的返回值（多返回值也算）。其余一律当未知：导出的包变量（别的包能改）、导出函数和方法的参数、接收者、函数字面量的参数、type switch 的绑定。GORM 的泛型 API `gorm.G` 不许用（`[raw-sql]`）；gorm 的 `ConnPool`（读或写）和 `(*gorm.DB).DB()` 只在允许列表 `Pool` 登记的声明里出现（`[gorm-instance]`，核心是 `store` 的 `WithConn`、`SQLTx`、`InTx`、迁移执行器和测试设施）；运行时选的列名经固定映射变成 `clause.Column`/`clause.OrderByColumn`，不拼进文本；检查跟不出的（如账本 CTE 的拼接、统计的度量表）在允许列表 `Dynamic` 里登记理由。允许列表（`Raw`、`Dynamic`、`Quoting` 等）里没有命中的条目也算失败（名字写错、函数已删除都会报）。规则实现在 `runtime-contract/gormpg/sqlcheck`，核心、网关（§39）、SDK 与插件共用，各模块只保留自己的允许列表（核心是 `server/internal/store/gormguard/rawsql_test.go` 的 `sqlPolicy`）。
 - **数据库测试**：核心用 `testutil.DB(t)`，插件用 `pluginsdktest.NewSchema(t, …)`，两者都从 `sdk/testpg` 拿库：
   - 设置了 `TEST_DATABASE_URL`（超级用户 DSN）就用它；CI 的 `server`、`plugins`、`sdk-tools` 任务都起 postgres:16 服务容器并设它（2026-11-25 起后两个任务也是，不再在 runner 上下载 embedded-postgres：Maven Central 下载失败曾让全部插件数据库测试报 `no version found matching 16.9.0`）；
   - 没设置时由 Go 启动本机的真实 PostgreSQL 16（embedded-postgres）。首次运行从 Maven Central 下载约 25 MB（需要代理时设 `HTTPS_PROXY`），之后使用缓存。
@@ -289,11 +289,11 @@
 - 升级同意时，当前授予已覆盖本次范围的宿主权限沿用原授权（`decide` 标 `carried`，审计 `plugin.consent` 的 `decisions[].carried`），请求里列不列都一样，不需要按风险的 `plugin:grant:high`/`plugin:grant:critical`；只有新增、扩大的才按新授予检查。`review.host_permissions[]` 在升级时带 `current_status`、`current_scope`；同意页把这类权限标为“已授予，沿用”，不当作新授予提交（可选的取消勾选即拒绝），缺少 `plugin:grant:critical` 的非超管 admin 不再被已有的 `ui.native` 等授予挡住（2026-11-13 发布前）。
 - **待生效授予**（2026-11-14 0.1.286 候选，迁移 `0098_plugin_staged_grants.sql`）：`plugin_permission_grants` 是激活版本的授予。插件有激活版本（`active_version` 非空，运行中或已禁用）或正在启用某个版本（从未启用过、`enable` 发布准备中，`desired_version`）时，对另一个版本的同意不写这张表，整套决定（该版本申请的每个宿主权限，授予或拒绝）写进 `plugin_staged_grants(plugin_key, version, permission, scope, status, manifest_hash, granted_by, granted_at)`；两者都没有（首次安装、从未启用且没有在启用）时照旧直接写 `plugin_permission_grants`。`DELETE /plugins/:key/grants/:permission` 先锁插件行再改授予行，与同意、发布提交同一顺序。一个版本的实例运行时拿到的授予（`grants.Granted`；HostService 每次调用的复核 `grants.Holds` 同一来源）= 该版本有待生效授予时用它，否则用 `plugin_permission_grants`，再只留该版本 manifest 声明了的宿主权限：旧版本在新版本同意后重启，拿不到新版本才申请的权限，也不受新版本对范围、可选权限的改动影响；此前已写进授予表的别的版本的权限同样被挡掉（声明过滤）。发布提交（`activating`）时把目标版本的待生效授予移入 `plugin_permission_grants`（`grants.Promote`，随后照旧 `ApplyDefaults` 删掉新版本不再申请的）；升级失败或取消（`plugin_rollouts.phase` 为 `failed`/`cancelled`）时删掉目标版本的待生效授予、把该版本退回 `awaiting_consent`（要再升级须重新同意），系统写 `plugin.grants.withdraw` 审计（`detail`：`version`、`reason`（`failed`/`cancelled`）、`permissions`（撤回的已授予权限））；版本没有待生效授予（例如不申请宿主权限）时不撤回、仍是 `approved`。发布前 db.schema 检查、托管就绪检查都按目标/本地版本取授予。`DELETE /plugins/:key/grants/:permission` 同时撤销各版本待生效授予里的同一权限（紧急撤销不会随下次激活回来）。同意的返回 `grants` 是该版本的授予（待生效时即待生效的那套）。“沿用”（`carried`、上传即沿用）始终相对激活版本的授予判断：另一个未激活版本的同意不算已授予。
 - **撤销过的宿主权限不自动恢复**（2026-11-14 0.1.287 候选，无迁移）：`DELETE /plugins/:key/grants/:permission` 撤销的权限，此后的同意（`decide`）不再按“低风险默认授予”给回，也不算沿用；只有同意请求的 `grants` 里显式列出才恢复（低风险不要授予权限，高风险、极高风险照旧按风险要 `plugin:grant:high`/`plugin:grant:critical`）。必需的未列出 400 `consent_required`（`permission %q was revoked and must be granted explicitly`），列在 `denied` 400 `required`（不变）；可选的未列出或列在 `denied` 时记为 `revoked`（不是 `denied`），撤销一直保持到有人显式授予。“撤销过”由 `grants.Revoked` 判断：插件授予表与各版本待生效授予里，该权限最新（`granted_at` 最大，相同时撤销优先）的一行是 `revoked`；所以一次显式授予（写在待生效授予里也算）之后，旧的待生效集合里残留的 `revoked` 不再生效。为让撤销跨版本保留：激活一个不再申请该权限的版本时 `ApplyDefaults` 不删 `revoked` 行（其他照旧删除）；升级失败或取消撤回待生效授予（`grants.Withdraw`）时，集合里 `revoked` 的行在插件授予表没有该权限的行时移入插件授予表。因此插件详情与 `GET /plugins/:key/grants` 可能列出当前版本不再申请、状态为 `revoked` 的权限（不授予任何实例：实例只拿 manifest 声明的、`granted` 的权限）。申请了撤销过的权限的升级包不会上传即沿用（diff 里它算新增），`review.host_permissions[].revoked` 为 `true`（上传返回的 review 与 GET review 都带）；同意页把这类低风险权限从“自动”改为默认不勾选、标“已撤销，勾选才重新授予”，必需的必须勾选才能提交。审计不变：`plugin.consent` 的 `decisions[]` 如实记录 `granted`/`revoked` 与 `carried`。内置插件随镜像升级时系统同意照旧显式授予全部宿主权限（见上面“内置插件”），不受此限。
-- **授权快照与撤权 fence**（2026-12-16，核心 0.3.14，讨论串 #66；无迁移，可滚动；Host API、插件协议不变）：`HostService` 的调用只按插件实例内存里的授权快照判定（`hostServer.require` 读 `settings.grants`），不再每次在 PG 里复核（此前每次调用一条 `grants.Holds` 的 `UNION ALL` 查询，线上每个请求 100 多次）。快照的收敛：
+- **授权快照与撤权 fence**（2026-12-16，核心 0.3.14；无迁移，可滚动；Host API、插件协议不变）：`HostService` 的调用只按插件实例内存里的授权快照判定（`hostServer.require` 读 `settings.grants`），不再每次在 PG 里复核（此前每次调用一条 `grants.Holds` 的 `UNION ALL` 查询，线上每个请求 100 多次）。快照的收敛：
   - **写入端**：同意、`PUT`/`DELETE /plugins/:key/grants/:permission` 等授权写入提交后，`install.Service.Notify` 先在 `plugin:events` 广播 `{"type":"config","plugin_key":k}`，再同步刷新本节点该插件的全部实例（`grpcruntime.Runtime.RefreshPlugin`，含排空中的实例）。两步都不随请求结束而取消（`context.WithoutCancel`；广播另有 10 秒时限 `publishTimeout`），本节点的 `Configure` 再慢也不会拖住广播。接口返回时，本节点的下一次 Host 调用已按新授权判定。
   - **快照与 `Configure` 分开**：`Instance.Refresh` = `RefreshGrants`（重读设置与授权、换快照、处理 fence 与撤权重启，锁 `grantsMu`）+ `Reconfigure`（把当前快照交给插件 `Configure`，每个实例最长 10 秒，锁 `configMu`）。两把锁互不等待，正在进行的 `Configure` 挡不住下一次撤权落到快照。`RefreshPlugin` 和 reconcile 都先刷新全部实例的快照，再逐个 `Configure`。
   - **其他节点**：收到 `config` 广播后，把该插件记进“下一轮强制重读”集合（`Controller.reload`，在 `mu` 下读写）并立即触发对账；这一轮读完插件行后取出并清空集合，对其中的插件按水位 0 刷新（`RefreshGrantsAt(ctx, 0)`，即无条件重读设置与授权，与 `RefreshGrants` 相同），再 `Configure`；取出之后才到的事件留给下一轮。所以事件即时生效，不依赖授权水位：快照以后多读一列或一张表而忘了给它加触发器，事件照样生效，只有兜底轮询会漏。广播丢失时由 reconcile 每 `ReconcileInterval`（默认 5 秒）兜底，最坏为一个间隔加一轮对账的耗时；兜底轮询只在插件的授权水位（`plugin_auth_revisions`，见下一条）变了时才重读设置与授权。已经移出槽位、还在排空的实例（`drainAsync`），reconcile 每轮也按同一水位刷新它们的授权快照（只刷快照，不 `Configure`），直到排空结束。
-  - **授权水位**（2026-12-16，讨论串 #68；核心迁移 `0136_plugin_auth_revisions.sql`，只加不删；改库，托管升级按 primary-first-v1 发布（§82.1），升级前必须备份数据库，托管部署上了 0136 后不能直接回退到 0.3.14，见本条末尾；Host API、插件协议不变）：`plugin_auth_revisions(plugin_key text PRIMARY KEY, revision bigint NOT NULL)` 每插件一行，迁移按现有插件回填 1。PG 触发器在写入的同一事务里递增（`INSERT … ON CONFLICT DO UPDATE SET revision = revision + 1`，新 key 从 1 开始）：`plugin_permission_grants`、`plugin_staged_grants` 的行级 INSERT/UPDATE/DELETE（UPDATE 改了 `plugin_key` 时新旧两个插件都递增）、两表的 TRUNCATE（递增所有行）、`plugins` 新插入的行以及 `config_enc`、`egress_policy`、`resource_limits` 任一真的变化（其它列如 `status`、`row_version` 不递增）。用触发器而不是写入方代码，不认识这张表的老核心写授权也会递增（只有非托管部署可能出现新旧核心混跑，见本条末尾）。没有外键：卸载时授权随插件行级联删除，触发器照样递增，行保留，重装同一 key 继续往上数。读取：reconcile 已有的插件查询（`selectPlugins`）`LEFT JOIN` 带出水位（没有行记 0），不增加查询；`grpcruntime` 读设置的插件行查询（`pluginSettings`）同样带出水位，先于授权查询，记在快照上（`settings.revision`）。reconcile 调 `Instance.RefreshGrantsAt(ctx, 水位)`：快照记录的水位与本轮读到的相同就不读库（`Reconfigure` 照常调用，它不查库，用来重试未确认的 `Configure`），否则全量重读并记下这次加载自己读到的水位；水位 0（未知）总是重读。事件路径（`RefreshPlugin`、`install.Service.Notify` 之后的本地刷新、`Instance.Refresh`，以及其他节点收到 `config` 广播后的那一轮对账，见上一条）照旧无条件重读。加载在 `grantsMu` 下串行，水位先于授权读，所以记录的水位只增不减；加载期间有新提交时记下的是旧水位，下一轮会再读一次（只会多读，不会漏）；加载失败保留原快照和原水位。托管核心的就绪检查（`app.approvedPluginsReady`，网关约每 3 秒经 status 调一次）同样看水位：`pluginStates` 查询 `LEFT JOIN` 带出水位（先于授权读），`managedCore` 上的 `grantsCache` 按（插件、本地版本、水位）记住上次成功读到的授权，三者都相同就不调 `grants.Granted`；水位 0 不缓存，读失败不写缓存；判定（撤权未收敛、必需权限缺失、`hostCompat`）照旧每次按这份授权计算，`approved` 检查不变。测试：`app` `TestManagedReadinessReadsGrantsOnlyWhenTheRevisionMoves`、`TestGrantsCache`，以及 `migrations/plugin_auth_revisions_db_test.go`（各类写入都递增、无关列不递增、回填与重跑）、`grpcruntime/auth_revision_test.go`（水位不变不读库、变了重读、未知必读、失败不记录、加载中的写入下一轮读到、事件与对账并发后一轮收敛、只靠水位的撤权取消在途调用）、`rollout` `TestReconcileReadsGrantsOnlyWhenTheRevisionMoves`（数语句：授权不变时多轮对账对两张授权表的查询为 0；直接改库不广播，兜底对账后 Host 调用被拒）、`TestConfigEventReloadsGrantsWhateverTheRevision`（收到 `config` 广播的下一轮水位没变也重读，再下一轮恢复看水位，其他事件不强制）；`migrations` `TestMigration0136CascadesAndReinstall`（删插件行级联删授权、删 `plugin_versions` 行级联删待生效授予都递增，卸载后重装同一 key 继续递增）；`grpcruntime` `TestRuntimeSettingsColumnsRaiseTheRevision`（`pluginSettings` 读的 `plugins` 列必须与 0136 触发器 `WHEN` 子句里的列一致，快照多读一列而没加触发器就失败）。**发布与回退**：托管部署的核心只在数据库恰好是自己认识的迁移时启动（`app.VerifyCoreSchema`：库里有不认识的迁移就拒绝），网关也拒绝跨 schema 的自动回退，所以上了 0136 后不能直接回退到 0.3.14，只能用升级前的备份恢复，升级前必须备份。只有非托管部署可能出现新旧核心混跑：这时老核心写授权同样递增水位（触发器在库里），自己照旧每轮全量读，新核心按水位读，互不影响。
+  - **授权水位**（2026-12-16；核心迁移 `0136_plugin_auth_revisions.sql`，只加不删；改库，托管升级按 primary-first-v1 发布（§82.1），升级前必须备份数据库，托管部署上了 0136 后不能直接回退到 0.3.14，见本条末尾；Host API、插件协议不变）：`plugin_auth_revisions(plugin_key text PRIMARY KEY, revision bigint NOT NULL)` 每插件一行，迁移按现有插件回填 1。PG 触发器在写入的同一事务里递增（`INSERT … ON CONFLICT DO UPDATE SET revision = revision + 1`，新 key 从 1 开始）：`plugin_permission_grants`、`plugin_staged_grants` 的行级 INSERT/UPDATE/DELETE（UPDATE 改了 `plugin_key` 时新旧两个插件都递增）、两表的 TRUNCATE（递增所有行）、`plugins` 新插入的行以及 `config_enc`、`egress_policy`、`resource_limits` 任一真的变化（其它列如 `status`、`row_version` 不递增）。用触发器而不是写入方代码，不认识这张表的老核心写授权也会递增（只有非托管部署可能出现新旧核心混跑，见本条末尾）。没有外键：卸载时授权随插件行级联删除，触发器照样递增，行保留，重装同一 key 继续往上数。读取：reconcile 已有的插件查询（`selectPlugins`）`LEFT JOIN` 带出水位（没有行记 0），不增加查询；`grpcruntime` 读设置的插件行查询（`pluginSettings`）同样带出水位，先于授权查询，记在快照上（`settings.revision`）。reconcile 调 `Instance.RefreshGrantsAt(ctx, 水位)`：快照记录的水位与本轮读到的相同就不读库（`Reconfigure` 照常调用，它不查库，用来重试未确认的 `Configure`），否则全量重读并记下这次加载自己读到的水位；水位 0（未知）总是重读。事件路径（`RefreshPlugin`、`install.Service.Notify` 之后的本地刷新、`Instance.Refresh`，以及其他节点收到 `config` 广播后的那一轮对账，见上一条）照旧无条件重读。加载在 `grantsMu` 下串行，水位先于授权读，所以记录的水位只增不减；加载期间有新提交时记下的是旧水位，下一轮会再读一次（只会多读，不会漏）；加载失败保留原快照和原水位。托管核心的就绪检查（`app.approvedPluginsReady`，网关约每 3 秒经 status 调一次）同样看水位：`pluginStates` 查询 `LEFT JOIN` 带出水位（先于授权读），`managedCore` 上的 `grantsCache` 按（插件、本地版本、水位）记住上次成功读到的授权，三者都相同就不调 `grants.Granted`；水位 0 不缓存，读失败不写缓存；判定（撤权未收敛、必需权限缺失、`hostCompat`）照旧每次按这份授权计算，`approved` 检查不变。测试：`app` `TestManagedReadinessReadsGrantsOnlyWhenTheRevisionMoves`、`TestGrantsCache`，以及 `migrations/plugin_auth_revisions_db_test.go`（各类写入都递增、无关列不递增、回填与重跑）、`grpcruntime/auth_revision_test.go`（水位不变不读库、变了重读、未知必读、失败不记录、加载中的写入下一轮读到、事件与对账并发后一轮收敛、只靠水位的撤权取消在途调用）、`rollout` `TestReconcileReadsGrantsOnlyWhenTheRevisionMoves`（数语句：授权不变时多轮对账对两张授权表的查询为 0；直接改库不广播，兜底对账后 Host 调用被拒）、`TestConfigEventReloadsGrantsWhateverTheRevision`（收到 `config` 广播的下一轮水位没变也重读，再下一轮恢复看水位，其他事件不强制）；`migrations` `TestMigration0136CascadesAndReinstall`（删插件行级联删授权、删 `plugin_versions` 行级联删待生效授予都递增，卸载后重装同一 key 继续递增）；`grpcruntime` `TestRuntimeSettingsColumnsRaiseTheRevision`（`pluginSettings` 读的 `plugins` 列必须与 0136 触发器 `WHEN` 子句里的列一致，快照多读一列而没加触发器就失败）。**发布与回退**：托管部署的核心只在数据库恰好是自己认识的迁移时启动（`app.VerifyCoreSchema`：库里有不认识的迁移就拒绝），网关也拒绝跨 schema 的自动回退，所以上了 0136 后不能直接回退到 0.3.14，只能用升级前的备份恢复，升级前必须备份。只有非托管部署可能出现新旧核心混跑：这时老核心写授权同样递增水位（触发器在库里），自己照旧每轮全量读，新核心按水位读，互不影响。
   - **撤权 fence**（`grpcruntime/fence.go`）：快照里每条授权带一个 fence。刷新时授权不变的沿用原 fence；被撤销或 scope 变了（含放宽）的，原 fence 取消，换新的。`HostService` 的 gRPC 拦截器（`fenceUnary`）让 `require` 通过的调用挂在对应授权的 fence 上：fence 取消时，正在进行的调用的 context 被取消，并回 `PERMISSION_DENIED`（`plugin grant revoked or changed`）；先于 fence 完成的调用保留原结果。不需要授权的调用（`RelayUpstream`、`ExecuteHTTP`、`Log` 等）和其他授权下的调用不受影响。核心发起、不经拦截器的调用（`OnObservations` 前的检查）只按快照判定。
   - **生效口径**：本节点立即生效（新调用按新快照判定，在途调用被取消）；其他节点经 `plugin:events` 立即生效（不看水位），广播丢失时最坏为一个兜底对账间隔（默认 5 秒）加一轮对账的耗时。读快照失败（PG 不可用）时保留上一份快照，不再回 `UNAVAILABLE`（`cannot verify current plugin grant` 已删除）。绕过服务直接改授权表（测试夹具、手工 SQL）后，等下一次对账（触发器已递增水位），或发同样的广播。
   - `grants.Holds` 只剩发布在迁移前对 `db.schema` 的检查使用。测试：`grpcruntime/grant_revocation_test.go`（Host 调用不产生 PG 语句、刷新后下一次调用被拒、撤销与 scope 变更取消在途调用、其他授权的调用不受影响）、`rollout/grant_snapshot_test.go`（真实插件进程：写入端刷新后立即被拒、另一节点改库加广播后被拒、不广播时对账收敛）、`install/local_refresh_test.go`（授权写入在提交后、返回前刷新本节点）；`grpcruntime` `TestRevocationDoesNotWaitForConfigure`（`Configure` 进行中撤权立即生效）、`rollout/grants_refresh_test.go`（先刷全部快照再 `Configure`、排空中的实例只刷快照）、`install` `TestServiceNotifyBroadcastsFirstWhateverTheRequest`（先广播、请求已取消也照发、广播有时限）。
@@ -457,7 +457,7 @@
 - 插件由 `(publisher, key)` 确定（插件 id，§137）：同一对出现两次整份索引作废（`plugin "codex" of publisher "erio" is listed twice`）；不同发布者可以各有一个 `codex`。
 - 可选字段缺省时省略：`homepage`、`github`（发布者能登记插件的 GitHub 登录名，登记处的 `publishers/<id>.json` 必须写；商店列表原样返回为 `publisher_github`）、`source`、`builtin`、`deprecated`、`source_digest`（版本包里 `source.json` 记录的源码摘要 `sha256:<hex>`，§135“源码摘要”；`released-check` 用它，核心忽略）。`publishers` 按 `id` 排序，`plugins` 先列发布者 `sub2api` 的、再按发布者与 `key` 排序，`versions` 按 semver 降序；核心不依赖这些顺序。
 - `plugins[].publisher` 是 `publishers[].id`，也是包清单的 `publisher`；`key`、`version`、`host_compat` 与清单的 `key`、`version`、`hostCompat` 一致（由登记处的检查保证，核心安装时照常按清单校验）。
-- **按平台的包**（2026-12-01，讨论串 #11）：版本条目的 `artifacts` 是平台键到该平台包 `{url, sha256, size}` 的映射；平台键 `<os>-<arch>` 与包内目录 `runtimes/<os>-<arch>/` 一致，只有 `manifest.KnownPlatforms` 里的 `linux-amd64`、`linux-arm64`。登记处有两种版本：
+- **按平台的包**（2026-12-01）：版本条目的 `artifacts` 是平台键到该平台包 `{url, sha256, size}` 的映射；平台键 `<os>-<arch>` 与包内目录 `runtimes/<os>-<arch>/` 一致，只有 `manifest.KnownPlatforms` 里的 `linux-amd64`、`linux-arm64`。登记处有两种版本：
   - 按平台登记的（新版本）：只写 `artifacts`，不写顶层 `url`、`sha256`、`size`；每个包只带它那个平台的 `runtimes/`，同一版本各平台包除 `runtimes/` 与 `signature.json` 外的内容相同（`pkgsig.SharedDigest` 相等）。`host_compat` 必须排除 0.1.325 以前的核心，所以老核心把这些版本判为不兼容，不算最新、不提示更新，也装不上（没有顶层 `url`）。
   - 以前登记的单包版本：照旧写顶层三项，生成器另外补出 `artifacts`，两个平台键都指向这个双架构包。
   - `version` 仍是 2，老核心忽略 `artifacts` 这个未知字段，整份索引照常可用。核心（0.1.325 起）按 `artifacts` 取包：没有 `artifacts` 的条目照旧下载顶层 `url`，平台预检改看包里带齐了哪些平台；安装与更新前的平台预检和各节点按本机平台取包见 §146。
@@ -741,7 +741,7 @@ POST `/me/api-keys/:id/rotate` 强制匹配当前登录用户 ID，不设管理�
 
 ### 15.5 粘性会话（`gateway/sticky_api.go`、`gateway/sticky.go`、`gateway/settings.go`）
 
-**绑定读不到不当成新会话**（2026-12-23，讨论串 #104）：请求读绑定没有自己的时限，只随客户端离开结束，等多久由核心 Redis 客户端的超时和重试决定（§112.16）。仍失败时，不论有没有失败策略，请求都返回 503 `unavailable`（`sticky store unavailable`），不选账号、不发上游，绑定不变；此前读绑定限 200 毫秒，没有失败策略时读失败按新会话处理，会换号。读的过程中客户端离开，按客户端取消记录（499 `client_canceled`），不算 503。HTTP 与 WebSocket 新建上游连接的那一轮相同。绑定的写入、释放和统计的时限不变；没有配置 Redis 时的行为不变。
+**绑定读不到不当成新会话**（2026-12-23）：请求读绑定没有自己的时限，只随客户端离开结束，等多久由核心 Redis 客户端的超时和重试决定（§112.16）。仍失败时，不论有没有失败策略，请求都返回 503 `unavailable`（`sticky store unavailable`），不选账号、不发上游，绑定不变；此前读绑定限 200 毫秒，没有失败策略时读失败按新会话处理，会换号。读的过程中客户端离开，按客户端取消记录（499 `client_canceled`），不算 503。HTTP 与 WebSocket 新建上游连接的那一轮相同。绑定的写入、释放和统计的时限不变；没有配置 Redis 时的行为不变。
 
 **插件不参与粘性会话**（2026-10-10，审查 2026-10-09 P2-1 随之关闭）：规则只有核心随内置平台带的默认规则（`builtin`）和管理员规则（`admin`），会话值只从请求本身取（请求体字段、请求头、API Key、用户）。插件 manifest 声明 `platforms[].stickyRules` → 校验错误 `sticky_not_for_plugins`（字段 `platforms[i].stickyRules`）；能力 `scheduler.affinity.v1` 与宿主权限 `scheduler.affinity` 已删除，manifest 仍声明时同样报 `sticky_not_for_plugins`；`SchedulerService.ResolveAffinityKey` 已从 proto 与 SDK 删除（同一服务的 `RankAccounts` 保留，它不碰粘性）。迁移 `0048_sticky_rules_core_only.sql` 删除插件来源规则与引用插件取值的规则，并加约束 `sticky_rules_core_only`：`source IN ('builtin','admin')`、`plugin_key IS NULL`、`key_sources` 不含 `{"type":"plugin"}`（`plugin_key` 列保留到下一次迁移，供滚动升级中的旧核心读取，只能为 NULL）。
 
@@ -762,7 +762,7 @@ POST `/me/api-keys/:id/rotate` 强制匹配当前登录用户 ID，不设管理�
 | `customized` | 只读；`builtin` 规则的定义被管理员改过为 `true`（迁移 0071），启动同步不再覆盖它，直到恢复默认；`admin` 规则总是 `false` |
 | `updated_by`、`updated_at` | |
 
-内置规则只按协议匹配，`match.models` 一律留空（不限模型，2026-11-10 用户要求），且 `key_includes` 均为 `["group", "rule"]`（2026-12-24 讨论串 #112 去掉 `"model"`，使同一会话的主模型与标题/分类等轻量辅助模型命中同一绑定键 `sticky:{name}:{group}:_:{sha256}`、不断粘性）：`claude-code-session` 匹配 `anthropic.messages`，`key_sources` 依次为 `body:metadata.user_id`、`header:x-claude-code-session-id`；`openai-prompt-cache-key` 匹配 `openai.chat`、`openai.responses`、`openai.responses_ws`，`key_sources` 依次为 `body:prompt_cache_key`、`header:session-id`、`header:session_id`、`header:conversation_id`、`header:x-session-id`（共 5 项，均为会话粒度，不含 `body:user` 等用户级字段）。改动无迁移：未改过的内置规则（`customized=false`）由核心启动时的 `SyncBuiltinDefaults` 同步为新定义；管理员改过的规则保持原样，点“恢复默认”后变为新默认定义。控制台规则编辑框的模型、User-Agent 输入框为空时占位文字是“任意”，有值后退回“输入后按回车”（原先固定是 `claude-*`、`claude-cli` 示例，空字段看着像已填值）。
+内置规则只按协议匹配，`match.models` 一律留空（不限模型，2026-11-10 用户要求），且 `key_includes` 均为 `["group", "rule"]`（2026-12-24 去掉 `"model"`，使同一会话的主模型与标题/分类等轻量辅助模型命中同一绑定键 `sticky:{name}:{group}:_:{sha256}`、不断粘性）：`claude-code-session` 匹配 `anthropic.messages`，`key_sources` 依次为 `body:metadata.user_id`、`header:x-claude-code-session-id`；`openai-prompt-cache-key` 匹配 `openai.chat`、`openai.responses`、`openai.responses_ws`，`key_sources` 依次为 `body:prompt_cache_key`、`header:session-id`、`header:session_id`、`header:conversation_id`、`header:x-session-id`（共 5 项，均为会话粒度，不含 `body:user` 等用户级字段）。改动无迁移：未改过的内置规则（`customized=false`）由核心启动时的 `SyncBuiltinDefaults` 同步为新定义；管理员改过的规则保持原样，点“恢复默认”后变为新默认定义。控制台规则编辑框的模型、User-Agent 输入框为空时占位文字是“任意”，有值后退回“输入后按回车”（原先固定是 `claude-*`、`claude-cli` 示例，空字段看着像已填值）。
 
 | 方法 路径 | 权限 | 请求 / 响应 | 约定 |
 |---|---|---|---|
@@ -1029,7 +1029,7 @@ POST `/accounts/:id/test`（`account:test` / `account:own:test`）：
 
 候选账号 = 分组内 `active` 且 `schedulable` 的账号 ∩ 账号类型能服务该端点（原生或经转换） ∩ 账号在该入站协议下提供请求的模型（§110：转换默认关闭，在账号上对全部模型或按模型开放；声明协议可按账号、按模型关闭） ∩ `models` 为空或含请求模型 ∩ 未冷却 ∩ 未达 rpm/tpm/spm 上限（含模型列表，§68.2、§71.3）。粘性绑定的账号仍然优先；其余按 `priority` 降序（数值大的先用），同优先级按 `weight` 加权随机；按这个顺序获取并发槽位，失败切换时跳过已试过的账号。
 
-**满号跳过（2026-12-23，讨论串 #104）**：第一次占位就成功的请求不读在用数。第一次被拒后读一次候选的在用数（同节点请求共用，最多旧 200 毫秒，§167.7），之后已知满的账号（账号并发上限，或请求模型所在列表的上限）不再去占位，调度记录仍是 `concurrency_full`。一轮没拿到、又有跳过的账号时，用调用之后才读的在用数（`core.PickSlots.InUseNow`）对跳过的账号再来一轮，仍拿不到才算忙（429，或去兜底排队），所以旧数据不会造成误报。在用数读不到时退回逐个占位。能不能用始终由占位脚本决定；有人排队的账号仍排在最后。
+**满号跳过（2026-12-23）**：第一次占位就成功的请求不读在用数。第一次被拒后读一次候选的在用数（同节点请求共用，最多旧 200 毫秒，§167.7），之后已知满的账号（账号并发上限，或请求模型所在列表的上限）不再去占位，调度记录仍是 `concurrency_full`。一轮没拿到、又有跳过的账号时，用调用之后才读的在用数（`core.PickSlots.InUseNow`）对跳过的账号再来一轮，仍拿不到才算忙（429，或去兜底排队），所以旧数据不会造成误报。在用数读不到时退回逐个占位。能不能用始终由占位脚本决定；有人排队的账号仍排在最后。
 
 选号读的冷却、rpm/tpm/会话用量、在用数和排队名单由同一节点的请求共用，最多是 200 毫秒前的状态（`snapshot.LiveAge`，§167.7）。它们只用来决定先试哪个账号；能不能用仍由 Redis 脚本实时判断，不会超上限。因为账号满、限流而返回 429，或解除会话绑定之前，先按最新状态（调用之后才开始读，同时来确认的请求合用一次）再判一次：
 
@@ -2002,7 +2002,7 @@ message RankedAccount {
 
 > 设计稿原本写的反向条件是「声明了 stream、上游回 JSON」。**那是错的**：绝大多数端点两个都声明（`openai.chat`、`anthropic.messages`、Gemini 的 `stream_generate_content` 端点全是 `{"stream":"sse","nonStream":"json"}`），上游回 JSON 完全合法，照字面实现会给几乎每个正常请求打标记，这一列上线当天就变成噪音。真正可达且真正不匹配的是「只承诺流式却回了 JSON」。
 
-**2026-12-04 更新（讨论串 #26 t18，CONVERT-MATRIX §9.8 末）**：上面的比对与标记不变，但应答形式改为跟客户端走（`gateway/formfit.go`，回答管线第 3 阶段，与 §83.1 的收集同一处）：客户端要非流式而上游回了 SSE，按上游协议收集成 JSON（§83.1 的收集器）；客户端要流式而上游回了 JSON，按上游协议的 Reader、Writer 展开成事件流（带用量）。之后的扣留、转换、用量规则都按客户端的形式走，用量不再因为形式不符读不到。注册表不能读写的协议、WebSocket、异步任务端点照旧原样转发。
+**2026-12-04 更新（CONVERT-MATRIX §9.8 末）**：上面的比对与标记不变，但应答形式改为跟客户端走（`gateway/formfit.go`，回答管线第 3 阶段，与 §83.1 的收集同一处）：客户端要非流式而上游回了 SSE，按上游协议收集成 JSON（§83.1 的收集器）；客户端要流式而上游回了 JSON，按上游协议的 Reader、Writer 展开成事件流（带用量）。之后的扣留、转换、用量规则都按客户端的形式走，用量不再因为形式不符读不到。注册表不能读写的协议、WebSocket、异步任务端点照旧原样转发。
 
 标记贯穿 `billing_detail` 的三个写入点（`insert` 的 pending 行、`insert` 的 free/不计费行、`settle`），`markFailed` 的 `||` 合并自动保留，重试后仍在。**比对用的是上游端点的声明**，不是客户端端点——转换路由上响应形态由上游端点承诺。
 
@@ -2022,9 +2022,9 @@ message RankedAccount {
 
 **2026-10-19 更新（Core 0.1.168）：以下插件错误码规则只用于本系统生成的错误结构。收到真实上游 HTTP 错误时，最终响应的状态（插件给出 400–599 的 `client_status` 时用它，§139）、Content-Type 和正文原样传给客户端，不新增/替换 code，不因插件分类或协议转换重新包装 JSON；空正文、HTML、文本、非 UTF-8 和超长正文同样保留。分类仍用于重试及账号效果。Core 的 64 KiB 限制现在仅用于分类/诊断前缀，完整大错误体写私有临时文件，调用结束清理；读取不完整等本地转发失败才生成自己的错误。用量日志独立提取真实 message，不用调度原因替代它；数据库不接受的字节只在诊断中转义。**
 
-**2026-12-04 更新（讨论串 #25，§147.4）：下面的包装不再只对 Anthropic 客户端做。**经转换的路由上，只要上游端点的 `errorFormat` 和客户端端点的不同，上游 HTTP 错误就按客户端端点的格式渲染（OpenAI、Gemini 客户端同样）；两者相同（如 chat 与 Responses）时原样透传。`wrapAnthropicHTTPError` 已删除，改为 `renderUpstreamError`；Anthropic 的类型映射规则不变。
+**2026-12-04 更新（§147.4）：下面的包装不再只对 Anthropic 客户端做。**经转换的路由上，只要上游端点的 `errorFormat` 和客户端端点的不同，上游 HTTP 错误就按客户端端点的格式渲染（OpenAI、Gemini 客户端同样）；两者相同（如 chat 与 Responses）时原样透传。`wrapAnthropicHTTPError` 已删除，改为 `renderUpstreamError`；Anthropic 的类型映射规则不变。
 
-**2026-12-02 更新（讨论串 #14，用户决定 D4）：Anthropic 客户端经协议转换的路由收到上游 HTTP 错误时，按 Anthropic 格式包装**（`gateway/upstream_error.go` 的 `wrapAnthropicHTTPError`）。触发条件是端点 `errorFormat` 为 `anthropic`，并且这次尝试的路由做了协议转换（例如上游是 Gemini）。不满足条件时（同协议路由，或其他错误格式）仍按上一段原样透传。包装规则：
+**2026-12-02 更新（用户决定 D4）：Anthropic 客户端经协议转换的路由收到上游 HTTP 错误时，按 Anthropic 格式包装**（`gateway/upstream_error.go` 的 `wrapAnthropicHTTPError`）。触发条件是端点 `errorFormat` 为 `anthropic`，并且这次尝试的路由做了协议转换（例如上游是 Gemini）。不满足条件时（同协议路由，或其他错误格式）仍按上一段原样透传。包装规则：
 - 响应状态不变（上游状态；插件给了 `client_status` 时用插件的，§139）。正文为 `{"type":"error","error":{"type","message","code"}}`，Content-Type 为 `application/json`。
 - `error.type` 先看 Google 错误体里的 `error.status`：`INVALID_ARGUMENT`、`FAILED_PRECONDITION`、`OUT_OF_RANGE` → `invalid_request_error`；`UNAUTHENTICATED` → `authentication_error`；`PERMISSION_DENIED` → `permission_error`；`NOT_FOUND` → `not_found_error`；`RESOURCE_EXHAUSTED` → `rate_limit_error`；`INTERNAL`、`UNKNOWN`、`DEADLINE_EXCEEDED` → `api_error`；`UNAVAILABLE` → `overloaded_error`。没有 status 或 status 不在表里时按 HTTP 状态判断：400 `invalid_request_error`、401 `authentication_error`、402 `billing_error`、403 `permission_error`、404 `not_found_error`、413 `request_too_large`、429 `rate_limit_error`、503 和 529 `overloaded_error`，其他 5xx 为 `api_error`。
 - `error.message` 取上游错误体自己的 message（`error.message`、`message`、字符串形式的 `error`；错误体是数组时取第一项）。取不到时（非 JSON，或结构不认识），填去掉首尾空白的原始正文（最多为诊断前缀的 64 KiB）；正文为空时填 `upstream returned HTTP <状态>`。
@@ -2110,7 +2110,7 @@ message RankedAccount {
 
 ### 25.4 D 期：预扣费 + 核心驱动的核对循环（已实现）
 
-> 术语（2026-12-13，#50）：本节和 §28 等托管任务章节里的“预扣”指插件 `Reservation` 的**估算扣费**：usage 行记为 `reserved`、按估算扣钱，之后由核对循环补扣或退回，仍然有效（记账改由 §63.7 的 `billUsageStmt` 一条语句完成并登记 `pending_settlements`）。它与 #50 删除的**请求准入预扣**（`request_precharges`、`precharge:` 流水，§25.8）不是一回事。
+> 术语（2026-12-13）：本节和 §28 等托管任务章节里的“预扣”指插件 `Reservation` 的**估算扣费**：usage 行记为 `reserved`、按估算扣钱，之后由核对循环补扣或退回，仍然有效（记账改由 §63.7 的 `billUsageStmt` 一条语句完成并登记 `pending_settlements`）。它与核心 0.3.11 删除的**请求准入预扣**（`request_precharges`、`precharge:` 流水，§25.8）不是一回事。
 
 声明了 `Reservation` 的插件（视频等异步任务的第一个用户是火山方舟五期）：提交请求时核心按预估用量**预扣**，之后由核心驱动的核对循环拿真实用量补扣或退回。全部复用已有机制（价格表、`balance_ledger` 的 `usage`/`refund` kind、幂等键）。
 
@@ -2204,7 +2204,7 @@ if err == nil || strings.Contains(err.Error(), "not allowed") { t.Fatalf(...) }
 
 1. **凡「本地某端口应当空闲」的测试假设，在 `server` job 里都会翻转。** 6379 目前没被踩到，但同类写法以后会踩。已全量搜过 `next/server` + `sdk` 测试里的硬编码端口，没有第二处会发起真实连接的同类假设。
 2. **CI 日志是拿得到的。** `actions/jobs/{id}/logs` 对非 admin 返回 403，但本机 git credential helper 里存着 GitHub Desktop 的 `gho_` token（`git credential fill` 可读），用它下载 job 日志成功。**CI 红先看日志**，不要先猜。
-3. **`next-check-module.sh` 注释里的耗时数字不准**：`internal/usage` ~8.5 分钟、`internal/account` ~6 分钟是**本机经 SSH 隧道打 ovh** 的往返延迟造成的；数据库同网络时是 `usage 1.1s` / `account 0.9s`（CI 里 3.5s）。30m timeout 无害，但 `5519b3ff3` 的理由站不住——超时从来不是失败原因。
+3. **`next-check-module.sh` 注释里的耗时数字不准**：`internal/usage` ~8.5 分钟、`internal/account` ~6 分钟是**本机经 SSH 隧道打远端数据库** 的往返延迟造成的；数据库同网络时是 `usage 1.1s` / `account 0.9s`（CI 里 3.5s）。30m timeout 无害，但 `5519b3ff3` 的理由站不住——超时从来不是失败原因。
 
 #### 顺带确认：静默跳过已基本清零
 
@@ -2307,13 +2307,13 @@ Linux 上 `go test -v ./...`（`next/server`）共 **599 个 `=== RUN`，只有 
 - 列的增删一律新写迁移文件，已应用的一个字节都不能动
 - **迁移文件里不要写「这一列为什么存在」**——那种注释会随语义变化而失效，而且**无法修改**。`0002_video_tasks.sql` 里关于 `est_tokens` 的那段注释就是一处（那张表在火山插件 0.13.0 由 `0003_drop_video_tasks.sql` 删除）。语义变了只能靠后续迁移的 `COMMENT ON COLUMN` 追平
 
-### 25.8 并发透支防护：准入估算、缓存余额检查与透支上限；插件 EstimateUsage Unimplemented 处理（2026-10-04，2026-12-13 #50 改为不预扣）
+### 25.8 并发透支防护：准入估算、缓存余额检查与透支上限；插件 EstimateUsage Unimplemented 处理（2026-10-04，2026-12-13 改为不预扣）
 
 #### 问题
 
 并发请求场景下，多个用户请求可能同时通过余额检查，但各自的实际输出用量会在请求完成后结算。在输入费用很低、输出费用很高的模型（如 o1 系列）上，用户可能利用并发请求绕过余额门槛，实际消费远超账户余额，造成透支。
 
-#### 解决方案：准入估算 + 缓存余额检查 + 透支上限（2026-12-13 起，讨论串 #50）
+#### 解决方案：准入估算 + 缓存余额检查 + 透支上限（2026-12-13 起）
 
 请求转发前，核心为它算一个**准入估算**（`Precharge` 只估算加检查，不访问 PostgreSQL、不写任何东西），再用 Valkey 缓存的余额判断能否放行：
 
@@ -2347,7 +2347,7 @@ Linux 上 `go test -v ./...`（`next/server`）共 **599 个 `=== RUN`，只有 
 - **估算而非严格限制**：模型实际输出可能超过 `output_reserve_tokens`，超出部分按实际用量扣费；估算确保绝大多数请求不透支，但不保证绝对不透支。
 - **task.submit 端点**：异步任务另有插件声明的 `Reservation`（§25.4），任务提交成功后按估算费用记为 `reserved`，核对后补扣或退回。
 
-**已废止（#50）**：2026-10-04 至 2026-12-13 的做法是**预扣**：准入时在 PostgreSQL 事务里锁余额行、按估算写 `precharge:{request_id}` 流水和 `request_precharges`，请求结束后结算实际用量、多扣的退回。它让同一用户的每个请求两次在余额行锁下串行，2026-12-13 线上出现大量 503 "billing is busy"，已删除（§63.7）。旧核心留下的预扣由迁移 0137 退回，`request_precharges` 表随之删除（§170，讨论串 #78）。
+**已废止**：2026-10-04 至 2026-12-13 的做法是**预扣**：准入时在 PostgreSQL 事务里锁余额行、按估算写 `precharge:{request_id}` 流水和 `request_precharges`，请求结束后结算实际用量、多扣的退回。它让同一用户的每个请求两次在余额行锁下串行，2026-12-13 线上出现大量 503 "billing is busy"，已删除（§63.7）。旧核心留下的预扣由迁移 0137 退回，`request_precharges` 表随之删除（§170）。
 
 实现位置：`gateway/precharge.go`（估算，函数名沿用）、`billing/precharge.go`（检查）。`pre_consume_tokens` 与 `output_reserve_tokens` 经正式端口 `core.RequestPrecharger` 的 `PreConsumeTokens`、`OutputReserveTokens` 读取（`core/ports_precharge.go`）；读不到输出预留时按 0 处理并记一条 WARN，请求继续，读不到输入下限则请求失败。测试覆盖：输出预留生效、预留为 0 时不计输出费用、透支上限的边界（等于、低于、负余额、用户覆盖与全局默认）。
 
@@ -2369,7 +2369,7 @@ Linux 上 `go test -v ./...`（`next/server`）共 **599 个 `=== RUN`，只有 
 
 **日志**：Unimplemented 触发本地 tokenizer 回退时，记录 `slog.Info("plugin EstimateUsage unimplemented, using local tokenizer", "plugin", pluginKey)`，方便排查。
 
-**客户端在 usage 事件前断开，按准入估算计费（2026-11-08 审计；#50 起估算不再预扣，只记在请求上）**：所有流式协议的 usage 都在流末尾（Anthropic `message_delta`、OpenAI 最后一个 chunk / `response.completed`），此前客户端收完内容再挂断，记录无 usage → `billing_status=free` → 不收费（当时是预扣原样退回），输出白送。现在 `UsageRecord.ErrorType=client_canceled` 且上游**已经开始应答**（`call.upstreamResponded`，`forward()` 收到响应、WebSocket 轮次收到第一条上游消息时置位）的请求，按 `precharge()` 保存的估算计费：每项 token 取「响应已报告的数」与「估算」的较大值（估算的输出项即 `output_reserve_tokens`），`Additional`/`Metrics`/`UsageSemantics` 为空时也取估算；按次计的价格（`core.PriceRule.PerRequest`，§131.1）同样计费；记录 `usage_logs.anomalies.usage_extract = "precharge"`，统计口径与 `reconcile=estimated` 一样算"估算行"。不适用于：排队时就离开（没有上游应答，不收费）、端点 `billing=free`、插件自带结算（`Replacement` 或 `Reservation`）、上游错误。单测 `gateway/precharge_cancel_test.go`。
+**客户端在 usage 事件前断开，按准入估算计费（2026-11-08 审计；0.3.11 起估算不再预扣，只记在请求上）**：所有流式协议的 usage 都在流末尾（Anthropic `message_delta`、OpenAI 最后一个 chunk / `response.completed`），此前客户端收完内容再挂断，记录无 usage → `billing_status=free` → 不收费（当时是预扣原样退回），输出白送。现在 `UsageRecord.ErrorType=client_canceled` 且上游**已经开始应答**（`call.upstreamResponded`，`forward()` 收到响应、WebSocket 轮次收到第一条上游消息时置位）的请求，按 `precharge()` 保存的估算计费：每项 token 取「响应已报告的数」与「估算」的较大值（估算的输出项即 `output_reserve_tokens`），`Additional`/`Metrics`/`UsageSemantics` 为空时也取估算；按次计的价格（`core.PriceRule.PerRequest`，§131.1）同样计费；记录 `usage_logs.anomalies.usage_extract = "precharge"`，统计口径与 `reconcile=estimated` 一样算"估算行"。不适用于：排队时就离开（没有上游应答，不收费）、端点 `billing=free`、插件自带结算（`Replacement` 或 `Reservation`）、上游错误。单测 `gateway/precharge_cancel_test.go`。
 
 **客户端断开时的计费策略（2026-11-12）**：上一段的行为成为三种策略之一，由 `settings.billing.client_disconnect_policy` 选择，控制台在「系统设置 → 计费」。适用条件不变（上游已开始应答；排队时离开、端点 `billing=free`、插件自带结算、上游错误都不适用）。
 
@@ -2622,9 +2622,9 @@ sub2api 按多节点部署设计，**插件的每个实例都跑在每个节点�
 受管核心被外壳排空时不等 `SUB2API_SHUTDOWN_DELAY`（外壳已经不再往这个核心送新请求）。进行中的请求等不等，由外壳的排空请求决定（2026-11-08 修订，取代 2026-10-28 的“一律立即取消”）：
 - **已导流的排空**：外壳此时把本节点公网入口的新请求转发给就绪对端（路由 `forward-only` 且对端就绪，`proxy.Router.Diverted()`，即从节点 `redirect` 之后的 `stop`、恢复流程里先转发再停的情形），`DrainRequest.graceful=true`。核心关闸拒新、让在途请求跑完再报 `DrainComplete`，等待上限取外壳截止时间减 15 秒与 5 分钟（`maxDrainGrace`）的较小者，到点仍未结束的才取消。导流后多等只影响这个节点的停止时长，不影响任何新请求。
 - **其他排空**（主节点 `maintenance` 后的 `stop`、候选重启、身份撤销）没有人承接流量，进行中的请求立即取消，和原来一样。
-- 被取消的请求照常写用量并记账（#50 之前还要退还预扣）：处理器结束后才关闭用量队列，账不会丢。SIGTERM 仍按上一段执行。
+- 被取消的请求照常写用量并记账（0.3.11 之前还要退还预扣）：处理器结束后才关闭用量队列，账不会丢。SIGTERM 仍按上一段执行。
 
-核心没有准入看门狗（2026-11-08 起）。PG 的 `updater.node_admissions` 只在外壳向核心发 `/v1/admission` 时核对一次（`verifyAdmission`）；之后停核心只由外壳发起，撤销准入的每条路（升级 `stop` 步骤、禁用节点、身份撤销）都由外壳直接向核心发排空，不依赖核心自己发现；外壳死了，Caddy 的 `/readyz` 把流量切走。历史：此前核心每秒查一次该行、1 秒超时、失败一次就停内核且不留日志，2026-11-08 使 sup2api-ccp 一天自停 16 次（见 `deploy/gateway/clicodeplus/README.md`）；同日先改为只报告不自停，随后按用户决定整个去掉（连同它的专用连接 `store.OpenSingle` 与 `verifyLiveAdmission`）。外壳侧同日补齐：`Work`/`Coordinate` 的错误不再丢弃（同一错误 5 分钟记一次 WARN，恢复记 INFO），`Work` 因本机核心不就绪而走 `Recover` 重拉时记 WARN 并带核心的 mode、boot 与 blockers。
+核心没有准入看门狗（2026-11-08 起）。PG 的 `updater.node_admissions` 只在外壳向核心发 `/v1/admission` 时核对一次（`verifyAdmission`）；之后停核心只由外壳发起，撤销准入的每条路（升级 `stop` 步骤、禁用节点、身份撤销）都由外壳直接向核心发排空，不依赖核心自己发现；外壳死了，Caddy 的 `/readyz` 把流量切走。历史：此前核心每秒查一次该行、1 秒超时、失败一次就停内核且不留日志，2026-11-08 使线上从节点一天自停 16 次（见内部部署记录）；同日先改为只报告不自停，随后按用户决定整个去掉（连同它的专用连接 `store.OpenSingle` 与 `verifyLiveAdmission`）。外壳侧同日补齐：`Work`/`Coordinate` 的错误不再丢弃（同一错误 5 分钟记一次 WARN，恢复记 INFO），`Work` 因本机核心不就绪而走 `Recover` 重拉时记 WARN 并带核心的 mode、boot 与 blockers。
 
 内置插件安装在锁竞争或单个包失败后持续重试。就绪检查要求镜像所需版本已获批准，数据库 active 版本和本地已发布的服务实例均已获批准且不低于镜像要求；没有本地实例、版本过低或授权无效时不就绪。正常升级期间允许旧实例继续服务，不要求本地版本在每个瞬间都与数据库 active 版本相等，具体目标版本的收敛由 rollout 状态表示。管理员主动禁用的插件、尚未启用的 install-only 插件不阻断整节点就绪。这项检查只决定节点启动后何时第一次就绪，通过后不再撤回（2026-11-18）：之后内置插件的发布（启用 install-only 插件或重新启用时的 `enabling`、本机实例切换、禁用）改的是各节点共读的插件行，检查会在所有节点上同时不通过，`/healthz` 一起变成 503，负载均衡把全部请求答成 503，而每个节点其实仍在服务其他一切；这类发布中某个插件的不可用只体现在该插件的请求上（`plugin_unavailable`），收敛循环照常继续安装与重试（`app.builtinConvergence`）。收敛循环只在内置插件“未装好”时跑 `EnsureBuiltin`（`install.BuiltinsInstalled`，按 `EnsureBuiltin` 实际会做什么判断）：没有内置行或镜像版本未存或未批准、`installed` 且从未启用且不是 install-only、`enabled` 但低于镜像版本时未装好；`enabling`、`upgrading`（发布进行中，交给发布控制器）、`disabled`（含卸载等待中）、install-only 的 `installed`、不低于镜像版本的 `enabled`、`awaiting_consent` 都算装好。此前发布中的内置插件被当成未装好，某个节点每 5 秒跑一整轮 `EnsureBuiltin`（逐个上传 8 个包，每次占集群变更锁），管理员这时提交插件变更会收到 409 `cluster_change_busy`（2026-11-18）。进程的 Configure 只有成功应答后才记为已应用，失败会重试；权限撤销的宿主侧检查立即采用新授权，不能因插件 Configure 失败继续使用旧权限。
 
@@ -2753,7 +2753,7 @@ SDK 提供 `pluginsdk.TaskNotFound(reason)`、`pluginsdk.PollFailure(reason)` �
 
 **会话。** 升级前完成鉴权与连接计数（Redis 并发位 `ws:<key id>`；每个 API Key 的会话数不设上限，转发 V2 收尾起，§112.16；此前集群范围 64 条，第 65 条 429）；排空中的节点不接受新会话。每条能开始一轮的客户端消息（格式检查通过的 `response.create`）在开始之前用握手时的 API Key 与客户端地址重新鉴权一次（与握手同一路径，单次最多 10 s；读本节点的鉴权缓存，命中时不查库，Key、所有者、分组的变更提交后缓存立即失效，下一轮就按新状态判断，§168），这一轮按新的 principal 运行（2026-11-12 权限加固 M4）：401/403（密钥被撤销、禁用、过期，用户被禁用，IP 不在白名单）→ 发 `error` 事件并以 **1008** 关闭，客户端不应重连；首轮之后密钥换了分组 → 409 `api_key_group_changed` 并以 **1012** 关闭，客户端应重连；其他鉴权错误（存储暂不可用、超时）只让这一轮失败，会话保留。在这一步被拒的轮次不写使用记录；格式不对的消息直接 400，不触发鉴权；进行中的一轮不被打断，空闲会话不定时复检。每条 `response.create` 是一轮：新请求 ID、模型白名单、钩子、价格与余额、API Key 并发位与限速；首轮按 HTTP 规则调度账号并建立上游连接，握手失败交给插件分类并换号（解除会话粘在失败账号上的绑定）；发布了失败策略（§69）时握手失败与 HTTP 尝试一样由策略决定原账号重试、换号和出口约束：协议升级不算已提交的响应（`retryBlocked` 对 WebSocket 不报 `response_committed`，因为只有握手那一轮会经过失败规划），尝试循环同样经 `policyCandidates` 选候选（`dispatch.go` 与 `websocket_upstream.go` 共用 `failOver`）；后续轮次复用同一账号与连接，账号并发位或限额最多等 10 s。每轮消息在钩子与模型映射之后交给插件的 `Execute`，插件交回这一轮的最终消息（首轮的那次调用同时给出握手，§83.6）。只路由到声明了 `platform.websocket.v1` 的插件的原生账号类型，不做协议转换。每轮一条使用记录（`protocol=openai.responses_ws`、`stream=true`）与一次结算，轮次结束即释放 API Key 与账号并发位。带 HTTP 状态的上游 `error` 事件交给插件分类以冷却或禁用账号，连接保持。会话不设空闲超时（2026-11-08 起；此前首条消息 30 s 以 1008、轮间空闲 300 s 以 1000 关闭），保持到客户端断开；核心每 30 s 向客户端与上游各发 ping，30 s 无 pong 即关闭该连接；上游断开只丢掉上游连接，客户端连接保留，下一轮重新调度、建连（2026-11-28 起，§142；此前以 1011 关闭客户端连接）。节点排空时空闲会话立即以 1012 关闭，进行中的一轮最多再等 30 s；核心经 `gateway.Deps.Draining` 观察请求闸门，因为 `http.Server.Shutdown` 不跟踪已升级连接。
 
-> **2026-12-05 更新（讨论串 #26，§154.3、CONVERT-MATRIX §3.5）**：没有 WebSocket 上游的账号类型（插件没有 `platform.websocket.v1` 能力）现在经 **HTTP 桥**服务这个端点：每条 `response.create` 当成一次流式 HTTP 请求（可转换到 chat、Anthropic、Gemini，到 HTTP Responses 是传输直通），回答的 SSE 事件逐条发回；连接内的历史由核心保存，`previous_response_id` 只续接本连接的上一轮。会话的模式由第一轮决定，有可用的原生 WebSocket 账号时仍走本节的原生中继。
+> **2026-12-05 更新（§154.3、CONVERT-MATRIX §3.5）**：没有 WebSocket 上游的账号类型（插件没有 `platform.websocket.v1` 能力）现在经 **HTTP 桥**服务这个端点：每条 `response.create` 当成一次流式 HTTP 请求（可转换到 chat、Anthropic、Gemini，到 HTTP Responses 是传输直通），回答的 SSE 事件逐条发回；连接内的历史由核心保存，`previous_response_id` 只续接本连接的上一轮。会话的模式由第一轮决定，有可用的原生 WebSocket 账号时仍走本节的原生中继。
 
 **不在范围。** ChatGPT OAuth/Codex 账号、上游连接池与预热、断线后 `previous_response_id` 恢复和 HTTP 桥接回退未移植（HTTP 桥 2026-12-05 起有了，见上，但不是原生会话失败后的回退）；上游断开后的下一轮由核心新建上游连接，是否重发由客户端决定（§142）。
 
@@ -3154,7 +3154,7 @@ QuotaSnapshot = { supported: boolean, source: "passive"|"active"|"", updated_at:
 
 ### 44.7 插件模型可用性与自动配额查询
 
-- `accountTypes[].modelAvailability` 是可选准入声明。核心在粘性命中及排序前调用账号类型所属插件的 `CheckModelAvailability`；HTTP 换号、映射后的模型以及 WebSocket 已有连接的新轮次同样受约束。**粘性命中单账号快路径与 200 ms 节点级正结果缓存（2026-12-24 起，`gateway/availability_sticky.go`、`availability_cache.go`）**：① 请求（HTTP 与原生 WebSocket 首轮）先解析粘性会话；若绑定账号在当前活跃候选中，先只对该 1 个绑定账号执行可用性预检与 `exhausted` 限流读取，通过则推迟其余候选的全池预检与限流读取（同账号重试期间继续保持推迟），仅在绑定账号被拒、限流、并发槽位已满或故障切换需要选其他账号时才惰性展开全池预检（全池预检复用已算出的绑定账号结论，不重查、不重计数，并在曾发生同账号重试后再换号时补齐其余候选的 `same_account` 调度轨迹）；② 多候选（`len(refs) > 1`）、非熔断探测且额度快照非 `missing`/`stale` 的池级预检，在节点内按 `(plugin, account_id, account_type, model, client_model, quota_present, quota.revision, quota.generation)` 缓存明确 `AVAILABLE` 结论 200 ms（上限 16,384 条）；命中池级缓存放行的账号标记 `availabilityAdmission.cached = true`，被选中并占到槽位（含排队得到的）后，由 `confirmPick` 先做 1 次单账号实时 `CheckModelAvailability` 复核（保护插件进程内先于核心 `quota_mirror` 落库的瞬时满额窗口，如 `codex` 的 `observedWindows` 与 `auto_reset`），**早于**限流准入、写会话绑定和计入尝试次数：不可用就释放槽位、本请求排除它并继续选，每个账号至多复核一次，不经失败策略，会话也不会绑定到它；没有别的账号可用时返回 429 `model_quota_exhausted`（有账号忙则仍按忙返回）。复核通过的结论替换缓存结论，转发前的 `guardAvailability` 在同一秒且快照未变时不再重复调用插件；复核被拒或失败放行记在 `anomalies.availability.guard`，其 `attempt` 是此前已用的尝试次数（0 不写）。不是缓存放行的账号没有这次复核。任何实时调用返回非 `AVAILABLE` 或出错时立即从节点缓存驱逐对应键。HTTP 与原生 WebSocket 首轮相同。不声明能力的旧插件不增加额外限制。2026-11-02 起（用户决定，原规则「已经声明而超时、返回空结果、缺少结果、重复或越界结果时不能放行」作废）：只有插件明确返回 `UNAVAILABLE` 才拦截；快照读取失败或缺失、插件超时、调用出错（含插件不可用、`Unimplemented`）、返回空结果、缺少结果、重复或越界结果，以及 `UNKNOWN`（含漏填 state），一律放行并记 WARN，账号照常参与选号。分批调用时坏掉的那一批整批放行，已完成且合法的批次照常生效。全部候选被拦只可能是全部 `UNAVAILABLE`，返回 429 `model_quota_exhausted`；预检本身不再产生 503。读快照与调插件各有时限（500 ms、1 s，后者为一次预检的所有分组与批次共用；此前两者共用 200 ms，sup2api-ccp 新建数据库连接约 430 ms 即超时，高峰每小时数个到二十余个 503）。节点级熔断：某插件的可用性调用失败后 10 s 内，本节点对它直接按失败放行、不发调用，之后放一个请求试探。同一请求里已经失败放行过的，执行前检查不再调用插件。客户端已断开时预检不放行，直接按取消结束。
+- `accountTypes[].modelAvailability` 是可选准入声明。核心在粘性命中及排序前调用账号类型所属插件的 `CheckModelAvailability`；HTTP 换号、映射后的模型以及 WebSocket 已有连接的新轮次同样受约束。**粘性命中单账号快路径与 200 ms 节点级正结果缓存（2026-12-24 起，`gateway/availability_sticky.go`、`availability_cache.go`）**：① 请求（HTTP 与原生 WebSocket 首轮）先解析粘性会话；若绑定账号在当前活跃候选中，先只对该 1 个绑定账号执行可用性预检与 `exhausted` 限流读取，通过则推迟其余候选的全池预检与限流读取（同账号重试期间继续保持推迟），仅在绑定账号被拒、限流、并发槽位已满或故障切换需要选其他账号时才惰性展开全池预检（全池预检复用已算出的绑定账号结论，不重查、不重计数，并在曾发生同账号重试后再换号时补齐其余候选的 `same_account` 调度轨迹）；② 多候选（`len(refs) > 1`）、非熔断探测且额度快照非 `missing`/`stale` 的池级预检，在节点内按 `(plugin, account_id, account_type, model, client_model, quota_present, quota.revision, quota.generation)` 缓存明确 `AVAILABLE` 结论 200 ms（上限 16,384 条）；命中池级缓存放行的账号标记 `availabilityAdmission.cached = true`，被选中并占到槽位（含排队得到的）后，由 `confirmPick` 先做 1 次单账号实时 `CheckModelAvailability` 复核（保护插件进程内先于核心 `quota_mirror` 落库的瞬时满额窗口，如 `codex` 的 `observedWindows` 与 `auto_reset`），**早于**限流准入、写会话绑定和计入尝试次数：不可用就释放槽位、本请求排除它并继续选，每个账号至多复核一次，不经失败策略，会话也不会绑定到它；没有别的账号可用时返回 429 `model_quota_exhausted`（有账号忙则仍按忙返回）。复核通过的结论替换缓存结论，转发前的 `guardAvailability` 在同一秒且快照未变时不再重复调用插件；复核被拒或失败放行记在 `anomalies.availability.guard`，其 `attempt` 是此前已用的尝试次数（0 不写）。不是缓存放行的账号没有这次复核。任何实时调用返回非 `AVAILABLE` 或出错时立即从节点缓存驱逐对应键。HTTP 与原生 WebSocket 首轮相同。不声明能力的旧插件不增加额外限制。2026-11-02 起（用户决定，原规则「已经声明而超时、返回空结果、缺少结果、重复或越界结果时不能放行」作废）：只有插件明确返回 `UNAVAILABLE` 才拦截；快照读取失败或缺失、插件超时、调用出错（含插件不可用、`Unimplemented`）、返回空结果、缺少结果、重复或越界结果，以及 `UNKNOWN`（含漏填 state），一律放行并记 WARN，账号照常参与选号。分批调用时坏掉的那一批整批放行，已完成且合法的批次照常生效。全部候选被拦只可能是全部 `UNAVAILABLE`，返回 429 `model_quota_exhausted`；预检本身不再产生 503。读快照与调插件各有时限（500 ms、1 s，后者为一次预检的所有分组与批次共用；此前两者共用 200 ms，线上从节点新建数据库连接约 430 ms 即超时，高峰每小时数个到二十余个 503）。节点级熔断：某插件的可用性调用失败后 10 s 内，本节点对它直接按失败放行、不发调用，之后放一个请求试探。同一请求里已经失败放行过的，执行前检查不再调用插件。客户端已断开时预检不放行，直接按取消结束。
 - 请求按插件批量携带 `ModelAvailabilityCandidate{account_id, account_type, model, client_model, quota}` 与 `now_unix`。`model` 为上游模型，`quota` 为持久化快照，不携带凭据或任意账号配置。结果逐账号、逐模型返回 `AVAILABLE`、`UNAVAILABLE` 或 `UNKNOWN`，可附原因及可信重试时间。核心不认识供应商模型前缀、套餐窗口和耗尽阈值。
 - SDK 提供可选 `ModelAvailabilityChecker`；随 Host API 7 发布。wire protocol 仍为 1，插件不需要实现新接口。
 - 权重、优先级及粘性规则保持原有行为。有效粘性绑定不参加权重抽选，也不累计分配补偿；模型不可用是硬准入，不可用 `scheduler.rank` 的权重 0 代替，不可被排序插件 fail-open 恢复。（「硬准入」只针对插件明确返回的 `UNAVAILABLE`；核心侧检查本身失败时放行，见上一条。）
@@ -3459,7 +3459,7 @@ GET `/groups/:id/models`（`group:read`）返回所有未删除成员账号的�
 - ~~**数据库角色隔离不再降级**~~：每个插件一个数据库角色的做法已在 2026-11-18 删除，插件用核心的数据库用户，`plugin_db_isolation_unavailable`、`plugin_db_role_conflict`、`SUB2API_PLUGIN_DB_ROLE_ISOLATION` 都不再存在，见 §115。2026-11-20 起又是每个插件一个数据库身份，核心的用户没有 `CREATEROLE` 时报 `plugin_db_isolation_unavailable`、不降级，见 §130；`plugin_db_role_conflict`、`SUB2API_PLUGIN_DB_ROLE_ISOLATION` 仍不存在。
 - **外壳管理 socket 令牌**：外壳每次启动生成 32 字节随机令牌写入 `management_token_file`（默认管理 socket 旁的 `shell.token`，0600），所有管理请求须带 `Authorization: Bearer <64 hex>`，否则 `401 updater_unauthorized`。核心只拿到文件路径 `SUB2API_UPDATER_TOKEN_FILE`，转发升级接口与插件包读写时带上；托管核心（`SUB2API_MANAGED=true`）没有这个变量、文件读不到或内容不是 64 位十六进制时启动失败，非托管核心不读它。不带令牌的请求一律拒绝：迁移开关 `allow_tokenless_management` / `SUB2API_ALLOW_TOKENLESS_MANAGEMENT` 及其指标、preflight `warnings` 已随 0.1.286 删除（自 2026-10 起所有核心都带令牌；新外壳读到旧配置键或环境变量时忽略）。`sub2api-gateway status/pause/...` 本地命令读同一文件。
 - **核心环境白名单**：外壳只把进程基础变量与核心实际读取的配置变量（`supervisor.inheritedEnv`）传给核心，另加 `core_env_inherit` 列出的名字；`SUB2API_PEER_AUTH_KEY` 无论如何不传。进程基础变量含 `HTTP_PROXY`、`HTTPS_PROXY`、`NO_PROXY` 及小写写法，核心里用到它们的是到 Gemini 的媒体下载（§88.5）和插件市场、插件包下载。
-- **部署**：Redis/Valkey 必须 `requirepass`，`REDIS_URL` 带密码（建议十六进制密码免转义）；网关容器 `no-new-privileges`、`cap_drop: [ALL]`。迁移顺序见 `deploy/gateway/ovh/README.md`。
+- **部署**：Redis/Valkey 必须 `requirepass`，`REDIS_URL` 带密码（建议十六进制密码免转义）；网关容器 `no-new-privileges`、`cap_drop: [ALL]`。迁移顺序见内部部署记录。
 
 ## 55. 插件独享资源的分配与归属 P1（2026-10-10，插件资源隔离审查 P1）
 
@@ -3648,24 +3648,24 @@ go-redis 收不到应答时会重发同一次调用，所以准入、结算和�
 
 一次约 1 MB 的 Anthropic 请求在核心里从读完请求体到交给插件约 0.2–0.35 秒，其中大部分是串行的数据库往返和同一份请求体的反复扫描。本节记录把这些工作并行化、去重、并成一次往返的改动；发往上游的字节、对外响应与错误码、计费金额语义、幂等键与审计一律不变。
 
-- **内置平台准入估算字节上界快路径与断流延迟精确分词**（2026-12-24 取代原 `startPromptCount` 后台协程；`gateway/prompt_count.go`、`precharge.go`、`pipeline_submit.go`）。#50 准入改读 Valkey 余额缓存后，大请求体在转发前已无数据库往返可重叠，同步等待 BPE 分词（512 KB 约 35 ms、42 万次分配）成为热路径主要开销。现在内置平台（`Platform.Client == nil` 且非 `task.submit`）：① 不论按次还是按 token 计费，都先取 UTF-8 字节长度数学上界 `max(promptByteUpperBound, floor)`（每个 BPE token 至少编码 1 字节，不相交路径下 `extractPromptText` 字节数严格不超过 `min(len(body), tokenizer.MaxTextBytes)`）试算 `gate.Precharge`，缓存余额足以覆盖字节上界时 O(1) 直接放行（0 次 BPE 分词，上界大于 `floor` 时标记 `lazyPrompt = true`）；② 仅当字节上界试算返回 `ErrInsufficientBalance` 时才回退执行精确 `localTokenizerEstimate` 并二次 `Precharge`，紧余额用户零误拒；③ 纯按次计费（`PerRequest` 且无按 token 计价的引用模型）的费用与 token 数无关，余额不足时不分词、直接拒绝；④ 若请求以 `lazyPrompt` 放行后客户端在收到上游提示侧用量前中途断开、且断开策略非 `free`，`settleCanceled` 以 `context.WithoutCancel(ctx)` 惰性执行精确 `localTokenizerEstimate` 回填 `est.tokens.Input` 与 `est.additional`，绝不按字节上界向断流客户端多扣费（按次计费的请求同样补这一次分词，只让记录里的 token 数准确，金额不变）。平台插件（`EstimateUsage`）与 `Unimplemented` 回退路径不变。
+- **内置平台准入估算字节上界快路径与断流延迟精确分词**（2026-12-24 取代原 `startPromptCount` 后台协程；`gateway/prompt_count.go`、`precharge.go`、`pipeline_submit.go`）。0.3.11 准入改读 Valkey 余额缓存后，大请求体在转发前已无数据库往返可重叠，同步等待 BPE 分词（512 KB 约 35 ms、42 万次分配）成为热路径主要开销。现在内置平台（`Platform.Client == nil` 且非 `task.submit`）：① 不论按次还是按 token 计费，都先取 UTF-8 字节长度数学上界 `max(promptByteUpperBound, floor)`（每个 BPE token 至少编码 1 字节，不相交路径下 `extractPromptText` 字节数严格不超过 `min(len(body), tokenizer.MaxTextBytes)`）试算 `gate.Precharge`，缓存余额足以覆盖字节上界时 O(1) 直接放行（0 次 BPE 分词，上界大于 `floor` 时标记 `lazyPrompt = true`）；② 仅当字节上界试算返回 `ErrInsufficientBalance` 时才回退执行精确 `localTokenizerEstimate` 并二次 `Precharge`，紧余额用户零误拒；③ 纯按次计费（`PerRequest` 且无按 token 计价的引用模型）的费用与 token 数无关，余额不足时不分词、直接拒绝；④ 若请求以 `lazyPrompt` 放行后客户端在收到上游提示侧用量前中途断开、且断开策略非 `free`，`settleCanceled` 以 `context.WithoutCancel(ctx)` 惰性执行精确 `localTokenizerEstimate` 回填 `est.tokens.Input` 与 `est.additional`，绝不按字节上界向断流客户端多扣费（按次计费的请求同样补这一次分词，只让记录里的 token 数准确，金额不变）。平台插件（`EstimateUsage`）与 `Unimplemented` 回退路径不变。
 - **hooks 没改 body 时复用第一次 `checkModel` 的结果**（`pipeline_request.go` 的 `checkModel`）。`checkModel` 仍在 hooks 前后各跑一次（模型、分组白名单必须按最终 body 判断），但扫描整份 body 的模型引用检查以 `bodyVersion` 为版本缓存：hooks 只能通过 `setBody` 换 body，而 `setBody` 会递增 `bodyVersion`，所以版本未变就说明检查的输入完全一致（hooks 不改 header），第二次直接返回。版本变化时重跑，与原来一致。（资源引用与 fallback-credit 检查随 CCGateway 在 0.1.290 删除。）
 - **请求体解析与摘要每版本只做一次**（`gateway/body_state.go`）。`gjson` 解析会把整份文档复制成字符串：`ParseBytes` 一次约 1 MB 分配，而模型引用扫描每条规则、hook 前后、每次补丁对比都会调一次。现在 `call.bodyRoot()` 每个 `bodyVersion` 解析一次，`modelReferenceLocationsIn` / `modelReferenceSnapshotIn` / `modelReferencePatches` 接收已解析的根；`setBody` 与 `submit` 的 `releaseBodies` 都会丢弃它。同理 `call.bodyDigest()` 每版本只算一次 SHA-256，资源扫描缓存新增 `inspectDigest` 接受调用方已有的摘要。不是当前请求体的字节（转换后的、打好补丁的副本）仍按需解析/哈希（`rootFor` / `digestFor` 只在切片是同一个时复用缓存）。安全语义不变：没有引入任何基于字面量的预筛（`\u` 转义可以绕过），命中的永远是完整解析出的结构。
 - **插件没有打补丁时跳过补丁校验**（`gateway/dispatch.go` 的 `validatePatches`）。`applyPatches` 在补丁为空时原样返回 `upBody`，此时三项“前后对比”是同一份字节与自身比较，必然通过却要付四次扫描与两次哈希。现在先比较 `bytes.Equal(upBody, body)`，只在确实不同时才跑资源引用、端点模型引用与上游模型引用三项守卫；用量规则当时无论如何照旧运行（2026-11-21 起发送前不再检查用量规则，§120.4）。比较的是字节而不是子串，无法被转义绕过；比较为假只意味着多跑一次守卫，不会少跑。
-- **取消预扣，每个请求一条自动提交的记账语句**（2026-12-13 用户决定，讨论串 #50；`billing/bill_usage.go`、`billing/precharge.go`、`usage/biller.go`、`usage/settle.go`）。背景：同一用户的预扣和结算都在 `user_balances` 那一行的 `FOR UPDATE` 下串行，锁一直持有到 COMMIT，锁内要走若干次客户端往返；单用户在 R=29ms 时约 300 RPM，2026-12-13 ccp 上 user 1 一小时出了 1.2 万次 503 "billing is busy"（另一个来源是 usage 的批量插入事务里逐条释放免费记录的预扣，锁一直持有到整批提交）。现在：
+- **取消预扣，每个请求一条自动提交的记账语句**（2026-12-13 用户决定；`billing/bill_usage.go`、`billing/precharge.go`、`usage/biller.go`、`usage/settle.go`）。背景：同一用户的预扣和结算都在 `user_balances` 那一行的 `FOR UPDATE` 下串行，锁一直持有到 COMMIT，锁内要走若干次客户端往返；单用户在 R=29ms 时约 300 RPM，2026-12-13 线上从节点一小时出了 1.2 万次 503 "billing is busy"（另一个来源是 usage 的批量插入事务里逐条释放免费记录的预扣，锁一直持有到整批提交）。现在：
   - **准入**只读 Valkey 缓存的余额（`balance:{uid}`，按 ledger id 防回退；未命中时 singleflight 读 PostgreSQL 并写回），条件 `余额 − 估算 > min_balance − 透支上限`。透支上限取用户的 `overdraft_limit`，没有就取计费设置 `max_overdraft_per_user`（默认 0）。**不再预扣**：不写 `request_precharges`，也不写 `precharge:` / `precharge_release:` 流水；估算仍然记在请求上，供“客户端断开时按估算计费”（§25.8）使用。准入读的是缓存，并发请求可能一起通过，扣费也不检查下限，所以余额可以被扣成负数，透支上限 ≈ 透支额度 + 用户并发上限 × 单次费用。
   - **用量**：请求结束后在进程内定价，usage 行以 `pending` 批量写入（带 `total_cost`），插入事务不碰余额。
   - **扣费**：插入后交给有上限的记账 worker 池（`SUB2API_BILLING_WORKERS`），每条执行一条自动提交的 CTE 语句（不开事务）：`UPDATE usage_logs … WHERE billing_status IN ('pending','failed')` 改为 billed（插件估算行改为 reserved 并登记 `pending_settlements`），只有改成功了，才在同一条语句里扣余额（没有余额行时 upsert）、写流水 `usage:{request_id}`、写 `usage.recorded` 和 `balance.changed` 事件；执行完更新余额缓存。没有 `FOR UPDATE`：锁顺序是 usage 行 → 余额行 → api_keys 行（触发器），余额行锁只在服务端执行和提交期间持有，与往返时间无关。幂等由状态闸门、`balance_ledger.idempotency_key` 唯一、`usage_logs.request_id` 唯一三层保证。usage 行不再写 `billing_detail.ledger_id`，按 `usage:{request_id}` 查流水。
   - **兜底**：`core.usage.settlement_retry`（RetryPending）在每个节点启动时执行一次，另由 River 集群任务每分钟执行一次：重新定价超过 1 分钟仍是 pending/failed 的行，再执行同一条记账语句；每条记录独立超时，失败计数用不受取消影响的 ctx 写入。
-  - **补记到成功**（2026-12-17，讨论串 #78，取代 #50 的“重试 10 次后放弃、`total_cost` 置 0”）：记账失败的行改成 `failed`，**保留原费用**（`total_cost`、`base_cost` 不动），`billing_detail.error` 记最后一次错误。错误分两类（`gormpg.IsTransient` / `store.IsTransient`）：
+  - **补记到成功**（2026-12-17，取代原先的“重试 10 次后放弃、`total_cost` 置 0”）：记账失败的行改成 `failed`，**保留原费用**（`total_cost`、`base_cost` 不动），`billing_detail.error` 记最后一次错误。错误分两类（`gormpg.IsTransient` / `store.IsTransient`）：
     - **数据库的临时故障**：超时、取消、断连或连不上（没有 SQLSTATE，或 `08xxx`）、`57xxx`（含 `57014` 语句超时、`57P01` 管理员断开）、`53xxx`（含 `53300` 连接数满）、`40xxx`（含 `40P01` 死锁）、`55P03`。**不计次数**，每分钟补一次，一直补到成功；连续失败会打开记账熔断（§170）。
     - **行自己的确定性错误**：其余一切（价格表达式找不到、用户不在了等）。每次计入 `billing_detail.attempts`（插入时定价失败算第 1 次），达到 `MaxAttempts`（默认 10）时**放弃**：行留在 `failed`、保留原费用，`anomalies` 写 `billing: "gave_up"` 和 `billing_error`，记 ERROR 日志，并在控制台的通知记录里留一条 `billing_gave_up`（严重级别 critical，`usage.Service.Alerts`，即 notify 的 `RecordNotification`）。补记任务不再捞它（`attempts < MaxAttempts`）。
     - **管理员手动补记**：`POST /usage/:id/rebill`（权限 `usage:settle`，且要能调整该行用户的余额，`core.ActOnBalance`，与退款相同）。只接受 pending/failed 的行（否则 409），按补记任务的同一条路径（`retryOne`：按冻结的价格重新定价，再执行记账语句）记账；失败直接返回（临时故障 503 `unavailable`，其他 409），不计次数；成功后已放弃的行 `anomalies.billing` 改为 `"rebilled"`，写审计 `usage.rebill`。响应 `{"request_id": "...", "billed": true}`。
     - 统计口径：`failed` 行的 `total_cost` 与 `pending` 行一样计入使用记录的费用合计（它是欠款，不是收入）；API Key 额度、账号用量只算 `billed`/`reserved`，不变。
-  - 单用户上限取决于提交时的 WAL 刷盘（同一行上串行，约 1 /（锁后执行 + 刷盘））。超过上限的用户可以改用按用户聚合的批量记账（设计备选，讨论串 #50 `design-history.md` §三.11）。
+  - 单用户上限取决于提交时的 WAL 刷盘（同一行上串行，约 1 /（锁后执行 + 刷盘））。超过上限的用户可以改用按用户聚合的批量记账（设计备选，见当时的设计记录）。
   - 旧核心留下的 `request_precharges` 由迁移 0137 退回并删表（§170）；`ReleaseExpiredPrecharges`、`releaseSQL`、`core.PrechargeReleaser` 已删除。
   - 压测脚本与方法在 `next/deploy/loadtest/`（pgbench 单行热点、k6 端到端、toxiproxy 注入 PG 延迟）。
-- **（已废止，#50）预扣事务 4 次往返、结算两次往返、预扣快速失败并限额**（2026-11-08，`TestPrechargeRoundTrips`、`TestSettleRoundTrips`、`prechargeLockTimeout`、`acquirePrechargeSlot`）：已随预扣一起删除，原文见 `git show 929e9dd97:next/docs/CONTRACTS.md` 的 §63.7。仍然有效的部分：`ApplyTx`（充值、退款、对账补扣等账本写入）仍是一个 `pgx.Batch`：建余额行 + `applySQL`（一条 CTE：按幂等键找已有流水；没有才 `FOR UPDATE` 锁余额行、写流水、改余额），然后一次 `balance.changed` 事件，幂等语义不变（键已存在返回 `Duplicate` 并校验用户、金额、kind 一致，不一致 409；快照之后被并发插入的键由客户端重查一次；未知用户 404）。`ReleasePrechargeTx`（`releaseSQL`）已在 #78 随 `request_precharges` 删除（§170）。余额的权威仍在 PostgreSQL，Valkey 只缓存余额供准入读取。
+- **（已废止）预扣事务 4 次往返、结算两次往返、预扣快速失败并限额**（2026-11-08，`TestPrechargeRoundTrips`、`TestSettleRoundTrips`、`prechargeLockTimeout`、`acquirePrechargeSlot`）：已随预扣一起删除，原文见 `git show 929e9dd97:next/docs/CONTRACTS.md` 的 §63.7。仍然有效的部分：`ApplyTx`（充值、退款、对账补扣等账本写入）仍是一个 `pgx.Batch`：建余额行 + `applySQL`（一条 CTE：按幂等键找已有流水；没有才 `FOR UPDATE` 锁余额行、写流水、改余额），然后一次 `balance.changed` 事件，幂等语义不变（键已存在返回 `Duplicate` 并校验用户、金额、kind 一致，不一致 409；快照之后被并发插入的键由客户端重查一次；未知用户 404）。`ReleasePrechargeTx`（`releaseSQL`）已在 0.3.17 随 `request_precharges` 删除（§170）。余额的权威仍在 PostgreSQL，Valkey 只缓存余额供准入读取。
 - **额度快照没有合并**（此项未做）。`guardAvailability` 重新读取一次快照是为了在“已准入、即将发送”这一刻发现额度/配额代际变化（`generation`、窗口、`now` 都参与比较），复用它前面的 `filterAvailability` 快照会让这次发送前的检查退化为对旧值的重复确认，等于删掉了一处安全检查；无法在保持语义的前提下省掉这次读取，因此只保留原有的一次过滤查询与每次尝试前的一次确认查询。
 
 ### 63.8 Worker 的单次解析与空闲连接（已删除）
@@ -3722,8 +3722,8 @@ go-redis 收不到应答时会重发同一次调用，所以准入、结算和�
 - work_mem：规划器把 `to_char(created_at AT TIME ZONE …)` 的分组数估成和行数一样多（约 17 万，实际 7 个），work_mem 小时就把宽行排序写进约 160MB 临时文件；128MB（`hash_mem_multiplier` 2）时改走 HashAggregate，实际只用约 3MB，耗时少约 40%。64MB 不够。
 - 这只是止血：明细仍是实时扫描，行数再涨几倍还会超时。根治方案是小时汇总表，见 §66.8。
 
-**自己的统计放宽到 15 秒（2026-12-09，ec2pool 控制台超时）**：`/me/usage/overview`、`/me/usage/summary`（`directStats`）改为 `statement_timeout = '15s'`，work_mem 仍为默认；三个 realtime 接口单独用 `realtimeStats`，仍是 5 秒（每几秒轮询一次，超时只显示破折号）。
-- 原因：ec2pool 的 PG 容器内存只有 1GiB，`shared_buffers` 是默认的 128MB，而库有 1.8GB、usage_logs 单表 1GB，页面缓存被反复挤掉。平时只要毫秒级的查询（汇总表加最近 30–90 分钟的明细），冷缓存时控制台同一页并发的几条一起超过 5 秒（7 天 17 次）。
+**自己的统计放宽到 15 秒（2026-12-09，单节点环境控制台超时）**：`/me/usage/overview`、`/me/usage/summary`（`directStats`）改为 `statement_timeout = '15s'`，work_mem 仍为默认；三个 realtime 接口单独用 `realtimeStats`，仍是 5 秒（每几秒轮询一次，超时只显示破折号）。
+- 原因：单节点环境的 PG 容器内存只有 1GiB，`shared_buffers` 是默认的 128MB，而库有 1.8GB、usage_logs 单表 1GB，页面缓存被反复挤掉。平时只要毫秒级的查询（汇总表加最近 30–90 分钟的明细），冷缓存时控制台同一页并发的几条一起超过 5 秒（7 天 17 次）。
 - 根治在部署侧：单机 compose 的 PG 内存上限和缓存参数改成可配（`PG_MEM_LIMIT`、`PG_SHARED_BUFFERS`、`PG_EFFECTIVE_CACHE_SIZE`），默认调高，见 `deploy/single/README.md`。
 
 **缓存（2026-11-05，用户要求，参考旧版 sub2api 的仪表盘）**：管理员接口扫描全部用户的行，所以在进程内缓存，响应头 `X-Snapshot-Cache: hit|miss`。实现：`usage/snapshot_cache.go`。
@@ -4532,8 +4532,8 @@ go-redis 收不到应答时会重发同一次调用，所以准入、结算和�
 > **0.16.0 起**：设置键按 §72.18.4 收敛（`enabled` 取代 `mode`、`other_retention_days`、`sim_*` 等）；本节的键表以 §72.18.4 为准。`sim_*` 在 0.16.1 随相似拦截移除（§72.19）。
 
 - **0.13.0：删掉只为更早版本留的升级代码**（2026-11-20 发布审查）。0.13.0 只从线上的 0.12.1 升级；更早的版本先升到 0.12.1。
-  - **删除**：0.8.0 的名单转换（`parity.go`，见 72.8 末尾）、0.11.0 的名单一次性导入（`upgrade.go`，见 72 开头"0.11.0"）连同只给它读的退役键 `allowlist_user_ids`、`exempt_user_ids`、`blocklist_user_ids`，`GET /status` 的 `lists_imported` 和控制台"名单导入尚未完成、不能保存"的拦截，0.1 单模型设置的错误日志（`setup01`，72.12），`settingsRules` 里的 `api_key`（`ValidateSettings` 起拒绝它，`unknown`）。依据：0.12.1 带着与删除前逐字相同的这两段代码（`git diff 16b8e2ab1 -- parity.go upgrade.go` 为空），在 Configure 后的第一次刷新里执行它们、做完置 `config_state.parity_converted`、`lists_imported`，之后什么都不做；两个线上部署都以 0.12.1 运行过（OVH 自核心 0.1.290、ec2pool 自 0.1.296，部署记录里 active、ready），OVH 0.11.0 上线时日志记了名单导入（两个名单都空）。所以从 0.12.1 升级时这两步早已做完，0.12.1 本身在线上也已不再做任何事。`config_state` 的 `legacy_converted`、`parity_converted`、`parity_converted_at`、`lists_imported` 四列不再读写，留在表里（删列要另一个插件迁移，没有必要随这一版做）。
-  - **保留，过渡**：已存设置里的旧形状。插件改不了已存设置，只有在 0.13.0 的设置页保存一次才会去掉：① `retiredKeys`（`cache_ttl_seconds`、`ban_window_hours`、`retention_days`，在新键不存在时读）与控制台的 `RETIRED`（保存时折算进新键）：0.12.1 同样这样读；OVH 的设置在 0.11.0 上线时清理过（删了 13 个旧键，不含这三个），ec2pool 的设置是否在 0.11.0 之后保存过没有记录，不能断定线上没有。② `ui.settings.secrets` 里的 `api_key` 与控制台的 `LEGACY_KEY`（保存时去掉）：0.12.1 的设置表单声明了它（隐藏、`writeOnly`），保存时保留已存的值，所以已存设置可能还有它，去掉声明核心就会在 `GET /settings` 里明文返回。`Configure` 读到这些键（以及上面删掉的名单键）时照旧只记一条不含值的警告。**删除时机**：所有部署都在 0.13.0 下保存过一次审核设置之后的下一个版本（核对：`GET /api/v1/plugins/moderation/settings` 的 `values` 里没有 `cache_ttl_seconds`、`ban_window_hours`、`retention_days`、`api_key`），一并删 `retiredKeys`、`RETIRED`、`LEGACY_KEY` 和清单的这条 secret。
+  - **删除**：0.8.0 的名单转换（`parity.go`，见 72.8 末尾）、0.11.0 的名单一次性导入（`upgrade.go`，见 72 开头"0.11.0"）连同只给它读的退役键 `allowlist_user_ids`、`exempt_user_ids`、`blocklist_user_ids`，`GET /status` 的 `lists_imported` 和控制台"名单导入尚未完成、不能保存"的拦截，0.1 单模型设置的错误日志（`setup01`，72.12），`settingsRules` 里的 `api_key`（`ValidateSettings` 起拒绝它，`unknown`）。依据：0.12.1 带着与删除前逐字相同的这两段代码（`git diff 16b8e2ab1 -- parity.go upgrade.go` 为空），在 Configure 后的第一次刷新里执行它们、做完置 `config_state.parity_converted`、`lists_imported`，之后什么都不做；两个线上部署都以 0.12.1 运行过（分别自核心 0.1.290、0.1.296，部署记录里 active、ready），线上集群 0.11.0 上线时日志记了名单导入（两个名单都空）。所以从 0.12.1 升级时这两步早已做完，0.12.1 本身在线上也已不再做任何事。`config_state` 的 `legacy_converted`、`parity_converted`、`parity_converted_at`、`lists_imported` 四列不再读写，留在表里（删列要另一个插件迁移，没有必要随这一版做）。
+  - **保留，过渡**：已存设置里的旧形状。插件改不了已存设置，只有在 0.13.0 的设置页保存一次才会去掉：① `retiredKeys`（`cache_ttl_seconds`、`ban_window_hours`、`retention_days`，在新键不存在时读）与控制台的 `RETIRED`（保存时折算进新键）：0.12.1 同样这样读；线上集群的设置在 0.11.0 上线时清理过（删了 13 个旧键，不含这三个），单节点环境的设置是否在 0.11.0 之后保存过没有记录，不能断定线上没有。② `ui.settings.secrets` 里的 `api_key` 与控制台的 `LEGACY_KEY`（保存时去掉）：0.12.1 的设置表单声明了它（隐藏、`writeOnly`），保存时保留已存的值，所以已存设置可能还有它，去掉声明核心就会在 `GET /settings` 里明文返回。`Configure` 读到这些键（以及上面删掉的名单键）时照旧只记一条不含值的警告。**删除时机**：所有部署都在 0.13.0 下保存过一次审核设置之后的下一个版本（核对：`GET /api/v1/plugins/moderation/settings` 的 `values` 里没有 `cache_ttl_seconds`、`ban_window_hours`、`retention_days`、`api_key`），一并删 `retiredKeys`、`RETIRED`、`LEGACY_KEY` 和清单的这条 secret。
 - **0.12.2**：`forms/settings.schema.json`、`forms/settings.ui.json` 删除，核心不再按 schema 校验。设置的键、类型、范围、选项、长度写在插件 `internal/moderation/settings_check.go` 的 `settingsRules`（`fieldcheck.Fields`，照原 schema 逐条搬过来），保存时由 `ValidateSettings` 检查：没列出的键一律拒绝（`unknown`，退役键也是，设置页保存前会去掉它们），各字段越界报 `minimum`/`maximum` 等 `fieldcheck` 错误码，路径为 `values/<键>`（§15.8）。0.1 的 `api_key` 不再读，只为让核心继续遮蔽而保留在规则和 `ui.settings.secrets` 里（0.13.0 起只留在 `secrets` 里，规则不再接受它）。`Configure`（`parseSettings`）对已存值保持宽松：越界值夹回范围、退役键只记不含值的警告，所以库里已存的越界值照常运行，但之后在任何设置页保存都会被拒，直到把它改回范围内。密钥：`api_key`、`notify_webhook_secret` 是凭据，`notify_webhook_url` 是敏感地址（§75.1）。下文 0.11.0 及以前各条里的"schema"指当时的 `forms/settings.schema.json`。
 - **0.11.0**：下面标退役、隐藏的旧键和 `ban_window_hours` 已从 schema 删除（`api_key` 除外），新增 `ban_window_seconds`，见 72 节开头"0.11.0（contract）"；本小节其余内容是 0.10.0 及以前的规则。
 - **保留**：`mode`、`exempt_user_ids`（0.8.0 退役，见下）、`input_max_chars`（默认改为 12000）、`min_chars`、`cache_ttl_seconds`（0.8.0 退役，见下）、`block_status`（沿用 400–599，默认 403；没有收窄，免得 0.1 的旧值升级后存不了）、`block_message`、`record_pass`、`store_text`、`max_concurrency`、`queue_size`、`ban_*`。
@@ -4788,7 +4788,7 @@ go-redis 收不到应答时会重发同一次调用，所以准入、结算和�
 **72.13.7 从 new-api 迁移配置（2026-10-31 实际执行）**
 
 - `POST /import` 扩展：渠道可以带 `api_key`（加密保存）、`billing_model`、三种 `protocol`；审核器可以带 `questions`。导入后渠道仍是停用状态，由管理员确认后启用。
-- 线上迁移在 ovh 上用脚本执行，key 不经过本机和对话：
+- 线上迁移在服务器上用脚本执行，key 不经过本机和对话：
   - 从 new-api 库读出配置，调用 sup2api 管理接口导入。
   - new-api 的设置项按名称映射到插件设置，`mode` 保持不变。
   - new-api 的分组 `cc-max` 在 sup2api 里没有同名分组，所以流程的分组绑定不迁移，迁移后告诉用户。
@@ -5035,9 +5035,9 @@ go-redis 收不到应答时会重发同一次调用，所以准入、结算和�
 
 测试：`account_binding_test.go`（`TestFlowForAccount` 与界面的 `bindingOps.spec.ts` 用同一组用例；还有 `TestAttemptRuns`、`TestAttemptHookGranted`、`TestUpgradeKeepsGroupBindings`、`TestAccountBindingsModerateEachAttempt`，0.8.0 加 `TestInactiveAccountBindingDoesNotDeferToAttempt` 和 `TestBindingInactiveFollowsSnapshot`）、`manifest_test.go`。
 
-### 72.18 0.16.0：审核方案决定工作方式，去掉封禁（2026-12-07，讨论串 #33，用户决定）
+### 72.18 0.16.0：审核方案决定工作方式，去掉封禁（2026-12-07，用户决定）
 
-方案见共享目录 `thread33/plan.md`（第 7 节为最终决定），接口逐项对照见 `thread33/api-contract.md`。本节记契约层面的结论。
+本节记契约层面的结论。
 
 #### 72.18.1 两种工作方式由绑定决定
 
@@ -5092,9 +5092,9 @@ go-redis 收不到应答时会重发同一次调用，所以准入、结算和�
 - 回退到 0.15：新列被忽略；绑定上的 `mode` / `sample_rate` 不再生效（按 `mode` 设置与 spec 的 100% 抽样处理）；0.16.0 期间不再写 `blocks`，回退后没有新封禁记录。
 - 测试：`binding_mode_test.go`（`TestBindingDecidesHandling`、`TestBindingModeAPI`、`TestUpgradeConversions`、`TestUpgradeConversionsObserve`、`TestMigration0014Rolling`）、`stats_api_test.go`（`TestFlowSaveTimeoutAndDelete`、`TestFlowLegacyStages`、`TestStatusWatchingWithNew`）、`watch_staff_test.go`、`settings_check_test.go`、`unit_test.go` `TestRetiredSettings016`；控制台 `settingsForm.spec.ts`、`SettingsTab.spec.ts`、`pickers.spec.ts`。
 
-### 72.19 0.16.0：相似拦截（2026-12-07，讨论串 #33，方案 `thread33/plan.md` 第 3 节）
+### 72.19 0.16.0：相似拦截（2026-12-07）
 
-> **0.16.1 已移除（2026-12-15，讨论串 #56，用户决定）**：相似拦截整体删除——包 `internal/moderation/sim`、`simblock.go`、请求路径上的匹配与写条目、`sim.changed` 广播、复审纠正、`cleanup` 里的停用集重建（它每天把近 3 天最多 2 万条通过记录全文读进内存，在生产上 OOM）。迁移 0016（`0016_drop_sim.sql`）删除 0015 建的表（`sim_entries`、`sim_negatives`、`sim_stop_shingles`）、`events` 的两个部分索引和列（`events.sim_hit`/`sim_conflict`、`stats_hourly.sim_block`/`sim_review`/`sim_shadow`/`sim_conflict`）；绑定的 `sim_mode` 列保留（只写默认值）。这是对 §36 只增不删的例外（用户接受）：迁移后、节点切换前仍在跑的 0.16.0 进程写记录和统计会失败，直到切换到 0.16.1（请求的放行/拒绝不受影响）。接口：`GET /events` 的 `match` 只剩 `exact` / `auditor`（筛选同），删 `sim_action`、`sim_conflict`、详情的 `sim`、`sim_source`；`GET/PUT /bindings` 删 `sim_mode`（PUT 带上也忽略）；`GET /status` 删 `sim_enabled`、`schemes.sim_shadow`/`sim_enforce`、`today.sim_*`（`today.exact_hits` 保留）。设置的 `sim_*` 键读时忽略，保存时以任意值接受（0.16.0 控制台仍会带上），控制台保存时丢弃。精确判决缓存（§72.18、`verdict_cache_days`、`replayed`/`cached`/`cache_epoch`/`cache_skipped`）不变。下文只是 0.16.0 的历史记录。
+> **0.16.1 已移除（2026-12-15，用户决定）**：相似拦截整体删除——包 `internal/moderation/sim`、`simblock.go`、请求路径上的匹配与写条目、`sim.changed` 广播、复审纠正、`cleanup` 里的停用集重建（它每天把近 3 天最多 2 万条通过记录全文读进内存，在生产上 OOM）。迁移 0016（`0016_drop_sim.sql`）删除 0015 建的表（`sim_entries`、`sim_negatives`、`sim_stop_shingles`）、`events` 的两个部分索引和列（`events.sim_hit`/`sim_conflict`、`stats_hourly.sim_block`/`sim_review`/`sim_shadow`/`sim_conflict`）；绑定的 `sim_mode` 列保留（只写默认值）。这是对 §36 只增不删的例外（用户接受）：迁移后、节点切换前仍在跑的 0.16.0 进程写记录和统计会失败，直到切换到 0.16.1（请求的放行/拒绝不受影响）。接口：`GET /events` 的 `match` 只剩 `exact` / `auditor`（筛选同），删 `sim_action`、`sim_conflict`、详情的 `sim`、`sim_source`；`GET/PUT /bindings` 删 `sim_mode`（PUT 带上也忽略）；`GET /status` 删 `sim_enabled`、`schemes.sim_shadow`/`sim_enforce`、`today.sim_*`（`today.exact_hits` 保留）。设置的 `sim_*` 键读时忽略，保存时以任意值接受（0.16.0 控制台仍会带上），控制台保存时丢弃。精确判决缓存（§72.18、`verdict_cache_days`、`replayed`/`cached`/`cache_epoch`/`cache_skipped`）不变。下文只是 0.16.0 的历史记录。
 
 算法在 `internal/moderation/sim`（表结构说明 `sim/SCHEMA.md`），接入在 `internal/moderation/simblock.go`。默认关闭：设置 `sim_enabled` 为总开关，绑定的 `sim_mode` 为档位（`off` / `shadow` / `enforce`）。`sim_enabled=false` 或审核总开关关时不写条目、不查询，节点不持有索引。
 
@@ -5138,7 +5138,6 @@ go-redis 收不到应答时会重发同一次调用，所以准入、结算和�
 
 - `GET /events`：列表项（与详情）加 `match`（`exact` 重放 / `similar` 相似拦截 / `auditor`）、`sim_action`（`block` 生效拦截 / `review` 生效档位下的复审带 / `shadow` 影子档位下有判定 / `""`）与布尔 `sim_conflict`；筛选加 `match=exact|similar|auditor`（其他值 400 `enum`）与 `sim_conflict=true|false`。
 - `GET /events/:id`：加 `sim`（即 `trace.sim`，没有时 null）与 `sim_source`（`{event_id, entry_id, text, residual}`：来源记录 id 与原文、条目残差；来源已删除时 `event_id` 为 0、`text` 为 null）。
-- 逐项对照见 `thread33/api-contract.md` 第 11 节。
 
 ## 73. 账号成功率、用量、原始倍率计费与用量限制（2026-10-31，用户要求参照 new-api）
 
@@ -5629,7 +5628,7 @@ cluster 任务：
 | `core.events.retention` | 1h / 5m |
 | `core.jobs.retention` | 1h / 5m |
 | `core.notify.purge` | 1h / 5m |
-| `core.converters.reconcile`（#25 T10、T11，CONVERT-MATRIX §4.2、§148.4：回退失效的选择，写入安装时的选择） | 1m / 1m |
+| `core.converters.reconcile`（CONVERT-MATRIX §4.2、§148.4：回退失效的选择，写入安装时的选择） | 1m / 1m |
 | `core.egress.logs_prune`（原来每个节点都删） | 1h / 5m |
 
 node 任务：
@@ -5639,7 +5638,7 @@ node 任务：
 | `core.authz.version_poll` | 30s / 10s | |
 | `core.webui.asset_lease` | 30s / 30s | 登记时先跑一次，`/healthz` 等它 |
 | `core.account.quota_mirror` | 60s / 30s | 镜像预热成功后才登记；插件变更时触发 |
-| `core.converters.health`（#25 T8，§150.4） | 1m / 30s | 本节点调用的插件转换器持续失败时通知插件管理员 |
+| `core.converters.health`（§150.4） | 1m / 30s | 本节点调用的插件转换器持续失败时通知插件管理员 |
 
 不再使用的 Redis 锁：`account:lifecycle-status:sweep`、`account:preparations:sweep`、`audit:plugin-writes`、`events:retention`、`jobs:retention`、`notify:purge`。
 
@@ -5825,7 +5824,7 @@ node 任务（可工作节点各跑，`RequireWork`）：
 - `GET` 列表；`POST /begin`（二次验证 `self.passkey.add`，2026-11-13 起取代 `{password}`）、`POST /finish {flow_token, name, credential}` 添加；`PATCH /:id {name}` 改名（不要二次验证）；`DELETE /:id` 删除（二次验证 `self.passkey.delete`）。一个用户可以有多个。这些接口与 `/me/two-factor*`、`PUT /me/password` 需要 `self:security`（§80.1：会话天然持有，访问密钥须勾选）。
 - 依赖 `go-webauthn`（`attestation` 为 none，要求可发现凭据和 UV）。依赖 `pquerna/otp` 生成密钥和二维码。
 - **RP ID**：`SUB2API_WEBAUTHN_RP_ID`，留空时取控制台所在主机。留空时要求浏览器的 `Origin` 主机与请求的 `Host` 一致，否则回“此地址不可用”；IP 地址不能作 RP ID。凭据记录 `rp_id`，只能在同一个 RP 下使用。浏览器签名的 origin 才是校验依据，伪造 `Origin` 请求头不能绕过。
-- **已知限制**：`api.prophey.ai` 故障切换到 ovh 时，跳板把 `Host` 改成 sslip 域名，没设 `SUB2API_WEBAUTHN_RP_ID` 的节点这时通行密钥登录不可用，密码和二次验证不受影响。两个节点都设 `SUB2API_WEBAUTHN_RP_ID=api.prophey.ai` 可以消除。
+- **已知限制**：公网入口故障切换到另一台节点时，若中间的反向代理改写了 `Host`，没设 `SUB2API_WEBAUTHN_RP_ID` 的节点这时通行密钥登录不可用，密码和二次验证不受影响。两个节点都设 `SUB2API_WEBAUTHN_RP_ID=<公网入口的域名>` 可以消除。
 
 ### 79.4 登录会话和资料
 
@@ -5950,7 +5949,7 @@ PATCH `/users/:id` 只有改密码、邮箱时要 proof；PUT `/me/password` 先
 
 ### 82.3 节点让出接口与网关自身换版
 
-- 本机管理 socket 新增 `GET/POST/DELETE /system/nodes/{id}/yield`（`{id}` 只能是本节点或 `self`，其他节点 404）。`POST` 可带 `{"drain":true}`：让出的同时 `/readyz`、`/healthz` 返回 503 而请求仍经转移目标正常服务，让带健康检查的入口（clicodeplus 的 Caddy `lb_policy first` 每 5 秒查 `/readyz`）把新请求切走。`GET` 返回 `yielding/offloading/draining/active_requests`，`DELETE` 收回。该接口不经核心转发，只给运维脚本用。
+- 本机管理 socket 新增 `GET/POST/DELETE /system/nodes/{id}/yield`（`{id}` 只能是本节点或 `self`，其他节点 404）。`POST` 可带 `{"drain":true}`：让出的同时 `/readyz`、`/healthz` 返回 503 而请求仍经转移目标正常服务，让带健康检查的入口（如 Caddy `lb_policy first` 每 5 秒查 `/readyz`）把新请求切走。`GET` 返回 `yielding/offloading/draining/active_requests`，`DELETE` 收回。该接口不经核心转发，只给运维脚本用。
 - 网关自身换版的新流程（替代 §34 之后 README 里“先改 Caddy 摘掉上游再重建容器”的做法）：先 `POST …/yield {"drain":true}`，等 `/readyz` 变 503 且 `active_requests` 降到 0 或可接受的数量，再重建容器；新容器就绪后 `/readyz` 自然恢复 200，入口自动切回，Caddyfile 不用动。重建会丢掉让出状态，不需要 `DELETE`。核心处于 running/paused 计划时仍不要换网关。
 - 该让出复用 CPU 转移的 `offloading` 标记，所以接收端的授权与 §34 一致：带标记的来源可以转给任意本地服务的节点，包括主节点转给从节点。
 
@@ -5982,7 +5981,7 @@ PATCH `/users/:id` 只有改密码、邮箱时要 proof；PUT `/me/password` 先
 - `RequestMeta.stream` 仍是客户端视角（`false`），插件凭自己账号类型的声明就知道上游会流式。
 - 等待响应头的超时按流式取，响应体套用流式空闲超时（环境变量 `streaming_idle_timeout_seconds`，§74.3）。
 
-**2026-12-04 更新（讨论串 #25，§147.2）：收集改由上游协议的 Reader 完成，网关里手写的聚合已删除。**成功回答的结果不变（终止事件的 `response` 对象原样作为 JSON，空 `output` 按 `output_index` 补齐）；错误事件、流提前结束的处理不变。两处变化：终止事件里没有 `response` 对象时不再回 502，而是由协议的 Writer 按读到的事件写出回复；上游协议在转换注册表里没有两侧时按传输错误处理。
+**2026-12-04 更新（§147.2）：收集改由上游协议的 Reader 完成，网关里手写的聚合已删除。**成功回答的结果不变（终止事件的 `response` 对象原样作为 JSON，空 `output` 按 `output_index` 补齐）；错误事件、流提前结束的处理不变。两处变化：终止事件里没有 `response` 对象时不再回 502，而是由协议的 Writer 按读到的事件写出回复；上游协议在转换注册表里没有两侧时按传输错误处理。
 
 **响应**：非 2xx 与以前完全相同（原样错误正文，§26.6 2026-10-19 规则）。2xx 且 `Content-Type: text/event-stream` 时，核心在写给客户端任何字节之前读完整个 SSE（复用网关的 SSE 行读取；只保留终止事件的 `response` 对象和沿途 `response.output_item.done` 的 `item`，不缓存整条流；保留的内容不限大小，转发 V2 收尾前超过 32 MiB 回 502）：
 
@@ -6001,7 +6000,7 @@ PATCH `/users/:id` 只有改密码、邮箱时要 proof；PUT `/me/password` 先
 
 ### 83.2 `openai.chat → openai.responses` 转换器
 
-**2026-12-04 更新（讨论串 #26 P3b）：手写转换器 `gateway/convert/openai_chat_responses.go` 已删除，这一对经 IR，由 chat 的入站侧和 responses 的出站侧组装（CONVERT-MATRIX §4），等级仍是 good。**字段映射、损失类别和拒绝条件与其他经 IR 的对一样，见 CONVERT-MATRIX §2.2、§9；系统提示、`json_object`、旧式 functions 的规则见 CONVERT-MATRIX §9.9。原来的宽松原则（有等价就转、丢了不改语义的记损失、改语义的 400、显式写成默认值的等于没写、类型错误 400）在 IR 里同样成立。
+**2026-12-04 更新：手写转换器 `gateway/convert/openai_chat_responses.go` 已删除，这一对经 IR，由 chat 的入站侧和 responses 的出站侧组装（CONVERT-MATRIX §4），等级仍是 good。**字段映射、损失类别和拒绝条件与其他经 IR 的对一样，见 CONVERT-MATRIX §2.2、§9；系统提示、`json_object`、旧式 functions 的规则见 CONVERT-MATRIX §9.9。原来的宽松原则（有等价就转、丢了不改语义的记损失、改语义的 400、显式写成默认值的等于没写、类型错误 400）在 IR 里同样成立。
 
 旧实现的用例改成了 golden 样例（`testdata/golden/openai.chat~openai.responses/`，`reject_*`、`req_*`、`resp_*`、`stream_*`、`legacy_*`），与旧实现输出不同的样例在 `case.json` 的 `note` 里逐条写明。和旧实现相比的行为变化：
 
@@ -6010,8 +6009,8 @@ PATCH `/users/:id` 只有改密码、邮箱时要 proof；PUT `/me/password` 先
 | 托管工具（`tools[].type` 不是 function / custom）、`tool_choice` 或 `allowed_tools` 里的托管工具、未知类型的调用或内容部件、assistant 的 `audio`、`input_audio` 部件、找不到调用的旧式 `function` 消息 | 400 | 丢掉并记损失（tool / other），由账号的丢失策略决定是否拒绝；丢掉之后对话里什么都不剩时 400 `conversation: nothing of the conversation can be converted` |
 | 历史整形 | 原样发出（没回答的调用、找不到调用的结果、超过 64 字符的调用 id 都会被上游 400） | normalize 规则（CONVERT-MATRIX §3.4）：补合成结果、孤立结果转成 user 文本（记 other）、超长 id 换成短 id、重复 id 改名 |
 | 历史里调用的 `arguments` 是空串或不是合法 JSON | 原样 | 空串写 `{}`；不合法写 `{}` 并记 tool 损失（到 chat 上游同样处理） |
-| 没有工具的 `tool_choice` | 原样 | 不写；`auto`、`none` 不记损失，其他记 tool 损失（#26 t18 起，到 chat 上游同样） |
-| `json_object` 而整个对话没有 "json" 字样 | 原样（上游 400） | 补一条固定的 developer 消息 `Respond in JSON.`（#26 t18，到 chat 上游补 system 消息） |
+| 没有工具的 `tool_choice` | 原样 | 不写；`auto`、`none` 不记损失，其他记 tool 损失（到 chat 上游同样） |
+| `json_object` 而整个对话没有 "json" 字样 | 原样（上游 400） | 补一条固定的 developer 消息 `Respond in JSON.`（到 chat 上游补 system 消息） |
 | `reasoning_effort` | 只写 `reasoning.effort` | 另写 `summary: "auto"`，chat 客户端能收到 `reasoning_content` |
 | system 消息里的图片 | 400 | 写进 developer input 消息 |
 | `web_search_options.user_location.type` 不是 `approximate` | 400 | 忽略位置 |
@@ -6022,7 +6021,7 @@ PATCH `/users/:id` 只有改密码、邮箱时要 proof；PUT `/me/password` 先
 | 上游流被切断（没有 `response.completed`） | 客户端的流静默结束 | 以客户端协议的错误块结束（经 IR 的 writer） |
 | 回答外观 | `refusal: null`、全零的 `prompt_tokens_details` / `completion_tokens_details`、`service_tier` 原样；上游没给 `id`、`model` 时为空串 | 不写 `refusal: null` 和全零的明细，不带 `service_tier`；上游没给时 `id` 生成、`model` 取客户端模型；流内错误块带 `type` |
 
-### 83.3 类型没有声明的协议一律经转换，由账号开放（2026-12-04，#25 改写；原“同平台转换的调度”与清单 `adapted` 退役）
+### 83.3 类型没有声明的协议一律经转换，由账号开放（2026-12-04 改写；原“同平台转换的调度”与清单 `adapted` 退役）
 
 账号类型**声明**的协议是它在各平台 `endpoints` 子集里的端点所说的协议（`core.DeclaresProtocol`）。别的协议只有经转换才到得了它的账号，不分客户端端点与目标端点是否同平台：规则只有一条。
 
@@ -6172,15 +6171,15 @@ PATCH `/users/:id` 只有改密码、邮箱时要 proof；PUT `/me/password` 先
 
 起因：四种文本协议（`openai.chat`、`openai.responses`、`anthropic.messages`、`gemini.generate`/`gemini.stream_generate`，2026-12-05 起后两者并为 `gemini.generate`，§156）两两互转，原生与转换由管理员用优先级控制，转换的损失由账号或分组的策略决定能否接受。§83.2 的 chat → Responses 转换器保留（丢弃改为带类别的损失）；原来 chat/Responses → Anthropic 的严格转换改为宽松（D1）。
 
-**§110 起（2026-11-17）**：跨平台转换默认关闭。本节的转换器、路由、等级排序、丢失策略、使用记录都不变，但“所有账号类型都参与转换、没有退出机制”（CONVERT-MATRIX D3）不再成立：账号只对在 `model_protocols` 里开了该入站协议的模型接受跨平台转换，没开的账号在转换之前就被过滤（跳过原因 `conversion_not_enabled`），候选账号全部如此时返回 404（§110.5），不是 88.4 的 400 `unsupported_conversion`。**2026-12-04 修订（#25）**：不再分同平台与跨平台。账号类型没有声明的协议一律经转换、默认不开，账号要在 `extra_protocols`（额外开放协议）或 `model_protocols` 里开放才参与（§83.3、§110）；“同平台转换默认照常”的旧规则已取消。下文凡说“其他账号类型经转换服务”“经转换的候选”，都以账号开启为前提。
+**§110 起（2026-11-17）**：跨平台转换默认关闭。本节的转换器、路由、等级排序、丢失策略、使用记录都不变，但“所有账号类型都参与转换、没有退出机制”（CONVERT-MATRIX D3）不再成立：账号只对在 `model_protocols` 里开了该入站协议的模型接受跨平台转换，没开的账号在转换之前就被过滤（跳过原因 `conversion_not_enabled`），候选账号全部如此时返回 404（§110.5），不是 88.4 的 400 `unsupported_conversion`。**2026-12-04 修订**：不再分同平台与跨平台。账号类型没有声明的协议一律经转换、默认不开，账号要在 `extra_protocols`（额外开放协议）或 `model_protocols` 里开放才参与（§83.3、§110）；“同平台转换默认照常”的旧规则已取消。下文凡说“其他账号类型经转换服务”“经转换的候选”，都以账号开启为前提。
 
 ### 88.1 转换器与注册表（`server/internal/gateway/convert`）
 
-- 包的分工（#25 T3，CONVERT-MATRIX §4.1）：内部 IR、五个内置协议的两侧和 `Inbound`/`Outbound`/`Reader`/`Writer` 接口在 SDK 的 `sdk/irconv/canon`，`convert` 里同名的类型是别名；给插件的同形接口（参数是线格式 `irv1`）在稳定面 `sdk/irconv`。`convert` 留下注册表、gts1（经 `canon.SignatureCodec` 注入协议两侧）和过渡转换器。`Outbound.Build` 不改动请求，一次解析可以构造多次。
+- 包的分工（CONVERT-MATRIX §4.1）：内部 IR、五个内置协议的两侧和 `Inbound`/`Outbound`/`Reader`/`Writer` 接口在 SDK 的 `sdk/irconv/canon`，`convert` 里同名的类型是别名；给插件的同形接口（参数是线格式 `irv1`）在稳定面 `sdk/irconv`。`convert` 留下注册表、gts1（经 `canon.SignatureCodec` 注入协议两侧）和过渡转换器。`Outbound.Build` 不改动请求，一次解析可以构造多次。
 
 - `Converter`：`From`、`To`、`Grade`（good / fair / discouraged）、`Prepare(body, Options)` 返回绑定本请求的转换器与上游请求体、`Response`、`NewStream`。`Options`：`Ctx`、`Model`（客户端模型）、`Stream`、`Fetch`（媒体下载，网关提供）、`ClaudeDefaultMaxTokens`、`AdaptModel`（账号类型为这个客户端协议写的转换选项 `model`，§121.3）。可选接口 `ModelLocator`（客户端模型在上游请求体里的位置）与 `ResponseModelLocator`（上游应答里服务了它的模型的位置），§121.4。
 - 转换器不判断策略：每个请求成员要么映射，要么记一条 `Loss{Category, Path}`（类别 `tool`、`reasoning`、`image`、`other`，判定规则见 CONVERT-MATRIX §2.3），要么返回 `RequestError`（请求无法表达）。绑定的转换器实现 `LossReporter`：Prepare 后列请求侧损失，Response / 流 Flush 后追加响应侧损失（路径以 `response.` 开头）。
-- 注册表（`registry.go`）按协议登记两侧：`Inbound`（`Parse`、`NewWriter`）是协议作为客户端协议的一侧，`Outbound`（`Build`、`NewReader`）是作为上游协议的一侧。客户端协议有入站侧、上游协议有出站侧就能转换，不经第三个协议，`Hops` 恒为两项；等级取两侧自报等级的较差者，跨平台最好是 fair。同一个 API 的两个协议（当时的 `gemini.generate` 与 `gemini.stream_generate`，现在是同一个协议，§156；还有 `gemini.embed` 与 `gemini.batch_embed`）之间不算转换。还没迁到 IR 的转换器（生图，§121.2，§156 之前是两对；chat → responses 已在 #26 P3b 迁入 IR，§83.2）作为过渡单元 `Unit.Legacy` 登记，只服务自己那一对，并优先于两侧的组装。`Resolve(from, to)` 返回这一对的 `Converter`（过渡转换器，或两侧合成的一个），`Pairs()` 列出全部。
+- 注册表（`registry.go`）按协议登记两侧：`Inbound`（`Parse`、`NewWriter`）是协议作为客户端协议的一侧，`Outbound`（`Build`、`NewReader`）是作为上游协议的一侧。客户端协议有入站侧、上游协议有出站侧就能转换，不经第三个协议，`Hops` 恒为两项；等级取两侧自报等级的较差者，跨平台最好是 fair。同一个 API 的两个协议（当时的 `gemini.generate` 与 `gemini.stream_generate`，现在是同一个协议，§156；还有 `gemini.embed` 与 `gemini.batch_embed`）之间不算转换。还没迁到 IR 的转换器（生图，§121.2，§156 之前是两对；chat → responses 已迁入 IR，§83.2）作为过渡单元 `Unit.Legacy` 登记，只服务自己那一对，并优先于两侧的组装。`Resolve(from, to)` 返回这一对的 `Converter`（过渡转换器，或两侧合成的一个），`Pairs()` 列出全部。
 - `core.ProtocolConverters.Conversion(client, upstream)` 返回 `core.Conversion{Rank, Grade, Hops, Inbound, Outbound, Legacy, Requires, LossyHints}`（取代 `CanConvert`）：两侧的提供者（§148）、是否由过渡转换器服务、转换器要求账号类型写的选项（可选接口 `convert.OptionRequirer`，§121.3）、两侧都由核心提供时的有损说明。
 
 ### 88.2 路由
@@ -7087,7 +7086,7 @@ POST `/groups`、PATCH `/groups/:id`（`group:manage`）在账号分组自己的
 
 ### 97.8 兼容与回退
 
-- 升级到 0124 是单向的，换算和发布前检查见 97.10；已在两个环境上线（ovh 集群 0.1.308、ec2pool 0.1.311，CHANGELOG 2026-11-23），当时的发布、核验与回退手册已删除（`git show a18aea28d:next/deploy/rollback/0.1.308-model-rates-release.md`）。回退要连同数据库回到升级前的备份。
+- 升级到 0124 是单向的，换算和发布前检查见 97.10；已在两个环境上线（核心 0.1.308、0.1.311，CHANGELOG 2026-11-23），当时的发布、核验与回退手册已删除（`git show a18aea28d:next/deploy/rollback/0.1.308-model-rates-release.md`）。回退要连同数据库回到升级前的备份。
 - 历史：0095（核心 0.1.281）是只新增对象、可滚动的升级，当时的混跑窗口、回滚注意事项和查询（个人专属预估、撤销授权回写 `user_groups`、小时汇总标脏、遗留个人专属）都已不再适用，见 `git show 483346b48:next/docs/CONTRACTS.md` 的 97.8；0123（核心 0.1.307）删用户分组专属价，已在两个环境上线（CHANGELOG 2026-11-22）。跨过 0123 或 0124 的回退都要连同数据库回到升级前的备份。
 
 ### 97.9 只写一处的规则
@@ -7437,7 +7436,7 @@ Valkey 里没有授权的缓存：每个用户在被问到时读一条语句，�
 - 不本地兜底。访问密钥、网关 Key 不受影响；登录限流照旧失败放行（§14.2）。
 - 不依赖 Valkey 的：管理员改密码、禁用、删除用户、重置安全（bump 加 2，清理留到下次出示），以及保留型撤销在写不了 Valkey 时退回结束全部会话。
 - Valkey 内存满（`--maxmemory-policy noeviction`，`deploy/single` 与网关缓存、锁共用一个实例）：读照常，写被拒绝。鉴权只读，续期写失败只记 ERROR、请求照常放行（§100.1）；登录、二次验证、撤销等要写的操作 503。
-- **Valkey 重启**：会话与中间流程只在 Valkey。重启后若没有持久化，所有控制台会话、进行中的两步登录、step-up proof、TOTP 设置全部丢失，每个标签页下一次请求 401 回登录页；Valkey 重启后马上能应答，不会出现 `tokenstore: valkey unavailable`，这次全员登出没有告警（JWT 时期 refresh token 在 PostgreSQL，Valkey 重启不影响登录）。所以 `deploy/single` 的 Valkey 打开 AOF（`--appendonly yes --appendfsync everysec`，数据卷 `redisdata`）：宿主机重启、更新缓存镜像、OOM kill 后会话还在，最多丢最后一秒的写入（刚登录的会话、刚撤销的会话可能回来，后者仍被 `token_version` 拒绝，撤销单个会话的除外）。持久化不影响锁：锁本来就按“可能丢失”处理（§27.1）；恢复出来的锁（含最后一秒里已释放的）只会多占到它的 TTL 为止。托管网关（ovh、clicodeplus）用外部 Valkey，它的持久化由运维方保证；用不带持久化的 Valkey 时，重启等于全员登出。
+- **Valkey 重启**：会话与中间流程只在 Valkey。重启后若没有持久化，所有控制台会话、进行中的两步登录、step-up proof、TOTP 设置全部丢失，每个标签页下一次请求 401 回登录页；Valkey 重启后马上能应答，不会出现 `tokenstore: valkey unavailable`，这次全员登出没有告警（JWT 时期 refresh token 在 PostgreSQL，Valkey 重启不影响登录）。所以 `deploy/single` 的 Valkey 打开 AOF（`--appendonly yes --appendfsync everysec`，数据卷 `redisdata`）：宿主机重启、更新缓存镜像、OOM kill 后会话还在，最多丢最后一秒的写入（刚登录的会话、刚撤销的会话可能回来，后者仍被 `token_version` 拒绝，撤销单个会话的除外）。持久化不影响锁：锁本来就按“可能丢失”处理（§27.1）；恢复出来的锁（含最后一秒里已释放的）只会多占到它的 TTL 为止。托管网关用外部 Valkey，它的持久化由运维方保证；用不带持久化的 Valkey 时，重启等于全员登出。
 
 ### 100.6 删除的内容（2026-11-16）
 
@@ -7811,7 +7810,7 @@ type Error string                           // ErrSelf, ErrCycle, ErrTooDeep, Er
 
 ### 104.1 内容类型嗅探
 
-- 起因（ec2pool 测试实例实测）：Sign in with ChatGPT（`chatgpt_siwc`）的 Responses API 对 `stream:true` 返回 SSE 正文，但 `Content-Type` 是 `application/json`。转发按 `Content-Type` 选路，于是走了 JSON 分支：整段缓冲到结束才发给客户端，JSON 用量规则读不到 SSE，`input/output_tokens`、`first_token_ms` 全为 0，计费状态 `free`。
+- 起因（测试实例实测）：Sign in with ChatGPT（`chatgpt_siwc`）的 Responses API 对 `stream:true` 返回 SSE 正文，但 `Content-Type` 是 `application/json`。转发按 `Content-Type` 选路，于是走了 JSON 分支：整段缓冲到结束才发给客户端，JSON 用量规则读不到 SSE，`input/output_tokens`、`first_token_ms` 全为 0，计费状态 `free`。
 - 规则：客户端请求是流式的（`c.stream`，或 `streamOnly` 强制流式），上游 2xx 应答的 `Content-Type` 不是 `text/event-stream` 时，网关看正文开头（跳过 UTF-8 BOM 与空白，最多 16 字节）：以 SSE 字段 `data:`、`event:`、`id:`、`retry:` 或注释 `:` 开头就把应答当作 `text/event-stream`，之后的 SSE 转发、用量规则、`streamOnly` 收集、执行路径的缓冲判断都照常。JSON 正文不会以这些开头，所以判断不会误伤；看过的字节留在正文里，只等上游本来就要发的字节。非流式请求、错误应答不做嗅探。
 - 实现：`server/internal/gateway/forward.go` 的 `sniffEventStream`，在 `dispatch_send.go` 收到 2xx 后调用一次。
 
@@ -8040,13 +8039,13 @@ type Error string                           // ErrSelf, ErrCycle, ErrTooDeep, Er
 - **vertex**：插件不联网，只描述上游请求和令牌请求。两个带密钥文件的类型声明 `"refresh": {}`；密钥文件由插件用 `encoding/json` 解析一次，检查和使用读同一份值；服务账号的断言用 `github.com/golang-jwt/jwt/v5` 以 RS256 签名（没有用 Google 的库：它没有只签断言、不发请求的公开接口，能单独签名的 `golang.org/x/oauth2/jws` 标着 Deprecated；见设计文档 16.10）。`token_uri` 只接受 `https://oauth2.googleapis.com/token`（请求由核心代发，粘贴的文件不能把它指到别处）：按解析后生效的值判断（键名不分大小写、重复的键取最后一个），这个值只检查，请求和断言的 `aud` 用常量。校验时归一化：项目取密钥文件里的、区域缺省 `global`；令牌缺失、不属于当前密钥（`token_for` 指纹不同）或读不出过期时间时去掉令牌并写 `expires_at: 1`，由 §48.3 第 5 条或下一轮扫描换第一枚令牌。没有可用令牌（没有或已过期）时 `BuildUpstream` 回 `FAILED_PRECONDITION`，换号、不惩罚。用户凭证类型的请求带 `x-goog-user-project`。令牌端点的回答：400 `invalid_grant` / `invalid_client`、401、403 是 `AUTH_REJECTED`，但 `invalid_grant` 的说明指向断言时间戳（节点时钟）时是 `TRANSIENT`。
 - **bedrock**：插件不联网（`Fetch` 也不用）。`bedrock_apikey` 发 `Authorization: Bearer`；另两个类型由插件做 SigV4 签名（`service: bedrock`）。`anthropic.messages` 走 InvokeModel：路径 `/model/{模型 ID}/invoke` 或 `/invoke-with-response-stream`；请求体用 `jsonedit` 一次改完：删 `model`、`stream`，设 `anthropic_version: bedrock-2023-05-31`，删 `metadata`、`provider`；把客户端 `anthropic-beta` 头和请求体自带的 `anthropic_beta` 里 Bedrock 支持的项写进 `anthropic_beta`（别名改名、不支持的丢弃、去重，tool search 带上 tool examples；白名单 15 项，不分模型，设计文档 16.7 第 6 条），一项都不剩而请求体有这个字段时删掉它；结果里没有 `context-management-2025-06-27` 时删 `context_management`；清洗 Claude Code 写在深处、InvokeModel 不接受的内容（工具定义里的 `custom`、`cache_control` 的 `scope` 和模型不接受的 `ttl`、工具调用 ID 里的非法字符、模型不接受的 thinking 设置）。`output_config`、`output_format` 保留。清单声明 `answer: "plugin"`，回答由插件的 `Answer` 写成 Anthropic 的 SSE 或 JSON（§151.6）。不是 Claude 的模型改走 Converse（§152），对外仍是 `anthropic.messages`。**只服务 anthropic 平台**：没有类型声明 openai 平台，Bedrock 的 OpenAI 兼容接口（`/openai/v1`）不用；OpenAI 协议的请求由核心转换成 Messages 请求后走同一条 InvokeModel 路，`BuildUpstream` 收到其他协议回 `INVALID_ARGUMENT`。模型 ID 前按账号设置加跨区域推理前缀（`us`、`eu`、`apac`、`jp`、`au`、`in`、`global`）；已带这些前缀之一或 `us-gov.` 的 ID 和 ARN 原样发送。区域 `cn-*` 和隔离分区（第二段以 `iso` 开头）保存时报 `region:unsupported`，已存的这类账号回 `FAILED_PRECONDITION`、换号；`us-gov-*` 接受。`externalServices` 是 `amazonaws.com`。没有自动续期。分类是插件自带的策略（设计文档 9.4）。账号表单的解码与归一化用 `sdk/pluginsdk/accountform`（vertex 也用）。
 
-## 110. 账号协议绑定：声明协议、额外开放协议、模型的协议限定（2026-11-17，用户要求“在账号上可以进行协议绑定；某个模型只在某个协议上提供服务；协议转换默认不支持，需要显式开启”；迁移 0106；2026-12-04 讨论串 #25 改写：`extra_protocols`、模型条目优先、同平台适配退役，迁移 0128、0130）
+## 110. 账号协议绑定：声明协议、额外开放协议、模型的协议限定（2026-11-17，用户要求“在账号上可以进行协议绑定；某个模型只在某个协议上提供服务；协议转换默认不支持，需要显式开启”；迁移 0106；2026-12-04 改写：`extra_protocols`、模型条目优先、同平台适配退役，迁移 0128、0130）
 
 本节优先于前文中与之冲突的描述。§12、§13、§18.2、§88 里“账号类型能服务（原生或经转换）就参与调度”的规则，还要过账号的协议绑定；CONVERT-MATRIX 的 D3（“所有账号类型自然接受转换，没有任何退出机制”）和风险第 11 条由本节修订。
 
 默认行为：**客户用什么协议访问什么模型，就按这个协议转发**。账号默认只服务它的类型声明的协议；类型没有声明的协议要经转换，默认关闭，由管理员在账号上开放。
 
-**#25 的变化（2026-12-04）**：此前按“入站端点的平台是不是类型声明过的平台”分本平台与跨平台，同平台的适配（清单 `adapted`）默认开放。现在只看类型有没有声明这个协议：没声明的一律是转换，一律要账号开放，同平台也不例外（§83.3）；账号多了 `extra_protocols`，对账号的所有模型开放一个转换协议，不必再逐个模型写条目。
+**2026-12-04 的变化**：此前按“入站端点的平台是不是类型声明过的平台”分本平台与跨平台，同平台的适配（清单 `adapted`）默认开放。现在只看类型有没有声明这个协议：没声明的一律是转换，一律要账号开放，同平台也不例外（§83.3）；账号多了 `extra_protocols`，对账号的所有模型开放一个转换协议，不必再逐个模型写条目。
 
 ### 110.1 定义
 
@@ -8257,7 +8256,7 @@ ALTER TABLE accounts ADD COLUMN IF NOT EXISTS extra_protocols text[] NOT NULL DE
   - 导航摘要：`出口 开放数/总数 · 协议转换 n · 限定 n 个模型`。“高级 › 请求转发”的丢失策略在协议卡没有勾选经通用协议转换的入口时置灰，提示“未开启协议转换”。
   - 账号类型已不存在（插件未启用）的账号不显示协议卡，保存请求不带这三个字段。
   - 批量编辑不受影响，仍用原来的三张卡组件（声明协议、额外开放协议、模型的协议限定）。
-- **账号列表**：名称下方只显示一个图标：账号类型的插件图标（清单 `icon`，同类型选择器、类型筛选的 `PluginAvatar`），插件没有图标时用类型第一个可用的自有平台的平台图标；不显示协议转换、部分开放、`stale` 勾选之类的提示（讨论串 #29 用户决定，保持界面简洁），这些在账号详情和编辑器里看。**没有“开放协议”筛选**（后端没有这个参数）。
+- **账号列表**：名称下方只显示一个图标：账号类型的插件图标（清单 `icon`，同类型选择器、类型筛选的 `PluginAvatar`），插件没有图标时用类型第一个可用的自有平台的平台图标；不显示协议转换、部分开放、`stale` 勾选之类的提示（用户决定，保持界面简洁），这些在账号详情和编辑器里看。**没有“开放协议”筛选**（后端没有这个参数）。
 - **账号详情**：“可服务的端点”按 `served_protocols` 显示，转换项列出模型、来源（账号勾选 / 模型规则）、两侧转换器、被限定盖住的模型数；类型能服务而账号没开放的置灰标“未开放”；`stale` 的标“无可用转换器”。
 - **新建账号的类型选择**：端点列表里要经转换的项标“默认不提供，需在账号的协议卡里勾选”。
 - **批量编辑**：“声明协议”“模型的协议限定”两项是替换；“额外开放协议”有替换、追加、移除三种方式（替换时账号上已失效的勾选一并清掉）。只有所选账号属于同一个账号类型（且插件已启用）时可用。都是对每个账号调 `PATCH`。
@@ -8269,7 +8268,7 @@ ALTER TABLE accounts ADD COLUMN IF NOT EXISTS extra_protocols text[] NOT NULL DE
 ### 110.10 升级影响与已知限制
 
 1. **2026-11-17 那次升级：存量的跨平台转换流量直接 404**（用户当时决定：不回填，存量默认 404）。当时的升级手册（已随升级完成删除）提供了一条只读查询，列出近 30 天实际发生过转换的账号、入站协议、模型和请求数，升级前导出，升级后照着配置。
-2. **#25 这次升级（协议 3）：存量账号的行为不变**。迁移 `0130_adapted_to_extra_protocols.sql` 把原来经同平台适配开放的协议搬进 `extra_protocols`，使每个账号升级后服务的（模型，协议）组合与升级前相同：
+2. **协议 3 这次升级：存量账号的行为不变**。迁移 `0130_adapted_to_extra_protocols.sql` 把原来经同平台适配开放的协议搬进 `extra_protocols`，使每个账号升级后服务的（模型，协议）组合与升级前相同：
    - 适配协议表写死在迁移里（迁移读不到插件）：codex 的 `codex_oauth`、`codex_device` 是 `openai.chat`、`openai.images`、`openai.images_edit`（之后迁移 0132 把后者并入 `openai.images`）；azure-openai 的 `azure_deployment` 是 `openai.responses`。别的插件里用过 `adapted` 的类型迁移不认识，当时升级前通过只读预检查询（已随发布完成删除）列出来。
    - `protocols` 为 NULL 的账号：`extra_protocols` 取该类型全部适配协议。
    - `protocols` 是数组的账号：其中的适配协议搬进 `extra_protocols` 并移出 `protocols`；不在数组里的适配协议从每个 `model_protocols` 条目里删掉（否则条目会把它重新打开）。条目因此没有协议时保留为空条目：它的模型原来不被服务，现在仍不被服务。预检脚本会列出这样的账号和模型；接口不接受空条目（110.6 的 `required`），所以之后保存这个账号的 `model_protocols` 之前要先给条目填上协议或删掉它（手册里有处理办法）。
@@ -8362,7 +8361,7 @@ WebSocket 的控制帧不能插在一个数据帧中间（RFC 6455 §5.5）：�
 
 本节优先于前文中与之冲突的描述。项目在开发期，不做兼容：旧机制在同一次改动里删除，核心与全部第一方插件从同一个提交构建、一起发布，旧插件包被拒绝（§112.10）。
 
-**协议 3 之后怎么读本节**（2026-12-04，讨论串 #25）：对核心来说账号插件是黑盒，只约定它对外的协议。账号类型**声明**协议（端点子集）并写明回答归谁（`answer`）；协议之间的转换是核心和转换器的事，插件不参与，也不再能用清单替账号打开转换（`adapted` 删除，§83.3）。112.2–112.9 描述的 `Execute` 路径不变，是回答直通（`answer: "passthrough"`）的类型和等待形式的端点走的路；回答由插件写的类型走 `ExecuteStream`。汇总见 112.18。协议 4（§156）让一个协议有多个端点，核心在 `RequestMeta.upstream_endpoint` 里告诉插件发往哪个端点。
+**协议 3 之后怎么读本节**（2026-12-04）：对核心来说账号插件是黑盒，只约定它对外的协议。账号类型**声明**协议（端点子集）并写明回答归谁（`answer`）；协议之间的转换是核心和转换器的事，插件不参与，也不再能用清单替账号打开转换（`adapted` 删除，§83.3）。112.2–112.9 描述的 `Execute` 路径不变，是回答直通（`answer: "passthrough"`）的类型和等待形式的端点走的路；回答由插件写的类型走 `ExecuteStream`。汇总见 112.18。协议 4（§156）让一个协议有多个端点，核心在 `RequestMeta.upstream_endpoint` 里告诉插件发往哪个端点。
 
 ### 112.1 删除了什么
 
@@ -8404,7 +8403,7 @@ WebSocket 的控制帧不能插在一个数据帧中间（RFC 6455 §5.5）：�
 - 不等待的中继，且返回 `host_usage`：核心在 `Execute` **返回之后**发送、中继、按规则读用量，`submit()` 结算，不写执行记录；非流式回答照旧分块透传，不缓冲。插件之后崩溃、重启、换代都不影响这次交换。
 - 不等待的中继但返回了别的、或报错、崩溃：请求不发出，按插件不可用换号，账号不受罚（发布了失败策略时同样，不执行账号规则，§58）。`Execute` 不计时（§111.4）：插件挂住时这次尝试一直等，直到客户端离开或插件进程结束。插件没有中继而返回 `classification`：先看客户端是否已经离开（离开了按客户端断开结束，不采用这个分类，被客户端离开切断的取回不会让账号冷却），否则按这个分类裁决（发生在主请求之前，可以安全换号）；什么都没有：按插件不可用换号。
 - 客户端离开：`Execute` 在客户端的 context 下调用。等待形式（插件解析用量、任务提交）的调用在**中继开始发送之前**随客户端离开取消（什么都没发出，不计费、不写执行记录，槽位释放）；中继开始发送起不再随客户端取消（`execution.run` / `detach`）：上游交换按客户端断开的计费策略处理（§25.8 的 `client_disconnect_policy`，`gateway/disconnect.go`；回答可能继续读完用于计费），插件在观察之后的工作也不取消，因为事实还要提交。插件在转发的观察之后挂住时，这次执行只会随插件进程退出而结束；客户端离开不会结束它，因为事实还要提交。客户端离开之后插件才要求的等待中继不发送。
-- 带标志的执行上插件却用了不等待的中继并返回 `host_usage`：任务提交不发送（按插件失败换号）；插件解析用量的端点照常发送，按核心读数计费并记 `usage_extract = "fallback"`。核心的读数里没有可计价的东西（与 §25.3 同一个判定：没有 token、计量、附加项或替换项，也不是按次计价、`free` 端点或带计费错误的记录）时不按 0 计费：客户端已经拿到回答，核心写一条零费用的 `usage_unreported` 记录（#50 之前还要释放预扣）、记 ERROR 日志（与等待形式的未上报相同的记录，§112.7）。
+- 带标志的执行上插件却用了不等待的中继并返回 `host_usage`：任务提交不发送（按插件失败换号）；插件解析用量的端点照常发送，按核心读数计费并记 `usage_extract = "fallback"`。核心的读数里没有可计价的东西（与 §25.3 同一个判定：没有 token、计量、附加项或替换项，也不是按次计价、`free` 端点或带计费错误的记录）时不按 0 计费：客户端已经拿到回答，核心写一条零费用的 `usage_unreported` 记录（0.3.11 之前还要释放预扣）、记 ERROR 日志（与等待形式的未上报相同的记录，§112.7）。
 - 等待形式：见 §112.7。
 
 上游错误：不等待形式下核心读错误体、调 `ClassifyError`（平台调用超时，失败用默认分类），按故障策略裁决；等待形式下用 `Execute` 返回的 `classification`，没有就用默认分类。故障策略下传输错误完全由策略决定。插件不重试、不换号。
@@ -8466,10 +8465,10 @@ SDK 名 `pluginsdk.Fetch`。一个有界、非流式的请求，回答交还插�
 只有等待形式写 `plugin_executions`（`intent` → `observed` → `committed` 或 `unreported`；`state` 是无 CHECK 的文本列，新值不需要改表）：
 
 1. 发送前 `BeginExecution`（意图：执行、请求、插件、账号和尝试的标识，`record` 为空；此前还写入请求前的使用记录，但没有任何地方读它，转发 V2 收尾删除了 `core.ExecutionIntent.Record`）；交换结束后 `ObserveExecution` 存核心的读数和观察（不限大小：`record` 是 jsonb、`observation` 是 bytea，大的值由 PostgreSQL 压缩、行外存放；此前超过 512 KiB 拒绝，请求以 503 和零费用记录结束）；非 SSE 的 2xx 回答先缓冲（内存 1 MiB，超出落临时文件，不限大小，此前最多 64 MiB），事实提交后才发布。临时文件建不了或写不进时，在任何提交之前按 3 关闭为未上报。
-2. `Execute` 返回后，核心校验返回的种类：`usage` 和 `host_usage` 只在插件解析用量的端点合法（`host_usage` 记 `usage_extract = "fallback"`，核心的读数里没有可计价的东西时不是事实，按 3 处理；判定同 §25.3），`task` 只在任务提交端点合法；任务提交上返回 `usage` 或 `host_usage` 不是事实。合法时 `CommitExecution{Operation, Digest}`（`usage` / `host_usage` 的操作是 `usage`，`task` 是 `watch`；摘要是事实的确定性编码的 SHA-256，`host_usage` 为空串的摘要）。同一执行、相同操作和摘要重复提交是无操作，不同的是 `ErrConflict`。提交失败在 15 秒内（`core.ExecutionFinishTimeout`）用同一份提交重试，不落库重试；冲突（`ErrConflict`）和确定性的拒绝（`core.ErrExecutionRefused`：提交与执行不符、身份不符、观察没有落库、已有使用记录）不重试，立即按失败处理（此前除冲突外都重试满 15 秒）。任务提交的提交窗口用完时，核心先尝试关闭执行：关闭遇到冲突说明提交其实已经落库，任务照常交付；关闭成功才报提交失败、写零费用记录（此前直接报失败，最后一次重试晚到落库时任务已登记、预留已扣，客户端却拿到 503）。任务在同一个事务里登记，`task.usage.reserve` 原子地写下任务的估算扣费（#50 之前是替换请求前的预扣）；插件拿不到任务 ID 和回执。
+2. `Execute` 返回后，核心校验返回的种类：`usage` 和 `host_usage` 只在插件解析用量的端点合法（`host_usage` 记 `usage_extract = "fallback"`，核心的读数里没有可计价的东西时不是事实，按 3 处理；判定同 §25.3），`task` 只在任务提交端点合法；任务提交上返回 `usage` 或 `host_usage` 不是事实。合法时 `CommitExecution{Operation, Digest}`（`usage` / `host_usage` 的操作是 `usage`，`task` 是 `watch`；摘要是事实的确定性编码的 SHA-256，`host_usage` 为空串的摘要）。同一执行、相同操作和摘要重复提交是无操作，不同的是 `ErrConflict`。提交失败在 15 秒内（`core.ExecutionFinishTimeout`）用同一份提交重试，不落库重试；冲突（`ErrConflict`）和确定性的拒绝（`core.ErrExecutionRefused`：提交与执行不符、身份不符、观察没有落库、已有使用记录）不重试，立即按失败处理（此前除冲突外都重试满 15 秒）。任务提交的提交窗口用完时，核心先尝试关闭执行：关闭遇到冲突说明提交其实已经落库，任务照常交付；关闭成功才报提交失败、写零费用记录（此前直接报失败，最后一次重试晚到落库时任务已登记、预留已扣，客户端却拿到 503）。任务在同一个事务里登记，`task.usage.reserve` 原子地写下任务的估算扣费（0.3.11 之前是替换请求前的预扣）；插件拿不到任务 ID 和回执。
 3. **没有合法事实**（没填、种类不对、`host_usage` 而核心读数完全为空、`Execute` 报错、插件崩溃，或一直提交不上）而观察已落库：
    - 同步请求：`CloseExecutionUnreported` 在一个事务里写一条零费用记录（`success = false`、`error_type = usage_unreported`、token 与计量清零、计费状态免费、`anomalies.usage_extract = "unreported"`），执行行改 `unreported`（`record`、`observation` 保留），每次写一条 ERROR 日志（请求 ID、执行 ID、插件、账号、原因）。缓冲的非流式回答不发出、回 503；已开始的流异常结束。核心不按自己的读数补记。`CloseExecutionUnreported` 对已有使用记录的请求只关执行行、不再写一条（观察落了库但确认丢失时，恢复扫描不会每轮失败）。
-   - 观察没能落库（`ObserveExecution` 失败，行还在 `intent`）：这个请求自己的零费用记录照常经 `submit()` 写下（#50 之前还要立即释放预扣；更早什么都不写，预扣挂到 24 小时到期）。
+   - 观察没能落库（`ObserveExecution` 失败，行还在 `intent`）：这个请求自己的零费用记录照常经 `submit()` 写下（0.3.11 之前还要立即释放预扣；更早什么都不写，预扣挂到 24 小时到期）。
    - 回答是否交给客户端只看转发本身有没有完成（核心在插件报告之前的读数），不看插件在 2xx 回答里读出的业务错误：插件在 `UsageReport` 里报了 `error_type` 的请求照常计费、照常发出上游的回答（此前计费之后回 503）。
    - 任务提交：任务不登记，客户端报错，回执记下原因（`gateway/tasks.go` 的 `taskFailure`）。这次请求的使用记录按 `core.UsageRecord.SetUnreported` 清零（零费用、`anomalies.usage_extract = "unreported"`）：未上报记录只有这一个定义，网关的同步请求、任务提交失败和用量模块的 `CloseExecutionUnreported` 都调它（此前三处各写一份，任务提交失败只部分清零、不带 `usage_extract`）。但任务提交失败随后经 `fail()` 结束，`error_type` 被改写成返回给客户端的错误的类型（上游错误），不是 `usage_unreported`。
 4. 等待期间插件崩溃或放弃调用：中继调用的 context 结束，核心切断上游交换（记为上游中断，不是客户端断开），随后按 3 处理，这个请求不计费。
@@ -8497,7 +8496,7 @@ SDK 名 `pluginsdk.Fetch`。一个有界、非流式的请求，回答交还插�
 
 ### 112.10 旧契约的插件包
 
-- 版本：插件线协议 `sdk/protocol.ProtocolVersion` 现为 4（转发 V2 时 1 → 2，#25 时 2 → 3，一个协议多个端点时 3 → 4，§156；go-plugin 握手和 `GetInfoResponse.protocol_version`），Host API 现为 11（`runtime-contract.HostAPIVersion`；`sdk/protocol.HostAPIVersion` 定义为它，两者恒等）。
+- 版本：插件线协议 `sdk/protocol.ProtocolVersion` 现为 4（转发 V2 时 1 → 2，协议转换架构改造时 2 → 3，一个协议多个端点时 3 → 4，§156；go-plugin 握手和 `GetInfoResponse.protocol_version`），Host API 现为 11（`runtime-contract.HostAPIVersion`；`sdk/protocol.HostAPIVersion` 定义为它，两者恒等）。
 - 清单检查报 `outdated_contract`（`check.CodeOutdatedContract`，包级判断是 `check.OutdatedPackage`）：`runtime: "none"`；声明 `platform.execute.v1` 或 `platform.poll.v1`；清单原文里有 `accountTypes[].upstream`、`requestFields`、`request.maxBodyBytes`（这几个字段已不在类型里，从包里的 `manifest.json` 原文读）；§124 起还有宿主授权 `accounts.credentials`、`accounts.read`。协议 3 起还有：账号平台条目写了 `adapted` 或 `adaptOptions`；账号平台条目没写 `answer`（`sdk/manifest/check/retired.go`、`answer.go`）。打包工具在统一提示之后逐行列出是哪些字段（§149.1）。
 - 判断只有一处：`check.OutdatedPackage(manifest, manifestJSON, hostVersion)` 只读清单，返回信息；运行时、上传安装和 CLI 各自包成自己的错误类型。
 - 上传、安装（`pkg.Validate`）和加载（`grpcruntime.Runtime.Load`：清单检查不过时不启动进程；握手协议不符；`GetInfo` 报的协议版本不符）都以同一条信息拒绝：`protocol.OutdatedContractMessage(key, version, hostVersion)`，即 `plugin <key>@<version> was built for an older plugin protocol and cannot be loaded by this core (<host>, plugin protocol 4); install a version built for core <first> or later`，`<first>` 是本插件协议的第一个核心版本 `protocol.FirstCoreVersion`（协议 4 是 `0.3.0`，协议 3 时是 `0.2.0`，协议 2 时是 `0.1.304`；为它构建的插件能在之后同一协议的每个核心上加载，所以不要求为当前核心构建）；`errors.Is(err, grpcruntime.ErrOutdatedContract)` 为真。CLI 的测试要求每个平台插件的 `hostCompat` 下限等于它。
@@ -8597,11 +8596,11 @@ SDK 名 `pluginsdk.Fetch`。一个有界、非流式的请求，回答交还插�
 | SSRF 规则、中继 / 取回 / `SendAccountRequest` 的主机规则（`manifest.UpstreamHostAllowed`，§112.17）、拒绝 `Host` 和 hop-by-hop 头、不跟随重定向、执行令牌的范围 | 安全 |
 | 任务快照 256 KiB（`protocol.MaxTaskSnapshotBytes`）、清单的计数（`usageStreamEvents` 8 个、`usageRequestFields` 16 条）、KV 自己的规则（单值 64 KiB、一次批量 3 MiB） | 存储格式和清单的规则，不是请求路径的上限 |
 | 一种 token 的计数 0 到 1e12（`core.MaxUsageTokens`，`core.ValidTokenCount` 一处检查：预估、插件上报、附加用量规则、`PriceUsage`、Anthropic 尝试计数）；一条记录的附加项加替换项最多 128 条（`usagerules.MaxAdditionalItems`，结算时 `billing/additional.go` 再查一次） | 钱：超出的读数不是能计价的用量（计价不溢出），按无效用量处理 |
-| 准入估算（余额闸门的 `Precharge`）15 秒（`gateway/precharge.go`） | 钱：准入要读余额（缓存未命中时读数据库，#50 之前是一次账本写入的预扣），数据库挂住时请求以错误结束，不无限等着；不是对上游或插件的时限 |
+| 准入估算（余额闸门的 `Precharge`）15 秒（`gateway/precharge.go`） | 钱：准入要读余额（缓存未命中时读数据库，0.3.11 之前是一次账本写入的预扣），数据库挂住时请求以错误结束，不无限等着；不是对上游或插件的时限 |
 | 插件要求按期限停用账号时写库 2 秒（`gateway/dispatch_classify.go` 的 `AutoDisableUntil`） | 不拒绝请求：只限这次写入，写不进记 WARN、账号这次不停用，请求照常走失败处理 |
 | 协议转换下载请求里的媒体 URL（转 Gemini 内联数据）每个文件 60 秒（`gateway/convert_media.go` 的 `mediaDownloadTimeout`，大小由 `media_download_max_mb` 管） | 核心替客户端去取一个由客户端指定的外部地址，不是上游交换；下载失败只让需要它的转换用不了 |
 | 上游 401 后的立即续期（§141.2）：等账号续期锁不另设期限（只随客户端离开结束，锁的有效期 1 分钟是持锁方死掉时的自然上限），续期本身用续期已有的时限（插件调用与上游请求 30 秒，加保存 15 秒，`account/refresh.go` 的 `renewalContext`）；每个请求每个账号一次 | 不是新的请求上限：续期的时限与锁是 §48 续期本来的规则，请求只是等它做完 |
-| 核心 Redis 客户端的读写超时 5 秒、超时和断连自动重试 3 次（go-redis 默认值，`cluster.OpenRedis`；可用 Redis URL 的 `read_timeout`、`write_timeout`、`max_retries` 改） | 不是请求上的写死时限，是存储客户端自己的出错：Redis 卡住（连着但不应答）时约 20 秒报错；连不上时每次重试还要重新拨号（每次最多 5 秒、拨 5 次，URL 的 `dial_timeout` 可改），端口拒绝连接约 2 秒报错，网络丢包最长约 100 秒。读粘性绑定也以此为上界（§15.5）。codex 辅助进程的共享状态没有自己的时限（§157.9），这就是它事实上的上界。不开 `ContextTimeoutEnabled`（会让“CAS 已生效、调用方却以为失败”变多）；管理员配置的响应头超时不要短于“Redis 超时 × 重试次数”（讨论串 #83 S3） |
+| 核心 Redis 客户端的读写超时 5 秒、超时和断连自动重试 3 次（go-redis 默认值，`cluster.OpenRedis`；可用 Redis URL 的 `read_timeout`、`write_timeout`、`max_retries` 改） | 不是请求上的写死时限，是存储客户端自己的出错：Redis 卡住（连着但不应答）时约 20 秒报错；连不上时每次重试还要重新拨号（每次最多 5 秒、拨 5 次，URL 的 `dial_timeout` 可改），端口拒绝连接约 2 秒报错，网络丢包最长约 100 秒。读粘性绑定也以此为上界（§15.5）。codex 辅助进程的共享状态没有自己的时限（§157.9），这就是它事实上的上界。不开 `ContextTimeoutEnabled`（会让“CAS 已生效、调用方却以为失败”变多）；管理员配置的响应头超时不要短于“Redis 超时 × 重试次数” |
 
 代码里还有几处不拒绝请求、只截断**派生副本**的常量，不在上表：交给钩子的 `prompt_text`（默认 32 KiB，清单可调）、交给 `EstimateUsage` 的提示文本 1 MiB、本地分词统计 32 MiB（§25.8）、上游的 HTTP 错误体在内存里只留前 64 KiB（`maxErrorBody`，`gateway/upstream_error.go`；更长的部分落临时文件，整份转给客户端，WebSocket 握手失败的错误体只读前 64 KiB），其中前 4 KiB 交给 `ClassifyError`（`core.ClassifyPrefixBytes`，`ClassifyErrorRequest.body_prefix`）与故障策略的关键词匹配（§58）。（`sdk/awseventstream` 的单条消息上限 4 MiB 已按上表删除。）
 
@@ -8641,7 +8640,7 @@ SDK 名 `pluginsdk.Fetch`。一个有界、非流式的请求，回答交还插�
 
 **5. 空值的权威头表示删除。** 请求头分层（§112.4）里插件的权威头是最后一层；权威头的值为空表示“这个头不发”：核心删掉前面各层（插件的默认头、透传的客户端头、运营方的请求头覆盖和参数覆盖）设置的同名头，HTTP 与 WebSocket 握手相同（网关 `layerHeaders`）。默认头的空值照旧写成空值的头。proto 不变（`map<string,string>` 本来就能表达空串）。SDK：`Upstream.RemoveHeader(name)` 写入空值的权威头（`Header(name, "")` 仍然什么都不写）；名字要在一致性第 4 条声明的集合里。bedrock 用它：签名里没有会话令牌（Access Key、API Key 账号）时删除 `x-amz-security-token`，运营方经请求头覆盖加的会话令牌不会到达 AWS 让签名校验失败；账号测试请求没有运营方的层，空值的头直接不发。
 
-### 112.18 协议 3：回答归谁、`ExecuteStream`、计费读声明协议、两个时限（2026-12-04，讨论串 #25；汇总，细则在各自的小节）
+### 112.18 协议 3：回答归谁、`ExecuteStream`、计费读声明协议、两个时限（2026-12-04；汇总，细则在各自的小节）
 
 **插件是黑盒，契约只有它对外的协议。** 账号类型声明协议（各平台 `endpoints` 子集里端点的协议）。核心交给插件的请求体是声明协议的，插件发给上游什么、上游答什么，核心不解释；核心只要求**回答是声明协议**。客户端用的协议与声明协议不同时，转换在核心一侧由转换器做（内置的或别的插件提供的，§88、§150），账号插件看不到客户端协议的请求体，也不需要知道有没有转换。
 
@@ -9040,7 +9039,7 @@ ALTER TABLE usage_logs
 - 顶层用量本身为空的应答仍按“未上报”处理（§112），不因分项丢弃而变。
 - `AdditionalUsageRule.requiredBy` 随之删除（清单里写了也被忽略，`sdk/platforms/anthropic.json` 的 `compaction` 规则已去掉）；`AttemptUsageRule.requiredBy` 保留，用来决定是否按 fallback 链读应答。
 
-## 121. Codex 账号经转换服务 OpenAI 生图；类型建议的协议与转换选项（2026-11-19，所有者要求“Codex 要兼容 OpenAI 的生图协议去转成 response 生图”；2026-12-04 讨论串 #25 改写：清单 `adapted` 退役，改为 `suggestedProtocols` / `conversionOptions`，转换器的所有权与替换；插件协议 3、Host API 11；2026-12-05 起两个生图协议并为 `openai.images`（§156），本节按此改写）
+## 121. Codex 账号经转换服务 OpenAI 生图；类型建议的协议与转换选项（2026-11-19，所有者要求“Codex 要兼容 OpenAI 的生图协议去转成 response 生图”；2026-12-04 改写：清单 `adapted` 退役，改为 `suggestedProtocols` / `conversionOptions`，转换器的所有权与替换；插件协议 3、Host API 11；2026-12-05 起两个生图协议并为 `openai.images`（§156），本节按此改写）
 
 客户端调 `POST /v1/images/generations`、`/v1/images/edits`（§118），codex 账号经核心转换成带 `image_generation` 工具的 Responses 请求出图，应答再转回 Images API 的形状。
 
@@ -9203,7 +9202,7 @@ ALTER TABLE usage_logs
 - TestResult 加 `protocol`：插件报的 `usage_protocol`（去首尾空白）；插件没报或构造请求失败时省略。
 - 迁移 0115：`accounts` 加可空列 `last_test_protocol text`（只加列，旧核心跑在新表上不受影响）；每次测试写入，`last_test` 加 `protocol`（未知时省略，迁移之前的记录没有）。
 - 控制台：模型测试弹窗每个模型的结果旁显示所测协议，展开的详情里有“测试协议”；账号列表“最近测试”的提示里同样显示。
-- 已知限制：测试读取应答的前 64 KiB（`maxTestBody`，2026-12-24 讨论串 #112 由 8 KiB 提升至 64 KiB，使带推理摘要的短文本 SSE 测试流可完整读至 `data: [DONE]` 正常排空连接），生图应答的用量在一张约 1.3 MB 的 base64 图之后，仍超出 64 KiB，因此生图测试的 `usage` 照旧一般为空；状态码与正文前缀足以判断可用，不为此改读取长度。
+- 已知限制：测试读取应答的前 64 KiB（`maxTestBody`，2026-12-24 由 8 KiB 提升至 64 KiB，使带推理摘要的短文本 SSE 测试流可完整读至 `data: [DONE]` 正常排空连接），生图应答的用量在一张约 1.3 MB 的 base64 图之后，仍超出 64 KiB，因此生图测试的 `usage` 照旧一般为空；状态码与正文前缀足以判断可用，不为此改读取长度。
 
 ### 122.5 测试结果提示缺少模型价格（2026-11-24，所有者要求“测试成功，但是要提示本地没有配置模型价格”；无迁移）
 
@@ -9795,13 +9794,13 @@ sub2api-plugin released-check --plugins <插件目录的上级> --index <index.j
 
 - `released-check`：读 `--index`（http(s)，上限 16 MiB），对 `<插件目录的上级>/*/manifest.json` 的每个插件：索引里同一插件 id（发布者加 key）列出了清单的版本、且记了 `source_digest`，而目录现在的源码摘要不同，就报“已登记的版本源码变了，升版本、发布、用 `registry add-version` 登记”并以 1 退出；没有 `source_digest` 的条目（本节之前登记的版本）不比较。索引取不到或解析失败时打印警告、以 0 退出，`--strict` 时失败。next CI（`.github/workflows/next-ci.yml` 的 sdk-tools 任务）对 `next/plugins` 用测试频道的索引加 `--strict` 运行它，取代原来的 `next/plugins/released.json` 与 `TestReleasedPluginsBumped`（已删除）。
 
-**按平台发布**（2026-12-01，讨论串 #11）。商店包一个平台一个，平台只有 `manifest.KnownPlatforms`（`linux-amd64`、`linux-arm64`），同一版本的各平台包除 `runtimes/` 外完全相同：
+**按平台发布**（2026-12-01）。商店包一个平台一个，平台只有 `manifest.KnownPlatforms`（`linux-amd64`、`linux-arm64`），同一版本的各平台包除 `runtimes/` 外完全相同：
 
 - `pack --platform <os/arch>`：只把这个平台的 `runtimes/<os>-<arch>/` 打进包，文件名 `<key>-<version>-<os>-<arch>.s2plugin`；不传时 `runtimes/` 下只有一个平台就用它，有多个就报错（`pass --platform`）。`--require-exec-helpers` 只检查这个平台。`--all-platforms` 打出带全部平台的包，文件名不带平台，只用于内置包与本地市场（`build-demo.sh`、`deploy/ci/check.sh`）。
 - `pack --shared-only`：只输出共享部分（`runtimes/` 以外的全部文件，含 `source.json`）为确定性的 tar `<key>-<version>-shared.tar`；`pack --shared <tar> --platform <os/arch>`：用这个 tar 加本平台的 `runtimes/` 合包，不再收集共享内容，也不跑 db check（`--shared` 不能和 `--overlay` 一起用）。共享摘要 `pkgsig.SharedDigest`（除 `runtimes/**` 与 `signature.json` 外全部文件的摘要，规范文本头 `sub2api-plugin-shared-digest-v1`）因此在各平台包里相同。
 - `compare <pkg>...`：检查这些包是同一版本的平台包：各带一个平台且互不重复、身份与版本相同、共享摘要相同；不同就逐个列出不同的文件并以 1 退出。
 - `build` 的 `--platforms` 默认只编本机平台，CI 与脚本显式传入；`sub2api-plugin platforms` 每行输出一个商店平台（`linux/amd64`、`linux/arm64`），`build-demo.sh` 与 `deploy/ci/check.sh` 用它取默认的两个平台。
-- 发布：`.github/plugin-release/package-plugin.sh <tag> <outdir> <os/arch>...`（`SHARED_ONLY=1` 只出共享 tar，`SHARED_TAR=<tar>` 用它合包），`plugin-release.yml` 先由一个 job 构建共享 tar，再在 `ubuntu-latest`、`ubuntu-24.04-arm` 上原生编译各平台并合包，`compare` 通过后建 Release，附件是各平台包加 `-shared.tar`（工作流改动以补丁交付，见讨论串 #11）。已发布的 Release 只能追加新平台的附件（`gh release upload` 不带 `--clobber`），共享内容取自它的 `-shared.tar`，然后用 `registry add-artifact` 登记；没有 `-shared.tar` 的 Release（以前发布的）不能追加。
+- 发布：`.github/plugin-release/package-plugin.sh <tag> <outdir> <os/arch>...`（`SHARED_ONLY=1` 只出共享 tar，`SHARED_TAR=<tar>` 用它合包），`plugin-release.yml` 先由一个 job 构建共享 tar，再在 `ubuntu-latest`、`ubuntu-24.04-arm` 上原生编译各平台并合包，`compare` 通过后建 Release，附件是各平台包加 `-shared.tar`。已发布的 Release 只能追加新平台的附件（`gh release upload` 不带 `--clobber`），共享内容取自它的 `-shared.tar`，然后用 `registry add-artifact` 登记；没有 `-shared.tar` 的 Release（以前发布的）不能追加。
 
 **源码摘要**。`pack`（以及 `dev` 打的包）在包里写 `source.json`：`{"digest":"sha256:<hex>"}`，是 `--dir` 插件目录的源码摘要（`pluginDigest`，不含 overlay；算法沿用原 `TestReleasedPluginsBumped`：`manifest.json`、`pack` 复制的目录、`ui/` 与全部 Go 文件，去掉测试、文档、锁文件、`go.mod`/`go.sum` 与 `testdata`、`node_modules`、`dist`、`runtimes` 等目录，以及自带 `go.mod` 的独立子模块（被插件 `go.mod` 用本地 `replace` 引用、会编进插件的子模块仍计入，如 modelcheck 的 `third_party/lmfpd`），按路径、长度、内容求 SHA-256）。编进插件的目录外源码也计入：插件 `go.mod` 用本地 `replace` 引用的模块及它们再引用的模块（如 `next/subhub-client`，名字前加 `_replace/<模块>/`；除测试、文档、`go.mod`/`go.sum`、锁文件和隐藏文件外，全部普通文件都计入，因为 Go 代码可能 `//go:embed` 任何文件），以及 `ui/` 引用的 `next/subhub/plugin-ui`（前缀 `_shared_ui/subhub/plugin-ui/`，测试不算）。这两类共用源码里有符号链接时直接报错（`node_modules` 等不计入的目录除外）。`sdk` 与 `runtime-contract` 是和宿主的契约，不计入。所以改了共用模块，引用它的插件都要升版本，否则 `released-check` 失败。核心不读它，签名覆盖它（与包里其他文件一样）。index.json v2 的版本带可选的 `source_digest`（缺省省略），核心忽略。
 
@@ -9845,10 +9844,10 @@ sub2api-plugin released-check --plugins <插件目录的上级> --index <index.j
   - 本节的部分：删除 `market_sources.public_key`，加 `plugin_versions.trust_level`。
   - 商店与频道的部分（§137.6）：建 `market_stores` 并种下官方商店；`market_sources` 加 `store_id`、`branch`、`is_default`，删除 `url`；第一次运行（还没有行带分支）时加“测试”/`develop`，把名为 `official` 的源行改成默认频道“正式”/`main`（保留 id），删除其他源行；商店没有默认频道时加“正式”/`main`。
   - 可以重跑：重跑不改数据，管理员删掉、改过的频道保持原样。删掉的公钥、地址与源行此后任何核心都不用，回退只能恢复升级前的备份（当时的预检查询与发布手册已随升级完成删除）。
-- 部署：生产（ovh、clicodeplus）不设 `SUB2API_MARKET_BASE_URL` 和 `SUB2API_MARKET_ALLOW_HTTP`，用官方商店的默认地址；compose 已删掉 `SUB2API_MARKET_SOURCES`。新核心不读 `SUB2API_MARKET_SOURCES`，旧核心照旧读它，所以发布前不用改 `.env`，升级后再从 `.env` 删掉 `MARKET_SOURCES`。用本地 http 市场的栈设 `SUB2API_MARKET_BASE_URL` 与 `SUB2API_MARKET_ALLOW_HTTP=true`（e2e、single 的 compose 已设），这样的栈要先换上透传这两个变量的网关再发核心。
+- 部署：生产不设 `SUB2API_MARKET_BASE_URL` 和 `SUB2API_MARKET_ALLOW_HTTP`，用官方商店的默认地址；compose 已删掉 `SUB2API_MARKET_SOURCES`。新核心不读 `SUB2API_MARKET_SOURCES`，旧核心照旧读它，所以发布前不用改 `.env`，升级后再从 `.env` 删掉 `MARKET_SOURCES`。用本地 http 市场的栈设 `SUB2API_MARKET_BASE_URL` 与 `SUB2API_MARKET_ALLOW_HTTP=true`（e2e、single 的 compose 已设），这样的栈要先换上透传这两个变量的网关再发核心。
 - 测试：`app`（`ensureMarket`：不受托管、bootstrap、主节点补回丢了的默认频道，从节点不写但仍检查 base；频道地址跟随 base）、`market`（`EnsureStores` 补回官方商店与默认频道、不删频道，不带源 id 的列表读官方商店的默认频道、v2 解析、发布者 id 与插件 id、链接丢弃、跳转、包地址只限 GitHub Release、发布者状态、弃用与最新版本、https 规则、下载拒绝吊销与缺失的发布者、下载重新拉索引）、`pkg`（`VerifyIndexed` 不改发布者行、`VerifyRecorded` 含缺失的发布者、`ReadVersionTrust`）、`install`（插件 id 相同即可从商店升级、索引列的发布者与已装插件不同时 409、版本信任、保留标识要索引的 official、官方发布者不能加密钥）、`plugin/api`（未签名的包经市场安装取得索引的 official，手动上传同一个包被拒；版本信任出现在列表与 review，发布者行仍是 community）、`registry`（加载时按版本行验签）、`migrations`（0125 的检查、首次运行与重跑）。
 
-### 136.6 按平台的包（2026-12-01，讨论串 #11；核心一侧的完整约定见 §146）
+### 136.6 按平台的包（2026-12-01；核心一侧的完整约定见 §146）
 
 用户确认的精简方案：按平台出包、一个包一个平台；宿主只校验本机平台；安装或更新前检查所有在线节点的平台都有包；各节点只下载本机平台的包。不做节点“不可用”状态、不回填、核心不同步登记处的追加；内置插件包仍是双架构。
 
@@ -9911,7 +9910,7 @@ sub2api-plugin released-check --plugins <插件目录的上级> --index <index.j
 
 ### 138.1 起因
 
-ChatGPT（Codex）上游常先回 200，发出 `response.created`、`response.in_progress`、`keepalive`、`response.metadata`，几秒后再发一个 `error` 事件和 `response.failed` 就结束，没有用量。2026-11-25 在 ec2pool 上看到的错误对象是 `{"type":"service_unavailable_error","code":"server_is_overloaded","message":"Our servers are currently overloaded. Please try again later.","param":null,"headers":{"retry-after":"359","retry-after-ms":"359000"}}`（`error` 事件的 `error`、`response.failed` 的 `response.error` 里都是它）。以前核心收到 200 就开始转发（`forward`），故障策略只能记 `response_committed`、不能换号，客户端拿到 200 加一个错误事件，下游记成 0 费用的请求。
+ChatGPT（Codex）上游常先回 200，发出 `response.created`、`response.in_progress`、`keepalive`、`response.metadata`，几秒后再发一个 `error` 事件和 `response.failed` 就结束，没有用量。2026-11-25 在线上看到的错误对象是 `{"type":"service_unavailable_error","code":"server_is_overloaded","message":"Our servers are currently overloaded. Please try again later.","param":null,"headers":{"retry-after":"359","retry-after-ms":"359000"}}`（`error` 事件的 `error`、`response.failed` 的 `response.error` 里都是它）。以前核心收到 200 就开始转发（`forward`），故障策略只能记 `response_committed`、不能换号，客户端拿到 200 加一个错误事件，下游记成 0 费用的请求。
 
 ### 138.2 规则
 
@@ -9930,9 +9929,9 @@ ChatGPT（Codex）上游常先回 200，发出 `response.created`、`response.in
 
 `server/internal/gateway/streamhead.go`（`holdStreamHead`、`readStreamHead`，与 §83 共用的 `streamFailure`、`failStream`、`errorEventFailure`）、`sse_reader.go`（`sseReader`：逐个读事件，可留住读过的字节；§83 的 `readStreamOnly` 也改用它），接入点在 `dispatch_send.go` 的 `collectStreamOnly` 之后。测试 `streamhead_test.go`（测试上游在错误前照真实上游发 `response.in_progress`、`keepalive`、`response.metadata`，错误事件用真实的形状）：开头报错换号后客户端只看到成功的回答、只有一个账号时回 500 和错误体、`response.failed` 带 429 也回 500、开头就结束按传输错误、扣住的开头逐字节转发、开头之后的 `error` 与 `response.failed` 仍在流里、经适配的 Chat Completions 同样回 500、没有输出直接 `response.completed` 的流放行、不先宣布就发 delta 的流放行并逐字节转发、开头的无名错误块回 500、回答一开始就放行（不等后面的流，`io.Pipe`）、`sseReader` 的边界；`usagerules/stream_error_test.go`：原始错误事件被复制留住。扣住阶段的读缓冲是 4 KiB（`headBufferSize`，只是缓冲，超长的行照样整行读）。
 
-### 138.5 转换路由（Gemini 上游）扣到首个内容（2026-12-02，讨论串 #14 / #21 用户定“MALFORMED_FUNCTION_CALL 等异常和空回复按可重试处理，还没写出内容时换号；promptFeedback 拦截不重试，按 refusal”；无迁移；插件协议、Host API、清单不变）
+### 138.5 转换路由（Gemini 上游）扣到首个内容（2026-12-02，用户定“MALFORMED_FUNCTION_CALL 等异常和空回复按可重试处理，还没写出内容时换号；promptFeedback 拦截不重试，按 refusal”；无迁移；插件协议、Host API、清单不变）
 
-**2026-12-04 更新（讨论串 #25，§147.3）：范围从“Gemini 上游”放宽到所有经 IR 转换的路由，判定改在 IR 事件上做；`convert.HeadReporter`、探针转换器、`*convert.RetryableError` 的判断都已删除。**本节其余规则（什么算内容、失败怎么交给插件分类、写出内容后的处理）不变，实现细节以 §147.3 为准。
+**2026-12-04 更新（§147.3）：范围从“Gemini 上游”放宽到所有经 IR 转换的路由，判定改在 IR 事件上做；`convert.HeadReporter`、探针转换器、`*convert.RetryableError` 的判断都已删除。**本节其余规则（什么算内容、失败怎么交给插件分类、写出内容后的处理）不变，实现细节以 §147.3 为准。
 
 - 范围：经转换的路由（`rt.conv` 非空），上游协议以 `gemini.` 开头（`gemini.generate`；当时还有 `gemini.stream_generate`），不论入站协议。转换器的流实现 `convert.HeadReporter`（`Answered()`、`Failed()`）才扣；pair 与组合转换器都实现，chat↔responses、images 等自有转换器不实现，不扣。
 - 流式：转发前用一个探针转换器（`NewStream()`，用完丢掉）逐个喂上游事件，读过的字节全部留住，直到探针写出**内容**：任意块（正文、推理、工具调用、图片）的开始或回复的结束。`message_start` 一类开头事件、用量、keepalive 不算内容。**推理算内容**（设计待决 U1 定 A），所以第一个 thinking 增量不会被拖慢；“只有推理就结束”的失败只能留在流里。写出内容后把留住的字节原样放回，`forward` 用自己的转换器从头转换，客户端看到的和不扣时逐字节一致。
@@ -10202,7 +10201,7 @@ cluster 任务，每分钟一次，单次至多 5 分钟，按下面的顺序：
 - `account/refresh_recover_test.go`：等锁期间是否有新的续期尝试的判断；数据库用例（需要 PostgreSQL）：`awaitRefreshLock` 等集群锁与本节点锁、客户端离开时放弃；401 恢复不看过期时间且原因是 `REASON_UNAUTHORIZED`、过时的 `used` 不再续期、拒绝后同一份凭证不再试、锁被占时（持锁者换了凭证则重试、在这份凭证上续期失败则放弃、只持锁没续期则照常续期）、扫描 / 强制 / 保存后三处的原因。
 - `sdk/manifest/check/account_bound_headers_test.go`；codex `manifest_test.go`、`internal/codex/refresh_test.go`（四种原因的映射、没有原因时不带字段）。
 
-### 141.6 Gemini 拒绝回放的签名时同账号重发（2026-12-02，讨论串 #21；无迁移，可滚动）
+### 141.6 Gemini 拒绝回放的签名时同账号重发（2026-12-02；无迁移，可滚动）
 
 Anthropic Messages 客户端经 Gemini 账号时，历史里的 gts1 签名回放给签发它的账号（CONVERT-MATRIX §9.10）。上游回 400、错误信息说签名无效（`convert.SignatureRejected`）、请求里确有 gts1 值、这个账号在本请求里还没这样重发过时，`classify`（等待形式是 `waitedRelay.classified`）不问插件，直接返回 `attemptRecovered`；`recovering` 在同一账号上重发，这次转换带 `Options.NoSignatureReplay`，不回放任何签名（Gemini 3 拿到旁路值）。与 §141.2 一样不算另一次尝试：不换号、不冷却、不计尝试次数。`recovering` 改成循环：每种重发原因每个账号最多一次，所以 401 续期和签名重发都发生时最多重发两次。实现 `gateway/gts1.go`，测试 `gateway/gts1_test.go`（重发后成功、第二次被拒即返回 400、原生路由清洗）。
 
@@ -10311,7 +10310,7 @@ Anthropic Messages 客户端经 Gemini 账号时，历史里的 gts1 签名回�
 
 **滚动升级核心完成前不能安装或更新插件**：还在跑旧核心的节点心跳里没有 os/arch，平台未知（`node_platform_unknown`），预检一律拒绝，要等所有在线节点都换成带本节的核心。`nodes` 为空（没有节点注册表的测试、开发）时只检查本节点 `self`。`supported` 的来源：商店版本用 `pkg.Artifacts.Supports`（`market.Download` 在下载前查，安装器再查一次）；手动上传和不带 `artifacts` 的商店版本用 `pkg.PackageSupports(manifest, files)`，即包里带齐每个在线节点平台的主二进制和 exec helper。商店列表用同样的判断但不报错：`pkg.ReadClusterPlatforms(ctx, nodes, self)` 读一次在线节点，再对每个版本调 `.Issues(supported)` 拿原因列表（读不到节点时是一条 `cluster_unknown`）；`CheckClusterPlatforms` 就是它加 `PlatformError`。
 
-**商店列表**（`GET /market/plugins`，2026-12-01 讨论串 #11）：
+**商店列表**（`GET /market/plugins`，2026-12-01 1）：
 - 每个版本多两个字段：`supported`（每个在线节点的平台都有这个版本的包：`artifacts` 先按安装时的规则过滤（同 `market.Download`），再走上面的判断；没有 `artifacts` 的版本是给所有节点的同一个包，视为支持，装的时候安装器再按包内容预检），`unsupported_reasons`（`[]pkg.PlatformIssue`，支持时省略）。`supported` 只说平台，不管 `host_compat`；一个版本能装要 `compatible` 且 `supported`。
 - 每个插件多三个字段：`supported`（有任一版本 `supported` 就是 true；没有版本时也是 true），`unsupported_reasons`（`host_compat` 兼容且未弃用的最高版本的原因，没有这样的版本时取最新版本的；该版本支持时省略），`unsupported_version`（`unsupported_reasons` 是哪个版本的，随它一起省略；控制台直接用它，不自己再找）。所有版本都不支持的插件照常列出，不过滤。
 - `latest_version`、`update_available`（更新器）只在 `compatible` 且 `supported` 且未弃用的版本里挑。
@@ -10325,7 +10324,7 @@ Anthropic Messages 客户端经 Gemini 账号时，历史里的 gts1 签名回�
 
 **不做**：商店同步（`SyncArtifacts`；已装版本追加的平台不会自动补进 `artifacts`，重装或升级才会带上）、回填、内置插件跨架构处理、节点不可用原因、节点移除。
 
-## 147. 回答管线：一个入口、网关直接驱动转换两侧（2026-12-04，讨论串 #25 总任务表 T4；无迁移；插件协议、Host API、清单不变；`internal/core` 不变）
+## 147. 回答管线：一个入口、网关直接驱动转换两侧（2026-12-04；无迁移；插件协议、Host API、清单不变；`internal/core` 不变）
 
 一次尝试的回答进入核心后只有一种形状和一条路。实现集中在 `server/internal/gateway`：`answer.go`（`answer` 与管线说明）、`transcode.go`（`irReply`、`replyState`）、`forward.go`、`convert_head.go`、`streamonly.go`、`count_local.go`、`upstream_error.go`。
 
@@ -10391,7 +10390,7 @@ Anthropic Messages 客户端经 Gemini 账号时，历史里的 gts1 签名回�
 
 `gateway/converted_error_test.go`（OpenAI、Gemini 客户端经真实转换拿到本协议形状的错误体；Anthropic 上游在内容之前报错或断流时换号；`replyState`）、`upstream_error_test.go`（透传条件、三种格式的渲染）、`convert_head_test.go`、`streamonly_test.go`、`count_local_test.go`；`sdk/irconv/canon/reply_test.go`（流尾事件、错误回答、`ErrorAnswer`、`Verbatim`）、`sdk/irconv/canon/count_test.go`（T3 合入后这些实现都在 `sdk/irconv/canon`，`convert` 里是别名：`Verbatim`、`Counted`、`Delta`、`ErrorAnswer`）。
 
-## 148. 协议转换的控制面接口（2026-12-04，讨论串 #25 总任务表 T11；迁移 0131，只加三列，可滚动；改契约：`internal/core` 加 `core.ProtocolUsage`、`core.ConverterProvider`、`core.Conversion` 的提供者字段、`core.ProtocolLabel` / `ProtocolDomain`；插件协议、Host API、清单不变）
+## 148. 协议转换的控制面接口（2026-12-04；迁移 0131，只加三列，可滚动；改契约：`internal/core` 加 `core.ProtocolUsage`、`core.ConverterProvider`、`core.Conversion` 的提供者字段、`core.ProtocolLabel` / `ProtocolDomain`；插件协议、Host API、清单不变）
 
 控制台用这些接口展示和切换"谁转换哪个协议"，并在安装、升级插件时让管理员决定是否替换现有的转换器。谁生效的规则见 CONVERT-MATRIX §4.2；本节只写接口。实现：`server/internal/plugin/converters`（`api.go`、`status.go`、`review.go`、`pending.go`）、`server/internal/account/protocol_usage.go`、`server/internal/plugin/install/review_converters.go`。
 
@@ -10462,7 +10461,7 @@ Anthropic Messages 客户端经 Gemini 账号时，历史里的 gts1 签名回�
 
 不带人工批准的升级（`carryOverConsent`）：非内置插件的新版本带来新的高风险项（`risks[].new` 且 `level = high`）时不再自动沿用旧批准，停在等待批准。
 
-**批准回答风险需要 `plugin:grant:high`**（讨论串 #25 t149，无迁移）：版本带来新的高风险项（同上判断，`install.checkAnswerRisks`）时，批准它的人要有 `plugin:grant:high`，否则 403 `answer_risk_forbidden`，`details = {permission: "plugin:grant:high", risks: [<code>…]}`。
+**批准回答风险需要 `plugin:grant:high`**（无迁移）：版本带来新的高风险项（同上判断，`install.checkAnswerRisks`）时，批准它的人要有 `plugin:grant:high`，否则 403 `answer_risk_forbidden`，`details = {permission: "plugin:grant:high", risks: [<code>…]}`。
 
 - 只在批准发生的地方校验：`POST …/consent`，以及带 `consent` 的 `/plugins/upload`、`/plugins/install-from-market`（被拒时上传照常撤销）。
 - **启用、升级沿用已有批准**，不再校验这项权限：`POST /plugins/:key/enable`、`/upgrade` 只要 `plugin:manage`，与宿主高风险权限的做法一致。
@@ -10477,7 +10476,7 @@ Anthropic Messages 客户端经 Gemini 账号时，历史里的 gts1 签名回�
 
 `plugin/api/converters_test.go`（预检、带选择安装、启用、协议页、切换的 dry_run / 409 / 400 / 404 / 403、矩阵、插件列表与详情、事件；批准时的选择在启用后生效且只生效一次）、`plugin/converters/converters_test.go`（`TestStatusAndOffers`、`TestApplyPending`）、`account/protocols_test.go`（`TestProtocolUsage`）、`account/account_test.go`（`TestTypeViewEndpoints`）。
 
-## 149. 打包工具：`validate`、`install` 与旧契约提示（2026-12-04，讨论串 #25 总任务表 S9b；无迁移；核心不变；`sdk/manifest/check` 只加导出函数）
+## 149. 打包工具：`validate`、`install` 与旧契约提示（2026-12-04；无迁移；核心不变；`sdk/manifest/check` 只加导出函数）
 
 ### 149.1 清单检查的一次运行
 
@@ -10518,7 +10517,7 @@ sub2api-plugin install --server <核心地址> [--approve] [--grant <宿主权�
 
 工具：`install_test.go`（只审查、批准时的 consent 体、`--replace-converter` 与 `--confirm-builtin` 各自的请求体与告警、二次验证的两种回答、错误；撤销过的宿主权限默认不授出、`--grant` 授出、必需的被撤销时报错；缺 `--ack-answer-risk` 报错、核心 403 `answer_risk_forbidden` 原样打印；`--grant`、`--ack-answer-risk` 不带 `--approve` 报错且不调核心；`permission_denied` 打印 `host_permissions`）、`validate_test.go`（告警打印、`validate`、全部插件）、`build_test.go`（按目标平台，夹具在 `testdata/canonplugin`、`testdata/sdkplugin`，不依赖真实插件）、`cli_test.go` 的 `TestOutdatedContract`（加 `adapted`、`adaptOptions`、缺 `answer`）。SDK：`retired_test.go`（`OutdatedFields`）。e2e：AC33 加 `adapted`、`adaptOptions`、缺 `answer` 三种清单在上传时以统一提示被拒；清单看不出旧契约的包（没有账号类型的插件）因 `hostCompat` 上限在本协议第一个核心之前被拒，是普通字段错误 `hostCompat` / `incompatible`，不是旧契约提示；只改 `hostCompat` 不重建的包，二进制握手报上一个协议版本，加载时被拒。
 
-## 150. 插件转换器：`ConverterService` 的核心一侧（2026-12-04，讨论串 #25 总任务表 T8；无迁移；改契约：插件协议 `ConverterService` 的两条回答流新增确认帧 `ConvertAck`，IR v1 的 `BlockStart`、`Signature` 事件新增 `client_token`；`internal/core` 加 `core.ConverterPlugin`、`core.ConverterBinding`、`core.ConverterGeneration`、`PluginInfo.SDKVersion`；清单、Host API 不变）
+## 150. 插件转换器：`ConverterService` 的核心一侧（2026-12-04；无迁移；改契约：插件协议 `ConverterService` 的两条回答流新增确认帧 `ConvertAck`，IR v1 的 `BlockStart`、`Signature` 事件新增 `client_token`；`internal/core` 加 `core.ConverterPlugin`、`core.ConverterBinding`、`core.ConverterGeneration`、`PluginInfo.SDKVersion`；清单、Host API 不变）
 
 插件在清单 `converters` 里声明、用 `ConverterService` 提供的"协议 ↔ IR"转换，由核心包成和内置协议同形的两侧，进同一张注册表。谁生效的规则见 CONVERT-MATRIX §4.2，接口见 §148；本节写核心怎么调用插件、怎么判定失败。实现：`server/internal/gateway/convert`（`remote.go`、`remote_reply.go`、`health.go`）、`server/internal/plugin/converters/live.go`、`server/internal/plugin/grpcruntime/converter.go`、`server/internal/plugin/registry`（`addConverters`）、`server/internal/core/ports_converter.go`。
 
@@ -10586,7 +10585,7 @@ sub2api-plugin install --server <核心地址> [--approve] [--grant <宿主权�
 
 `gateway/convert_cut_test.go`（被切断的经转换的流：Responses、Gemini SSE、Gemini 数组分帧、Anthropic 四种客户端各以自己协议的错误事件结尾，上游断开与空闲超时两种切法；数组分帧写出错误元素后闭合）、`gateway/convert/limit_test.go`（调用时限：四种调用各自超时并计失败、时限按每次等待算而不是按整条回答、0 与未设置不限）、`gateway/remote_converter_test.go` 的 `TestRemoteConverterRequestFailureAnswer`（组内只有经插件转换器的账号，转换器崩溃或超时：502 `converter_failed`，不是 529）、`TestConverterCallTimeout`（经网关设置：默认不限、设 1000 毫秒后慢转换器与崩溃的转换器对客户端结果相同且同样计失败、改回 0 立即生效）、`gateway/convert/remote_test.go`（用 SDK 起一个真实的转换器：插件协议客户端经 chat 账号往返、chat 客户端经插件协议账号往返、拒绝与失败的区分、断流；脚本化的坏插件：`seq` 跳号、块外增量、结束后还有事件、帧序错误；`client_tokens` 与事件里的令牌；流式多段签名经插件入站侧到客户端、下一轮带回后原样回到签发账号；客户端 context 取消后回答读到结束且不计失败；排空中的插件不计失败；签发方与签名过滤；`TestHealthWindow`）、`plugin/converters/live_test.go`（重新绑定、选择、IR 版本、健康统计与通知）、`plugin/grpcruntime/converter_test.go`（真实插件进程跨进程往返，停掉实例后调用失败但不计失败）、`gateway/remote_converter_test.go`（回答阶段失败回 502 且上游只被调用一次；请求阶段失败回 502 `converter_failed`；`continue` 策略下客户端中途断开，转换器的流读到结束、不计失败，探测流在探测结束时释放）、`e2e/ac44_plugin_converter_test.go`（测试插件 talk 经 OpenAI 账号往返）。
 
-## 151. 插件负责回答：核心驱动 `ExecuteStream`，核心不再解分帧（2026-12-04，讨论串 #25 总任务表 T7 + S7；无迁移，可滚动；插件协议的 `UpstreamRequest.response_stream` 删除、字段号保留；bedrock 清单改 `answer: "plugin"`）
+## 151. 插件负责回答：核心驱动 `ExecuteStream`，核心不再解分帧（2026-12-04；无迁移，可滚动；插件协议的 `UpstreamRequest.response_stream` 删除、字段号保留；bedrock 清单改 `answer: "plugin"`）
 
 账号类型的上游回答不是它声明的协议时（清单 `platforms[].answer: "plugin"`），一次尝试经 `PlatformService.ExecuteStream`：插件交出最终的上游请求，核心照中继的规则检查并发送，把上游的回答原样喂回插件（错误回答也喂），插件写出声明协议的回答，核心把它当作 `answer{Source: answerPlugin}` 送进回答管线（§147）。插件一侧的接口（`pluginsdk.Answerer`、`AnswerWriter`、`HoldUntilContent`）见 [PLUGIN-DEVELOPMENT.md](PLUGIN-DEVELOPMENT.md)。实现：`server/internal/gateway/answer_stream.go`（驱动）、`server/internal/pluginanswer`（一次调用的帧会话，网关和账号测试共用）、`server/internal/plugin/grpcruntime/execute.go`（`ExecuteStream`）、`server/internal/core/ports_execution.go`（`AnswerPlugin`、`AnswerStream`）。
 
@@ -10665,7 +10664,7 @@ sub2api-plugin install --server <核心地址> [--approve] [--grant <宿主权�
 
 `gateway/answer_stream_test.go`（提交前失败换号、无分类的默认、提交后中断、客户端离开的两种策略、上游超时只切上游、空闲时限、背压、回答头清单、帧乱序、插件崩溃不冷却）、`gateway/answer_bedrock_test.go`、`gateway/plugin_time_limits_test.go`、`pluginanswer/session_test.go`、`plugin/grpcruntime/executestream_test.go`（真实插件进程）、`account/testanswer_test.go`；`plugins/bedrock/internal/bedrock/answer_test.go`、`roundtrip_test.go`；`sdk/irconv/canon/error_body_test.go`。E2E：`e2e/ac44_plugin_answer_test.go`（`answerlines` 测试插件 + mock 上游 `POST /lines`，脚本 `@error-first`、`@error-late`、`@cut`、`@hang-first`、`@hang-late`、`@flood`）。
 
-## 152. bedrock 插件：非 Claude 模型走 Converse（2026-12-04，讨论串 #25 总任务表 S8，设计 §PB.3；无迁移；清单只改 `description`，插件协议、Host API 不变）
+## 152. bedrock 插件：非 Claude 模型走 Converse（2026-12-04，设计 §PB.3；无迁移；清单只改 `description`，插件协议、Host API 不变）
 
 bedrock 的三个账号类型对平台仍只声明 `anthropic.messages`、`answer: "plugin"`。插件内部按**最终发给 Bedrock 的模型 id**（账号的模型映射和推理配置前缀都套用之后）选上游接口。
 
@@ -10740,7 +10739,7 @@ Converse 的 `inputTokens` **不含**缓存读写（AWS 用户指南 “Prompt c
 
 `converse_test.go`：路由表、请求 golden（`testdata/converse/*.request.json` → `*.converse.json`，Nova、Nova 2 高档推理、Llama、Mistral，以及历史里有工具调用时 none 和没带 tools 两种、工具结果为空的占位文本）、回答 golden（`answer.stream.events` → `answer.stream.sse`，`answer.body.json` → `answer.body.messages.json`；`go test -update` 重写）、用量表、停止原因、异常帧与中断、拒绝的请求。`conformance_test.go` 对 Converse 的六个用例跑 `answer=plugin` 的检查。**没有用真实 AWS 账号验证过**，字段以 AWS 官方 API 文档为准。
 
-## 153. 计费与审计收口：账单只读声明协议的回答；使用记录写明谁转换、谁写的回答（2026-12-04，讨论串 #25 总任务表 T13；无迁移，可滚动；改契约：`internal/core` 加 `core.AnswerTrace`、`UsageRecord.Answer`、`AnomalyAnswer`、`AnswerSource*`，`core.ConversionTrace` 加 `Inbound`、`Outbound`；使用记录接口加 `answer_source`；插件协议、Host API、清单不变）
+## 153. 计费与审计收口：账单只读声明协议的回答；使用记录写明谁转换、谁写的回答（2026-12-04；无迁移，可滚动；改契约：`internal/core` 加 `core.AnswerTrace`、`UsageRecord.Answer`、`AnomalyAnswer`、`AnswerSource*`，`core.ConversionTrace` 加 `Inbound`、`Outbound`；使用记录接口加 `answer_source`；插件协议、Host API、清单不变）
 
 ### 153.1 计费读哪里
 
@@ -10796,11 +10795,11 @@ Converse 的 `inputTokens` **不含**缓存读写（AWS 用户指南 “Prompt c
 
 `gateway/billing_combos_test.go`（四种方式 × 流式 / 非流式：账单与原生直通相同；转换路由记提供者；插件回答记轨迹，摘要与上游字节一致）、`gateway/remote_converter_test.go`（插件转换器的提供者进记录）、`gateway/answer_stream_test.go` 的 `TestPluginAnswerWithoutUsageIsUnreported`（未上报并有告警日志）、`usage/answer_source_test.go`（落库、列表与详情的 `answer_source`、汇总不计、自助视图不给）。
 
-## 154. 协议转换全覆盖：IR 1.1、Responses WebSocket 桥、计数互转、嵌入与生图转换、用量路径的筛选求和（2026-12-05，讨论串 #26；无迁移，可滚动；改契约：IR 线格式 `1.0` → `1.1`（只加不改），清单检查放开 `suggestedProtocols` 的 WebSocket 协议与 `converters[]` 的计数协议，用量路径加一种筛选求和写法，`GET /protocols/matrix`、`GET /account-types` 加 `domain`；`internal/core` 加 `core.ProtocolDomainIn`；插件协议、Host API 不变；vertex 插件 0.2.1）
+## 154. 协议转换全覆盖：IR 1.1、Responses WebSocket 桥、计数互转、嵌入与生图转换、用量路径的筛选求和（2026-12-05；无迁移，可滚动；改契约：IR 线格式 `1.0` → `1.1`（只加不改），清单检查放开 `suggestedProtocols` 的 WebSocket 协议与 `converters[]` 的计数协议，用量路径加一种筛选求和写法，`GET /protocols/matrix`、`GET /account-types` 加 `domain`；`internal/core` 加 `core.ProtocolDomainIn`；插件协议、Host API 不变；vertex 插件 0.2.1）
 
-内置平台的 13 个协议之间，凡是有意义的转换都做了：对话之外，嵌入、计数、生图、Responses WebSocket 都放进现有的“入站侧 Parse → IR → 出站侧 Build / Reader → IR 事件 → Writer”管线，靠给 IR 加任务类型和少量字段实现，注册表按任务配对。选路、账号的可勾选列表、控制台、计费读取、插件转换器（`ConverterService`）都沿用现有机制。覆盖矩阵、等级与“不做 / 不适用”的理由见 CONVERT-MATRIX §0.1，映射细节见 CONVERT-MATRIX §3–§9。方案：讨论串 #26 方案 v2（`.project-files/thread26/plan/index.md`）。
+内置平台的 13 个协议之间，凡是有意义的转换都做了：对话之外，嵌入、计数、生图、Responses WebSocket 都放进现有的“入站侧 Parse → IR → 出站侧 Build / Reader → IR 事件 → Writer”管线，靠给 IR 加任务类型和少量字段实现，注册表按任务配对。选路、账号的可勾选列表、控制台、计费读取、插件转换器（`ConverterService`）都沿用现有机制。覆盖矩阵、等级与“不做 / 不适用”的理由见 CONVERT-MATRIX §0.1，映射细节见 CONVERT-MATRIX §3–§9。
 
-同一讨论串里另两件已单独写进契约的改动：`openai.chat → openai.responses` 改经 IR、手写转换器删除（§83.2），文本协议转换的缺陷修复与应答形式跟客户端走（§26.5 末、CONVERT-MATRIX §9.8 末）。
+同一批里另两件已单独写进契约的改动：`openai.chat → openai.responses` 改经 IR、手写转换器删除（§83.2），文本协议转换的缺陷修复与应答形式跟客户端走（§26.5 末、CONVERT-MATRIX §9.8 末）。
 
 ### 154.1 IR 1.1（`sdk/irconv/canon`、`proto/sub2api/ir/v1`、`irwire`）
 
@@ -10903,9 +10902,9 @@ Converse 的 `inputTokens` **不含**缓存读写（AWS 用户指南 “Prompt c
 - 网关：`websocket_bridge_test.go`（CONVERT-MATRIX §10.2 列出的各情形）、`count_local_test.go`、`convert_routing_test.go`、`protocol_binding_test.go`、`gemini_embed_test.go`、`images_test.go`、`gemini_images_test.go`（Gemini 出图模型的使用记录 `ImageOutput` 为 1290）。
 - 账号：`account/protocols_test.go`、`account/selectable_domains_test.go`（Gemini 类型的可勾选列表含嵌入、生图、`responses_ws` 与文本协议并带 `domain`；计数协议、类型声明的协议不可勾选）。
 - 用量：`usagerules` 的筛选求和、`manifest/check/usage_test.go`（`ValidUsagePath` 放行、配额事件与 `usageRequestFields` 拒绝）、`sdk/platforms` 的 Gemini 图片 token。
-- 清单：`manifest/check/answer_test.go`。插件：`plugins/vertex/internal/vertex/upstream_test.go`。控制面：`plugin/api/converters_test.go`、`core/protocol_info_test.go`。web：vitest 与截图（`.project-files/thread26/c1-screens/`）。
+- 清单：`manifest/check/answer_test.go`。插件：`plugins/vertex/internal/vertex/upstream_test.go`。控制面：`plugin/api/converters_test.go`、`core/protocol_info_test.go`。web：vitest 与截图。
 
-## 155. Gemini 生成的形式转换：`generateContent` ↔ `streamGenerateContent`（2026-12-05，讨论串 #25 阶段 7，缺陷 D29；无迁移，可滚动；同日由 §156 改为按端点：两个协议并成 `gemini.generate`，形式转换不再经转换注册表，本节只留仍有效的行为；改契约：`GET /account-types` 的 `endpoints[]`、使用记录 `conversion` 加可选字段 `kind`；`internal/core` 加 `ConversionKindForm`、`ConversionTrace.Kind`；插件协议、Host API、IR 不变）
+## 155. Gemini 生成的形式转换：`generateContent` ↔ `streamGenerateContent`（2026-12-05，缺陷 D29；无迁移，可滚动；同日由 §156 改为按端点：两个协议并成 `gemini.generate`，形式转换不再经转换注册表，本节只留仍有效的行为；改契约：`GET /account-types` 的 `endpoints[]`、使用记录 `conversion` 加可选字段 `kind`；`internal/core` 加 `ConversionKindForm`、`ConversionTrace.Kind`；插件协议、Host API、IR 不变）
 
 `generateContent` 与 `streamGenerateContent` 是同一个请求的两种回答形式：请求体相同，回答是同一份回复，一个整块、一个分块流式。此前只声明其中一个端点的账号类型，另一个端点的客户端全部 404（D29；现有 gemini、vertex、newapi 类型都两个都声明，没有受影响）。现在由**形式转换**互相服务。行为与测试细节见 CONVERT-MATRIX §9.15。
 
@@ -11041,7 +11040,7 @@ Converse 的 `inputTokens` **不含**缓存读写（AWS 用户指南 “Prompt c
 - 核心：`core/upstream_endpoint_test.go`（含 `TestCrossProtocol`、`TestUpstreamEndpointWithoutPlatform`）、`gateway/upstream_endpoint_test.go`（转换与插件拿到的端点、改图要自己的端点）、`gateway/cross_endpoint_test.go`（`TestConvertedEndpointOfADeclaredProtocol`：已声明协议的另一端点经转换不算 cross；`TestFormConversionRoute`）、`gateway/form_conversion_test.go`（只配对 `formOf`、按协议判断、协议转换后再改形式）、`account/testprotocols_test.go`、`account/testendpoint_test.go`（测试带的端点、`usage_protocol` 去空白、`testedEndpoint`）、`account/testusage_test.go`、`account/form_protocols_test.go`（含 `TestConvertedEndpointOfADeclaredProtocol`）、`usage/reserved_facts_test.go`（含 `TestReconcileFactsFallBackToTheProtocol`）、`migrations/protocol_endpoints_db_test.go`（各表、`TestMigration0132RenamesUsageLogs` 的 `hops` 不去重、`TestMigration0132MergesUsageHourly`、`TestMigration0132DropsDeclaredExtraProtocols`、幂等、预检）。
 - 转换：golden 按端点分用例（CONVERT-MATRIX §10.1，`TestGoldenEndpoints` 还检查 `options.stream` 与客户端端点相符）；`convert/remote_endpoint_test.go`（远程转换器的读回答拿到上游端点）。插件：vertex（`TestAPIVersion`）、grok_build、codex、moderation、gemini、newapi、sub2api 的测试按端点。
 
-## 157. 传输桥的 WebSocket 升级 `/ws`、原生 WS 的运行时判断、轮中控制消息（2026-12-06，讨论串 #27；核心 0.3.2；无迁移，可滚动；插件协议（4）、Host API（11）不变；改契约：`plugin.proto` 的 `UpstreamTransport` 加 `websocket = 5`、`ConfigureResponse` 加 `optional bool upstream_websocket = 2`，SDK `clibridge.Config.WebSocket` / `WithWebSocket()` / `Bridge.SetWebSocket()`，清单端点加 `controlMessages`，`internal/core` 加 `core.UpstreamWebSocketer`、`core.UpstreamTransportHandle`、`UpstreamTransportRegistry.UpstreamWebSocket`，`RegisterUpstreamTransport` 改为返回句柄；设计见 `.project-files` 的 thread27/codex-ws-design.md v5）
+## 157. 传输桥的 WebSocket 升级 `/ws`、原生 WS 的运行时判断、轮中控制消息（2026-12-06；核心 0.3.2；无迁移，可滚动；插件协议（4）、Host API（11）不变；改契约：`plugin.proto` 的 `UpstreamTransport` 加 `websocket = 5`、`ConfigureResponse` 加 `optional bool upstream_websocket = 2`，SDK `clibridge.Config.WebSocket` / `WithWebSocket()` / `Bridge.SetWebSocket()`，清单端点加 `controlMessages`，`internal/core` 加 `core.UpstreamWebSocketer`、`core.UpstreamTransportHandle`、`UpstreamTransportRegistry.UpstreamWebSocket`，`RegisterUpstreamTransport` 改为返回句柄）
 
 §143 的传输桥只有请求-响应（`POST /http`）。本节给它加 WebSocket 升级，使声明了 `platform.websocket.v1` 又经传输桥出站的插件由随包辅助进程拨出上游 WebSocket：握手、TLS、帧层都由辅助进程负责，核心只经本机一跳交换消息。核心里没有厂商代码。
 
@@ -11070,8 +11069,8 @@ Converse 的 `inputTokens` **不含**缓存读写（AWS 用户指南 “Prompt c
 2. **上游拒绝（上游回了非 101）**：辅助进程回一个普通 HTTP 响应（状态码建议就用上游的），带 `X-Sub2api-Bridge-Resp`（`status` 是上游状态码，`headers` 是上游响应头），响应体是上游的响应体。核心以 `status`、`headers` 为准（不看本机状态码），`gzip`/`zstd` 编码的响应体按 `/http` 的规则解开，交给网关当作握手被拒：配额观测、`ClassifyError` 决定是否换号，与直连拨号被拒相同。
 3. **本机错误（上游没有回答：拨号、代理、TLS、SSRF 拒绝、参数错误等）**：任意状态码（建议 502），带 `X-Sub2api-Bridge-Error: <说明>`，不带 `X-Sub2api-Bridge-Resp`。核心把它当作连接失败（`ClassifyError` 的 `transport_error`）。
    - **本机容量不足**是本机错误的一种：辅助进程因为自己的上限拒绝建连，没有碰上游。上限由辅助进程自己定。这时回 `503`，`X-Sub2api-Bridge-Error` 的说明**必须以 `local capacity: ` 开头**（含冒号后的空格），例如 `local capacity: websocket connection limit for this account reached (8)`。核心按这个前缀判定为本地失败：只换号，不冷却账号。别的本机错误不得使用这个前缀。
-   - **本机共享状态不可用**是另一种本机错误（2026-12-16，讨论串 #63）：辅助进程要用的跨节点共享状态读写不了时，不发上游。这时 `X-Sub2api-Bridge-Error` 的说明**以 `local state: ` 开头**（`core.BridgeLocalStatePrefix`），例如 `local state: shared state unavailable`，建议 503。核心对它的处理与 `local capacity: ` 相同（157.9）。两个前缀在 `/http`（普通 HTTP 请求）上同样适用。别的本机错误不得使用这两个前缀。
-   - **核心记录这条说明**（2026-12-06，讨论串 #30，核心 0.3.3）：没有上游状态码的失败，`X-Sub2api-Bridge-Error` 的说明（或核心自己的传输错误）写进使用记录的错误信息，走失败策略时也一样；URL 里的用户名密码替换成 `***`。客户端看到的仍是 `upstream request failed`。
+   - **本机共享状态不可用**是另一种本机错误（2026-12-16）：辅助进程要用的跨节点共享状态读写不了时，不发上游。这时 `X-Sub2api-Bridge-Error` 的说明**以 `local state: ` 开头**（`core.BridgeLocalStatePrefix`），例如 `local state: shared state unavailable`，建议 503。核心对它的处理与 `local capacity: ` 相同（157.9）。两个前缀在 `/http`（普通 HTTP 请求）上同样适用。别的本机错误不得使用这两个前缀。
+   - **核心记录这条说明**（2026-12-06，核心 0.3.3）：没有上游状态码的失败，`X-Sub2api-Bridge-Error` 的说明（或核心自己的传输错误）写进使用记录的错误信息，走失败策略时也一样；URL 里的用户名密码替换成 `***`。客户端看到的仍是 `upstream request failed`。
 
 Unix 套接字连不上（辅助进程正在重启）时，核心按 `/http` 的同一组间隔（50、150、300 毫秒）重试本机连接；本机请求的头和 Meta 不变。
 
@@ -11134,12 +11133,12 @@ Unix 套接字连不上（辅助进程正在重启）时，核心按 `/http` 的
 
 ### 157.9 传输桥的本机拒绝：换号、不冷却
 
-- 辅助进程因为**自己的**连接上限拒绝打开上游 WebSocket 时，回 157.2 的第 3 种回答（建议 503），`X-Sub2api-Bridge-Error` 以 `local capacity: ` 开头（`core.BridgeLocalCapacityPrefix`）。因为跨节点共享状态读写不了而拒绝时（讨论串 #63），说明以 `local state: ` 开头（`core.BridgeLocalStatePrefix`）。两者在 `/ws` 和 `/http` 上都适用。
+- 辅助进程因为**自己的**连接上限拒绝打开上游 WebSocket 时，回 157.2 的第 3 种回答（建议 503），`X-Sub2api-Bridge-Error` 以 `local capacity: ` 开头（`core.BridgeLocalCapacityPrefix`）。因为跨节点共享状态读写不了而拒绝时，说明以 `local state: ` 开头（`core.BridgeLocalStatePrefix`）。两者在 `/ws` 和 `/http` 上都适用。
 - **存储慢时的上界**：辅助进程经插件读写核心 KV（§166）时，不另设时限，跟随发起它的请求；核心放弃请求就关掉到传输桥的连接。事实上的上界是核心的 Redis 客户端：go-redis 默认读写超时 5 秒，超时和断连时最多重试 3 次，所以 Redis 一直卡着时一次 KV 调用约 20 秒后报错。可以用 Redis URL 的参数调（`read_timeout`、`write_timeout`、`max_retries`）。不要为此打开 `ContextTimeoutEnabled`：命令中途被取消时 Redis 端照样执行完，调用方却以为没写成。管理员配置的响应头超时不要短于“Redis 超时 × 重试次数”（默认约 20 秒），否则 Redis 慢时会按上游超时冷却账号、计入失败策略。
 - `clitransport` 把这两种前缀（`/ws` 与 `/http` 两条路径，`bridgeLocalError`）和 157.1 的 `does not serve websocket upgrades` 都包成 `core.ErrUpstreamTransportLocal`；`/http` 上这类拒绝和预写错误一样不报告请求已写出（`WroteRequest`），失败策略不会把它当作结果未知。网关拨号（WebSocket 握手）或发 HTTP 请求（`call.send`，2026-12-16 起；此前 HTTP 路径把它当传输错误交给插件分类）遇到它时不问插件的 `ClassifyError`，按 `plugin_unavailable` 换号：不冷却、不停用账号；有失败策略时也不跑账号规则（同 `planAvailabilityFailure`）；`local_failure` 为真，健康统计不计。所有账号都这样被拒时，这一轮按“没有可用账号”（503）失败。没有失败策略时，这样换号不释放会话的粘性绑定（`gwError.LocalTransport`，`call.failOver`）：这一轮换到别的账号，会话的下一轮仍回原账号（上游缓存在那里）。传输桥整体不可用（插件重启中的 fail-closed）和 unix 辅助进程重试用完后的拨号错误也包成 `core.ErrUpstreamTransportLocal`。
 - 这两种拒绝都由核心识别，不会交给插件的 `ClassifyError`。
 
-## 158. 清单的模型协议建议 `suggestedModelProtocols`；第一方插件的建议协议调整（2026-12-07，讨论串 #31；核心 0.3.4；无迁移，可滚动；插件协议（4）、Host API（11）不变；改契约：清单账号类型加 `suggestedModelProtocols`（`manifest.ModelProtocolRule`、`manifest.MaxSuggestedModelProtocols`），`conversionOptions` 的键放宽，`GET /account-types` 加 `suggested_model_protocols`；codex 0.7.0）
+## 158. 清单的模型协议建议 `suggestedModelProtocols`；第一方插件的建议协议调整（2026-12-07；核心 0.3.4；无迁移，可滚动；插件协议（4）、Host API（11）不变；改契约：清单账号类型加 `suggestedModelProtocols`（`manifest.ModelProtocolRule`、`manifest.MaxSuggestedModelProtocols`），`conversionOptions` 的键放宽，`GET /account-types` 加 `suggested_model_protocols`；codex 0.7.0）
 
 ### 158.1 口径
 
@@ -11175,7 +11174,7 @@ newapi、sub2api、typesafe 不变。codex 要求核心 0.3.4：旧核心不认�
 - 清单：`check/answer_test.go` 的 `TestAnswerAndConverterRules`（`suggestedModelProtocols` 的合法与各种错误、`conversionOptions` 放宽）。
 - 核心：`account/suggested_test.go`（API 新建不套用建议、类型视图、按 codex 建议保存的账号的调度判定）。
 
-## 159. 插件请求核心立即查一次额度 `HostService.RefreshAccountQuota`；codex 恢复按需查询 `wham/usage`（2026-12-07，讨论串 #32，用户要求“手动刷新时直接查上游”“用了重置卡后自动再查一次”；核心 0.3.5；无迁移，可滚动；插件协议（4）、Host API（11）不变；改契约：`host.proto` 加 `RefreshAccountQuota`（`RefreshAccountQuotaRequest` / `RefreshAccountQuotaResponse`），SDK 加 `pluginsdk.RefreshAccountQuota`，`internal/core` 加 `core.PluginQuotaRefresher`；codex 0.7.1，`sub2api-codex-cli` 对 `wham/*` 排官方请求头顺序；159.5 起：`AccountAutomaticState.clear_reason_prefix`、`QuotaResult.automatic_state`，codex 额度回落后自动解除用满停用；159.6：插件出站一律经传输桥，缺代理时 fail-closed；159.7：占位窗口只替换、不新增；159.8：grok_build 0.3.2 额度快照与用满暂停到本期结束）
+## 159. 插件请求核心立即查一次额度 `HostService.RefreshAccountQuota`；codex 恢复按需查询 `wham/usage`（2026-12-07，用户要求“手动刷新时直接查上游”“用了重置卡后自动再查一次”；核心 0.3.5；无迁移，可滚动；插件协议（4）、Host API（11）不变；改契约：`host.proto` 加 `RefreshAccountQuota`（`RefreshAccountQuotaRequest` / `RefreshAccountQuotaResponse`），SDK 加 `pluginsdk.RefreshAccountQuota`，`internal/core` 加 `core.PluginQuotaRefresher`；codex 0.7.1，`sub2api-codex-cli` 对 `wham/*` 排官方请求头顺序；159.5 起：`AccountAutomaticState.clear_reason_prefix`、`QuotaResult.automatic_state`，codex 额度回落后自动解除用满停用；159.6：插件出站一律经传输桥，缺代理时 fail-closed；159.7：占位窗口只替换、不新增；159.8：grok_build 0.3.2 额度快照与用满暂停到本期结束）
 
 ### 159.1 背景
 
@@ -11206,7 +11205,7 @@ codex 自 0.1.7 只靠响应头被动采样额度（私有仓库的 PLUGIN-CODEX
 
 - 核心：`account/quota_test.go` `TestRefreshPluginAccountQuota`（别的插件的账号与不存在的 id 回 not_found、没有 `quota.query` 回 invalid_argument、`auto_disabled` 且不可调度的账号连续两次都查且快照被替换、失败记在快照上不改账号状态）；`grpcruntime/host_account_request_test.go` `TestHostRefreshAccountQuota`。
 
-### 159.5 额度回落后自动解除“用满”停用（用户决定 2026-12-07，#32）
+### 159.5 额度回落后自动解除“用满”停用（用户决定 2026-12-07）
 
 用户要求：手动刷新或用了重置卡后的自动查询，`wham/usage` 显示额度已回落时，清掉账号因“额度用满”被插件设置的自动停用与冷却；只清插件自己因额度满设的，不动管理员停用和其它原因的停用；查询失败不动状态。
 
@@ -11229,7 +11228,7 @@ codex 0.7.1 的用法（私有仓库的 PLUGIN-CODEX.md §8.1）：`rate_limit.l
 
 声明了 `exec` + `net.direct` 的插件，`grpcruntime` 标为必须经桥（`requiresDirectBridge`）：核心替它发的全部请求都经 `core.PluginEgress.WrapEgress` → `clitransport.Router.WrapEgress` 换成桥的 `RoundTripper`（§143.1），没有桥时失败，不回退核心的 Go 传输。codex 的请求清单已移到私有仓库。
 
-### 159.7 占位窗口只替换、不新增（审查意见，#32）
+### 159.7 占位窗口只替换、不新增（审查意见）
 
 额度查询结果里“只有 `utilization_unknown: true`、其它字段全空”的窗口是占位，含义是“这次上游没报这个窗口”。`CompleteAccountQuota` 合并时，占位窗口只替换快照里已有的同名 key（旧的 100% 不会留下），快照里没有的 key 不写入。例如计划没有 5 小时窗口的账号，强制刷新不会留下一个永久的 `5h: 未知`。带重置时间、状态、用量或上限的未知窗口仍是正常窗口，照常写入。SQL：`(windows || new) - ARRAY(占位 key 中旧快照没有的)`。测试：`store/account_quota_test.go` `TestQuotaCompletePlaceholderOnlyReplaces`，SQL 快照 `TestSQLQuotaComplete`。
 
@@ -11237,7 +11236,7 @@ codex 0.7.1 的用法（私有仓库的 PLUGIN-CODEX.md §8.1）：`rate_limit.l
 
 只涉及插件，已移到私有仓库。
 
-## 160. 插件详情标签页通知账号已变；codex 用了重置次数后再读用量（2026-12-09，讨论串 #41，线上问题：用了重置次数后列表仍显示“自动禁用”和 100%，要刷新整页才变；用户要求用完后自动关闭详情并刷新这一行；无迁移，可滚动；插件协议（4）、Host API（11）、界面包版本（4.3.0）不变；codex 0.7.2）
+## 160. 插件详情标签页通知账号已变；codex 用了重置次数后再读用量（2026-12-09，线上问题：用了重置次数后列表仍显示“自动禁用”和 100%，要刷新整页才变；用户要求用完后自动关闭详情并刷新这一行；无迁移，可滚动；插件协议（4）、Host API（11）、界面包版本（4.3.0）不变；codex 0.7.2）
 
 ### 160.1 控制台：`account.detail.tabs` 的 `changed` 事件
 
@@ -11250,7 +11249,7 @@ codex 0.7.1 的用法（私有仓库的 PLUGIN-CODEX.md §8.1）：`rate_limit.l
 
 只涉及插件，已移到私有仓库。
 
-## 161. 低危安全修复：退款与调余额的对象、原因、上限，兑换码面值，控制台请求体上限（2026-12-09，讨论串 #36，安全审计 L-2、L-3、L-4、L-5、L-7、L-9、I-8；迁移 0133（只加约束，`NOT VALID`）；插件协议（4）、Host API（11）不变；改契约：`POST /users/:id/balance/adjust` 必须带 `Idempotency-Key` 与 `note`，`usage.Service.Users`）
+## 161. 低危安全修复：退款与调余额的对象、原因、上限，兑换码面值，控制台请求体上限（2026-12-09，安全审计 L-2、L-3、L-4、L-5、L-7、L-9、I-8；迁移 0133（只加约束，`NOT VALID`）；插件协议（4）、Host API（11）不变；改契约：`POST /users/:id/balance/adjust` 必须带 `Idempotency-Key` 与 `note`，`usage.Service.Users`）
 
 ### 161.1 使用记录退款校验对象（L-2）
 
@@ -11283,7 +11282,7 @@ codex 0.7.1 的用法（私有仓库的 PLUGIN-CODEX.md §8.1）：`rate_limit.l
 
 只涉及插件与它的传输桥，已移到私有仓库。
 
-## 163. 账号探测：宿主权限 `accounts.probe` 与 `ListInspectableAccounts`、`ProbeAccountModel`、`SetInspectedAccountAutoState`（2026-12-13，讨论串 #49 块 A，“模型检测”插件的核心契约；随核心 0.3.11 上线（0.3.9 已是 2026-12-12 的 codex 0.7.5 发布）；无迁移，可滚动；插件协议（4）、Host API（11）不变；改契约：`host.proto` 加三个 RPC 与消息，清单宿主权限加 `accounts.probe`，SDK 加 `pluginsdk.ListInspectableAccounts` / `ProbeAccountModel` / `SetInspectedAccountAutoState`、`protocol.ProbePermission` / `ProbeProtocols` / `CheckProbe`、`pluginsdktest.FakeHost` 的三个处理函数，`internal/core` 加 `core.AccountProber`）
+## 163. 账号探测：宿主权限 `accounts.probe` 与 `ListInspectableAccounts`、`ProbeAccountModel`、`SetInspectedAccountAutoState`（2026-12-13，“模型检测”插件的核心契约；随核心 0.3.11 上线（0.3.9 已是 2026-12-12 的 codex 0.7.5 发布）；无迁移，可滚动；插件协议（4）、Host API（11）不变；改契约：`host.proto` 加三个 RPC 与消息，清单宿主权限加 `accounts.probe`，SDK 加 `pluginsdk.ListInspectableAccounts` / `ProbeAccountModel` / `SetInspectedAccountAutoState`、`protocol.ProbePermission` / `ProbeProtocols` / `CheckProbe`、`pluginsdktest.FakeHost` 的三个处理函数，`internal/core` 加 `core.AccountProber`）
 
 模型检测插件要核对**所有插件**的账号是否真是它们声称的模型：用账号自己的原生对话协议发一段诊断提示词，看回答，不符就自动停用。核心为此开放三个宿主调用，都要求高风险宿主权限 `accounts.probe`（不带 scope，带了按 `net.direct` 的规则以 `unsupported` 拒绝；控制台权限目录同步风险与中英文文案）。没有这个授予时三个调用都是 `PERMISSION_DENIED`，账号模块不会被调到；核心模块不提供探测时为 `UNAVAILABLE`。
 
@@ -11296,7 +11295,7 @@ codex 0.7.1 的用法（私有仓库的 PLUGIN-CODEX.md §8.1）：`rate_limit.l
 
 ### 163.2 `ProbeAccountModel`
 
-请求：`account_id`、`model`（客户端模型名，映射前）、`prompt`（必填，≤ 32768 字节）、`max_output_tokens`（0 不设上限、交给协议：Anthropic 用构建器默认的 `max_tokens`，其余不带；大于 16384 截到 16384；负数拒绝）、`timeout_seconds`（整条探测的时限，含插件调用、发送和把回答读完；0 取默认 300 秒（`protocol.ProbeDefaultTimeout`），大于 900 截到 900（`ProbeMaxTimeout`），负数拒绝；讨论串 #67 起）。参数由 `protocol.CheckProbe` 检查，SDK 发送前和宿主收到后用同一函数；时限由 `protocol.ProbeTimeout` 算出。
+请求：`account_id`、`model`（客户端模型名，映射前）、`prompt`（必填，≤ 32768 字节）、`max_output_tokens`（0 不设上限、交给协议：Anthropic 用构建器默认的 `max_tokens`，其余不带；大于 16384 截到 16384；负数拒绝）、`timeout_seconds`（整条探测的时限，含插件调用、发送和把回答读完；0 取默认 300 秒（`protocol.ProbeDefaultTimeout`），大于 900 截到 900（`ProbeMaxTimeout`），负数拒绝）。参数由 `protocol.CheckProbe` 检查，SDK 发送前和宿主收到后用同一函数；时限由 `protocol.ProbeTimeout` 算出。
 
 选协议：账号类型原生声明、账号对该模型原生开放的上述四个协议里，按 `model_protocols` 的顺序取第一个；账号 `models` 不含该模型、或没有这样的协议时返回 `FAILED_PRECONDITION`（核心错误码 `no_native_protocol`），绝不走转换。账号不存在为 `NOT_FOUND`，账号类型的插件未启用为 `UNAVAILABLE`。
 
@@ -11308,9 +11307,9 @@ codex 0.7.1 的用法（私有仓库的 PLUGIN-CODEX.md §8.1）：`rate_limit.l
 4. 插件收到的 `ExecuteRequest` 与网关一致：`Account.platform` 是端点的平台，`RequestMeta` 带 `request_id`（`probe-<uuid>`）、`protocol` / `client_protocol`、映射后的 `model`、`stream`、全局层与账号层合成的 `environment`、`endpoint`、`upstream_endpoint`、`account_id`，模型在路径参数里的端点（Gemini）带 `path_params`；`inbound_headers` 为空；`extract_usage` 按端点的 `usageSource`；
 5. 回答由插件写的端点（`answer: "plugin"` 且用量不由插件读，如 bedrock、vertex）走 `ExecuteStream`（与 §151 账号测试同一套驱动），其余走 `Execute`：不等待的 relay 在 `Execute` 返回后由核心发出，等待的 relay 在 `Relay` 回调里发出并把观测（非流式带整个响应体）或失败交给插件；
 6. relay 的检查与网关的 `relay_check` 相同：`protocol.CheckRelayHeaders`、`core.CheckPluginUpstream`（清单 `externalServices` 或账号自己的上游地址，加管理员的插件网络访问）、SSRF 守卫（直连解析检查，经代理只拒字面私有地址；`SUB2API_GATEWAY_ALLOW_PRIVATE_UPSTREAM` 放开）；请求头分层为插件默认头、账号覆盖的决定、插件权威头；不跟随重定向；
-7. 回答整份读取，不设大小上限（讨论串 #77/#78：原先写死的 512 KiB 会把长回答静默截断、判成不完整并被反复重发；回答只用于解码、不转发，读取由 `timeout_seconds` 约束，符合 §112.16）；2xx 时按 `Content-Type`（`text/event-stream` 为流，含 `json` 为单体，否则按构建结果）用 `BuiltinOutbound(协议).NewReader` 解码收到的回答：拼接文本增量作为 `text`，最后一个用量事件（没有时取 `Start.usage_in`）给出 `input_tokens`（含缓存读写）与 `output_tokens`（拿不到为 0），结束事件归一化为 `finish_reason`；流里的错误事件作为失败。
+7. 回答整份读取，不设大小上限（原先写死的 512 KiB 会把长回答静默截断、判成不完整并被反复重发；回答只用于解码、不转发，读取由 `timeout_seconds` 约束，符合 §112.16）；2xx 时按 `Content-Type`（`text/event-stream` 为流，含 `json` 为单体，否则按构建结果）用 `BuiltinOutbound(协议).NewReader` 解码收到的回答：拼接文本增量作为 `text`，最后一个用量事件（没有时取 `Start.usage_in`）给出 `input_tokens`（含缓存读写）与 `output_tokens`（拿不到为 0），结束事件归一化为 `finish_reason`；流里的错误事件作为失败。
 
-**完整回答**（讨论串 #67，用户决定：不做早停）：`ok` 只在 2xx、解码无错且 `finish_reason` 为 `"stop"` 时为真。`finish_reason` 的取值（`account.probeFinish`，`protocol.ProbeFinishStop`）：
+**完整回答**（用户决定：不做早停）：`ok` 只在 2xx、解码无错且 `finish_reason` 为 `"stop"` 时为真。`finish_reason` 的取值（`account.probeFinish`，`protocol.ProbeFinishStop`）：
 
 | 结束事件（IR `Finish`） | `finish_reason` |
 |---|---|
@@ -11323,7 +11322,7 @@ codex 0.7.1 的用法（私有仓库的 PLUGIN-CODEX.md §8.1）：`rate_limit.l
 | `REASON_UNSPECIFIED` | `other` |
 | 没有收到结束事件（流被截断、超时、出错） | `""` |
 
-上游写了不在上表里的结束原因时不放宽：例如 Chat 兼容上游返回非标准的 `finish_reason`（`eos`、`end` 等），Chat 读取器把未知原词记为 `REASON_STOP` 并保留原词，原词不在正常结束的列表里，归一为 `other`，探测按 `incomplete_answer` 失败（用户要求“必须正常结束”，讨论串 #67）。
+上游写了不在上表里的结束原因时不放宽：例如 Chat 兼容上游返回非标准的 `finish_reason`（`eos`、`end` 等），Chat 读取器把未知原词记为 `REASON_STOP` 并保留原词，原词不在正常结束的列表里，归一为 `other`，探测按 `incomplete_answer` 失败（用户要求“必须正常结束”）。
 
 2xx 且解码成功但 `finish_reason` 不是 `"stop"`：`ok=false`、`error_code="incomplete_answer"`，`error_message` 写明结束原因（没有结束事件时说明回答没有结束），`text`、`finish_reason`、两个 token 数照常返回。
 
@@ -11331,12 +11330,12 @@ codex 0.7.1 的用法（私有仓库的 PLUGIN-CODEX.md §8.1）：`rate_limit.l
 
 非 2xx、传输失败、插件失败或解码失败**不是 RPC 错误**：返回 `ok=false` 与 `status_code`、`error_code`、`error_message`（上游错误体里的错误码、最多 1 KiB 的消息，不含凭证）。上游回 401 且类型声明了 `refresh` 时先续期凭证、再发一次，两次共用 `timeout_seconds`，下面的日志、使用记录和返回值只有最后一次的（核心 0.3.25 起，§175.2）。探测不改 `last_test_*`、不改 `last_used_at`、不调用 `ClassifyError`、不触发冷却与失败策略；记一行 `INFO` 日志（插件、账号、模型、协议、状态、错误码、结束原因、耗时，不含提示词与回答）。
 
-**使用记录**（讨论串 #67，用户决定：每条 probe 写一条使用记录但不计费）：每次真正开始的探测（请求检查与选协议通过之后，含出口、构建失败和超时）都经 `core.Settler.Submit` 写一行 `usage_logs`，**不扣费**：
+**使用记录**（用户决定：每条 probe 写一条使用记录但不计费）：每次真正开始的探测（请求检查与选协议通过之后，含出口、构建失败和超时）都经 `core.Settler.Submit` 写一行 `usage_logs`，**不扣费**：
 
 - `source_plugin` 为调用插件的 key（迁移 0135 新增列，`varchar(64)`，网关请求为 `''`；`core.UsageRecord.SourcePlugin`）；`user_id`、`api_key_id`、`group_id` 为 0（无外键，不属于任何用户）；`account_id`、`plugin_key` / `plugin_version`（账号类型的插件）、`account_type`、`platform`、`protocol` / `upstream_protocol`（探测协议）、`endpoint`、`model`（客户端模型）、`upstream_model`、`stream`、`status_code`、`success`（= `ok`）、`error_type`（= `error_code`，如 `incomplete_answer`、`probe_timeout`）、`error_message`、token（`usage_semantics` 为 `inclusive`）、`latency_ms`（整条探测）、`created_at`（探测开始）、`request_id`（与 `RequestMeta.request_id` 相同的 `probe-<uuid>`）。
 - `billing_status = 'free'`、`total_cost = 0`、`base_cost` 为 NULL：用户余额与账本、Key 额度（`apikey_quota_track` 只算 `billed`/`reserved`）、账号用量里的费用（`account_usage_*` 同样只算 `billed`/`reserved`）、统计与小时汇总里的费用都不计入；请求数与 token 计入账号用量和按模型等维度的统计（这是账号上游真实发生的用量；概览与按用户汇总除外，见下）。不发 `usage.recorded` 事件。
 - 参考成本：模型有价格时（`core.Pricer.Resolve`，分组 0 即全局价，倍率 1）记录带上价格，`usage` 按与计费相同的 `priceOf` 计算，结果只写进 `billing_detail.reference_cost`（`billing_detail.total_cost` 为 0，`breakdown`、`tier` 等照常）；没有价格或计算失败时没有参考成本。
-- 统计（2026-12-16 讨论串 #69 统一口径）：运营方与用户自己的概览（`/usage/overview`、`/me/usage/overview`：各窗口总量、今日活跃用户）、汇总（`/usage/summary`、`/me/usage/summary` 的所有 `group_by`，含 `none`、`group`、`api_key`）和实时指标（`/usage/realtime`、`/me/usage/realtime`，§66.7）默认按 `user_id <> 0` 排除探测记录（`usage.noProbes`；小时汇总也带 `user_id` 维度，照样走汇总表）。汇总和实时指标显式传 `source=plugin`（只看探测）或 `source=all`（两者都算）时不再默认排除，这两种查询读明细表、不走小时汇总；`group_by=user` 无论 `source` 都排除 `user_id = 0`。概览没有 `source` 参数，总是排除。账号侧（§103.5：`/account-usage/overview`、`summary`、`realtime`）和账号用量（`account_usage_*`，计请求数与 token，费用为 0）按设计保留探测记录。导出的“用户”列对探测记录写来源名称（`modelcheck` 为“模型检测”/“Model check”，其他为 `plugin:<key>`）。
+- 统计（2026-12-16 统一口径）：运营方与用户自己的概览（`/usage/overview`、`/me/usage/overview`：各窗口总量、今日活跃用户）、汇总（`/usage/summary`、`/me/usage/summary` 的所有 `group_by`，含 `none`、`group`、`api_key`）和实时指标（`/usage/realtime`、`/me/usage/realtime`，§66.7）默认按 `user_id <> 0` 排除探测记录（`usage.noProbes`；小时汇总也带 `user_id` 维度，照样走汇总表）。汇总和实时指标显式传 `source=plugin`（只看探测）或 `source=all`（两者都算）时不再默认排除，这两种查询读明细表、不走小时汇总；`group_by=user` 无论 `source` 都排除 `user_id = 0`。概览没有 `source` 参数，总是排除。账号侧（§103.5：`/account-usage/overview`、`summary`、`realtime`）和账号用量（`account_usage_*`，计请求数与 token，费用为 0）按设计保留探测记录。导出的“用户”列对探测记录写来源名称（`modelcheck` 为“模型检测”/“Model check”，其他为 `plugin:<key>`）。
 - 控制台使用记录接口：列表与详情多 `source_plugin` 字段；`source=gateway|plugin|all`（`all` 与不传相同，只对上面的运营方统计有区别；其他值 400）按来源筛选、`source_plugin=<key>` 精确筛选（两者都不走小时汇总）。界面在“用户”处显示来源名称（`usage.sources.<key>`，`modelcheck` 为“模型检测”，没有文案时显示 key），管理员筛选的“更多筛选”里有“来源”，计费详情显示“参考费用（不计费）”。
 - 账号控制台的“测试”不经这条路径，仍不写使用记录。
 
@@ -11348,9 +11347,9 @@ codex 0.7.1 的用法（私有仓库的 PLUGIN-CODEX.md §8.1）：`rate_limit.l
 
 ### 163.4 测试
 
-`sdk/manifest/check` `TestAccountProbePermissionTakesNoScope`；`sdk/pluginsdk` `TestAccountProbeCalls`、`TestAccountProbeCallsRequireHost`；`server/internal/plugin/grpcruntime` `TestHostAccountProbeNeedsGrant`、`TestHostAccountProbeWithGrant`、`TestHostAccountProbeUnavailable`；`server/internal/account` `TestListInspectableAccounts`、`TestProbeAccountModelNativeResponses`（codex 式流式 Responses、模型映射、参数与请求头覆盖、传输桥、账号不变）、`TestProbeAccountModelNativeProtocols`（openai.chat、anthropic.messages、gemini.generate、`ExecuteStream`）、`TestProbeAccountModelWaitedRelay`、`TestProbeAccountModelFailure`、`TestProbeAccountModelRefusals`、`TestSetInspectedAccountAutoState`；讨论串 #67：`TestProbeAccountModelFinishReasons`（各协议的正常结束、length、content_filter、refusal、tool_calls、other、流被截断）、`TestProbeAccountModelTimeout`、`TestProbeAccountModelUsageRecord`，`sdk/protocol` `TestProbeTimeout`，`server/internal/usage` `TestProbeRecordIsFree`（免费、无用户、参考成本、无账本与事件、来源筛选）。
+`sdk/manifest/check` `TestAccountProbePermissionTakesNoScope`；`sdk/pluginsdk` `TestAccountProbeCalls`、`TestAccountProbeCallsRequireHost`；`server/internal/plugin/grpcruntime` `TestHostAccountProbeNeedsGrant`、`TestHostAccountProbeWithGrant`、`TestHostAccountProbeUnavailable`；`server/internal/account` `TestListInspectableAccounts`、`TestProbeAccountModelNativeResponses`（codex 式流式 Responses、模型映射、参数与请求头覆盖、传输桥、账号不变）、`TestProbeAccountModelNativeProtocols`（openai.chat、anthropic.messages、gemini.generate、`ExecuteStream`）、`TestProbeAccountModelWaitedRelay`、`TestProbeAccountModelFailure`、`TestProbeAccountModelRefusals`、`TestSetInspectedAccountAutoState`：`TestProbeAccountModelFinishReasons`（各协议的正常结束、length、content_filter、refusal、tool_calls、other、流被截断）、`TestProbeAccountModelTimeout`、`TestProbeAccountModelUsageRecord`，`sdk/protocol` `TestProbeTimeout`，`server/internal/usage` `TestProbeRecordIsFree`（免费、无用户、参考成本、无账本与事件、来源筛选）。
 
-## 164. 内置插件 `modelcheck`（模型检测）0.1.0：可插拔验证组件、三级规则、平台定时巡检、自动停用与账号页 4 处扩展点（2026-12-13，讨论串 #49 块 B、C；依赖 §163 的 `accounts.probe`；插件自己的迁移 `0001_init.sql`，核心无迁移，可滚动；插件协议（4）、Host API（11）、界面包版本（4.3.0）不变；`hostUICompat: "^4.3"`）
+## 164. 内置插件 `modelcheck`（模型检测）0.1.0：可插拔验证组件、三级规则、平台定时巡检、自动停用与账号页 4 处扩展点（2026-12-13；依赖 §163 的 `accounts.probe`；插件自己的迁移 `0001_init.sql`，核心无迁移，可滚动；插件协议（4）、Host API（11）、界面包版本（4.3.0）不变；`hostUICompat: "^4.3"`）
 
 核对账号是否真的是它声称的模型。只检测**原生**声明并开放 `openai.responses`、`openai.chat`、`anthropic.messages`、`gemini.generate` 之一的账号（§163.1 的 `native_protocols`），经 `ProbeAccountModel` 走账号自己的整条转发链路发挑战题，绝不经 `extra_protocols` 的转换；挑战题生成与概率计算在插件进程内完成，账号凭证与请求、回答不发往任何第三方。文案统一用中性的“模型检测 / Model Verification”“指纹相符 / 指纹不符 / 待检测”。
 
@@ -11434,7 +11433,7 @@ codex 0.7.1 的用法（私有仓库的 PLUGIN-CODEX.md §8.1）：`rate_limit.l
 
 插件界面：`messages.spec.ts`；`decorations.spec.ts`（浮层里样本不足的模型显示“置信度不可用 · 基于 n/3 条有效样本”、不显示百分比；`/summary` 一次请求合并多行、行内第一个模型（相符、不符带校准概率，样本不足、置信度不足、待检测、检测中、失败，长模型名的 `title`）、多模型的 `M/T` 小徽章（后面的模型不符时为 danger，单模型不显示）、没有模型时的 `✗ 指纹 2/4`、未纳管不渲染、检测中与 `?`、浮层列出全部模型的最高概率模型、芯片的 `setIds` 切换与无权限不请求）；`accountTab.spec.ts`（最高概率与 Top-3、样本不足不显示百分比与 Top-3、单账号覆盖的保存与重读、豁免、整号检测、两种时间格式）；`configTab.spec.ts`（周期定时器与自动停用经保存栏保存、自定义 Cron 须 5 段、删除规则不带走策略草稿、控制台未提供的周期原样列出）。CI：`sh .github/next-ci/next-check-plugin-ui.sh next/plugins/modelcheck/ui/native`。
 
-### 164.9 0.2.1：补发凑满样本、样本不足、等价模型、跳过停用账号（2026-12-16，讨论串 #65；插件迁移 `0002_insufficient.sql`，核心无迁移，可滚动）
+### 164.9 0.2.1：补发凑满样本、样本不足、等价模型、跳过停用账号（2026-12-16；插件迁移 `0002_insufficient.sql`，核心无迁移，可滚动）
 
 Ikale 只有一轮 3 条回答都有效（数字个数 ≥ max(80, ⌈0.55 × 要求个数⌉)）时才给校准概率，即官网显示的“置信度”。上游过载（`server_is_overloaded`、529）或回答流截断（核心报 `invalid_answer`）时凑不满，SDK 只给排名。0.2.0 把排名的 Borda 票份额（上限 2/(N+1)，N=83 时约 2.4%）当概率显示，并判为 `mismatched`。
 
@@ -11444,7 +11443,7 @@ Ikale 只有一轮 3 条回答都有效（数字个数 ≥ max(80, ⌈0.55 × �
 - **跳过停用账号**：账号目录状态为 `disabled`（管理员停用）或 `error` 的账号，“立即检测”、新纳入首检和定时巡检都不入队。`auto_disabled` 照常检测，这样插件重新相符后才能解除自己加的停用。批任务开始检测每个（账号、模型）前再看一次账号状态：账号目录超过 1 分钟就重读。期间被停用的账号不发探测，该对象记为 `error`（`skipped: the account is disabled`），运行消息里另计 `skipped`。
 - **界面**：状态“样本不足 / Insufficient samples”。结果表、账号详情、账号列表浮层对没有置信度的结论显示“置信度不可用 · 基于 n/3 条有效样本”，不显示百分比、概率条和 Top-3。浮层头部显示“n 个样本不足”。“检测结果”页多一张“样本不足”计数卡。
 
-### 164.10 0.3.0：75% 阈值与各轮计票、置信度不足、检测明细、参考库随插件内置（2026-12-16，讨论串 #67，用户决定见 `.project-files/thread67/discussion.md` §0.1；插件迁移 `0003_votes_history.sql`、`0004_mismatch_model.sql`，核心无迁移，可滚动）
+### 164.10 0.3.0：75% 阈值与各轮计票、置信度不足、检测明细、参考库随插件内置（2026-12-16，用户决定；插件迁移 `0003_votes_history.sql`、`0004_mismatch_model.sql`，核心无迁移，可滚动）
 
 本节取代 §164.9 里“只要有一轮校准，就按校准概率判定”、§164.5 里只看 `mismatched` / `matched` 的说法和自动停用原因里的 `top match`，其余照旧。
 
@@ -11458,14 +11457,14 @@ Ikale 只有一轮 3 条回答都有效（数字个数 ≥ max(80, ⌈0.55 × �
 - **补发预算与运行窗口**（取代 §164.9 的 4 分钟预算和下面“运行超时仍是 30 分钟、离截止 10 分钟停”；0.3.2 起预算按轮计、数值见 §164.12）：补发预算（`verifier.DefaultRetry.Budget`）改为 10 分钟，与单条时限相同——很快失败的题（过载、截断、数字不够）仍会补发，用满 10 分钟的题不再补发，所以补发不会让一轮超过一条探测的时间。一次检测最长约 `轮数 × 10 分钟 + 1 分钟`（`runWindow`，再加 30 秒写结果）。任务时限（`taskTimeout`）改为 1 小时（集群任务的上限）；一次运行在离截止不足 `runWindow(轮数)`（3 轮 31.5 分钟，5 轮 51.5 分钟）时不再开始新的检测，等在途的做完后以 `ContinueAfter` 续跑；同一账号后面的模型不开始，保持 running，由续跑的运行接着测。
 - **自动停用的原因**：取各轮里投“不符”的那些轮的第一名，票数最多的模型（票数相同取该模型在这些轮里较高的概率，再相同取先出现的），记在结果的 `mismatch_model`、`mismatch_probability`（迁移 `0004`，旧行为空 / 0；接口在 `votes` 里返回 `mismatch_model`、`mismatch_probability`，没有不符票时省略）。原因写 `modelcheck: fingerprint mismatch on <模型> (detected as <不符票模型> in <不符票数> of <轮数> rounds, <概率>%)`；0.3.0 之前的结果没有这一列，仍写 `top match: <top_model> <top_probability>`。`top_model` 仍是各校准轮平均概率的第一名，界面在它旁边另起一行显示“不符票指向 <模型> <概率>”（结果表、账号浮层）。
 - **检测被中断**：一次检测被运行的结束打断（ctx 已结束，或探测已经被任务截止前 30 秒截短）时，已跑完的轮仍写进明细（状态 `error`、`message` 为 ctx 或超时的错误）；结果不记 `error`，保持 running，由续跑的运行重新检测。按上面的运行窗口，按时开始的检测不会被截断，这只发生在核心升级、插件升级、节点停机等提前结束的情况（ctx 被取消时本次运行以失败结束，running 的对象等下一次排队的运行接着测）。
-- **账号删除**：清单加能力 `app.events.v1`，订阅 `account.deleted`（宿主权限 `events`，`scope.subscribe` 只含它；从 0.2.x 升级时管理员要重新确认授权）。收到后在一个事务里删掉这些账号在 `plg_modelcheck__results` 和 `plg_modelcheck__runs` 里的行并广播刷新；删除失败时整批不确认，由核心重投。账号覆盖、分组规则里的账号 id 不动（下次保存配置时按账号目录处理）。订阅从建立时的最新事件开始（不回放历史），升级前已删账号的结果要手工清理一次，SQL 见 `next/deploy/gateway/ovh/README.md`“待上线”一节。
+- **账号删除**：清单加能力 `app.events.v1`，订阅 `account.deleted`（宿主权限 `events`，`scope.subscribe` 只含它；从 0.2.x 升级时管理员要重新确认授权）。收到后在一个事务里删掉这些账号在 `plg_modelcheck__results` 和 `plg_modelcheck__runs` 里的行并广播刷新；删除失败时整批不确认，由核心重投。账号覆盖、分组规则里的账号 id 不动（下次保存配置时按账号目录处理）。订阅从建立时的最新事件开始（不回放历史），升级前已删账号的结果要手工清理一次，SQL 见内部部署记录。
 - **界面**：状态“置信度不足 / Low confidence”（结果页多一张计数卡、筛选项、账号浮层计数）；结果表、账号详情、账号浮层显示计票（结论为相符时“相符 2/3”，不符时“不符 2/3”，其余列出三种票数）和“参考库 <日期>”；平均概率的提示说明它只作参考。账号详情的“模型检测”标签页下方新增折叠的“最近检测明细”（`HistoryPanel`，首次展开才请求 `/history`，结果重读时跟着重读）：每次检测可展开看每轮的判定、检测器结论与第一名、每道题每次发送的结果、结束原因、有效数字与回答原文（原文再单独折叠，超过 64 KB 时注明原长）。
 
-### 164.11 0.3.1：`hostCompat` 下限提到核心 0.3.15（2026-12-17，讨论串 #77 审查 P4、#78；无迁移，可滚动；插件协议（4）、Host API（11）不变）
+### 164.11 0.3.1：`hostCompat` 下限提到核心 0.3.15（2026-12-17；无迁移，可滚动；插件协议（4）、Host API（11）不变）
 
-清单 `hostCompat` 从 `>=0.3.5 <0.4.0` 改为 `>=0.3.15 <0.4.0`，插件代码不变。原因：`accounts.probe`（§163）从核心 0.3.11 才有，0.3.0 起的判定依赖核心 0.3.15 的完整回答语义（§163.2 的 `finish_reason`、`input_tokens` / `output_tokens`、`timeout_seconds`、`incomplete_answer` / `probe_timeout`），旧下限让插件能装在不支持这些的核心上（AGENTS“开发规则”第 4 条）。核心不早于 0.3.15 时行为与 0.3.0 相同；探测整份读取回答（§163.2 第 7 条，讨论串 #78）是核心一侧的修复，不要求再提高下限。
+清单 `hostCompat` 从 `>=0.3.5 <0.4.0` 改为 `>=0.3.15 <0.4.0`，插件代码不变。原因：`accounts.probe`（§163）从核心 0.3.11 才有，0.3.0 起的判定依赖核心 0.3.15 的完整回答语义（§163.2 的 `finish_reason`、`input_tokens` / `output_tokens`、`timeout_seconds`、`incomplete_answer` / `probe_timeout`），旧下限让插件能装在不支持这些的核心上（AGENTS“开发规则”第 4 条）。核心不早于 0.3.15 时行为与 0.3.0 相同；探测整份读取回答（§163.2 第 7 条）是核心一侧的修复，不要求再提高下限。
 
-### 164.12 0.3.2：补发预算按轮计算，单条探测 3 分钟（2026-12-18，讨论串 #80；只改插件，无迁移，可滚动；插件协议（4）、Host API（11）、`hostCompat`（`>=0.3.15 <0.4.0`）不变；取代 §164.10 的单条 600 秒、整次检测共用的 10 分钟补发预算和运行窗口数值；补发、轮次与运行窗口在 0.3.4 由 §164.14 取代，单条 3 分钟保留）
+### 164.12 0.3.2：补发预算按轮计算，单条探测 3 分钟（2026-12-18；只改插件，无迁移，可滚动；插件协议（4）、Host API（11）、`hostCompat`（`>=0.3.15 <0.4.0`）不变；取代 §164.10 的单条 600 秒、整次检测共用的 10 分钟补发预算和运行窗口数值；补发、轮次与运行窗口在 0.3.4 由 §164.14 取代，单条 3 分钟保留）
 
 - **单条探测 3 分钟**（`probeTimeoutMax`）：每条探测的 `timeout_seconds` 最多 180 秒（用户定为 3 分钟，核心上限 900）。补发另外不超过本轮补发预算的剩余，都不晚于任务 deadline 前 30 秒，按整秒向上取整、至少 1 秒（`probeTimeout`，其余同 §164.10）。停不下来的回答在 3 分钟时被截断（`probe_timeout`），按可重试错误补发。
 - **补发预算按轮**（`verifier.Retry.Budget`，`ikale.round`）：以前一次检测只在开始时起一个 10 分钟预算，各轮共用；第 1 轮只要有一题跑满单条时限，预算就用完，后面各轮的过载、截断、数字不够的题一次都不补发，每轮凑不满 3 条有效回答、拿不到校准置信度。现在每轮在 3 道题首发全部结束后起一个自己的预算，**4 分钟**（`verifier.DefaultRetry.Budget`），前面的轮用完了，后面的轮照样补发。每题最多发 3 次、补发前等约 2 s、5 s（±20% 抖动）、按题逐个补发不并发，这些不变；等待结束会超过本轮预算的补发不再开始，补发探测的时限不超过本轮预算的剩余。4 分钟的理由：等过约 2 秒的退避后，仍放得下一次用满单条时限（3 分钟）的补发（停不下来的回答再试一次），剩下约 1 分钟给本轮其他题的快速补发（过载、截断、数字不够通常几秒到几十秒）；又让一轮最长 `3 + 4 = 7` 分钟，5 轮也在 1 小时的任务时限里留出足够的启动窗口。
@@ -11473,14 +11472,14 @@ Ikale 只有一轮 3 条回答都有效（数字个数 ≥ max(80, ⌈0.55 × �
 - **不做**：不按“数字已经够多”提前截断回答（用户决定）。
 - 测试：`TestVerifyRetryBudgetPerRound`（第 1 轮一题跑到截断用光预算，第 2 轮的过载题照样补发并凑满 3 条有效回答；在 0.3.1 的代码上失败）、`TestVerifyRetryBudget`（每轮各自的预算）、`TestProbeTimeout`（默认 3 分钟，补发不超过本轮剩余预算，离 deadline 近时被截短）、`TestRunWindow`（3 轮 22.5 分钟，5 轮 36.5 分钟 ≤ 1 小时，预算长于单条时限）。
 
-### 164.13 0.3.3：账号列表徽章行内显示第一个被测模型的结果（2026-12-18，讨论串 #81；只改插件界面，无迁移，可滚动；`/summary` 字段、插件协议（4）、Host API（11）、`hostCompat`（`>=0.3.15 <0.4.0`）不变）
+### 164.13 0.3.3：账号列表徽章行内显示第一个被测模型的结果（2026-12-18；只改插件界面，无迁移，可滚动；`/summary` 字段、插件协议（4）、Host API（11）、`hostCompat`（`>=0.3.15 <0.4.0`）不变）
 
 - **行内徽章**（§164.7 `account.list.quota`）：以前只显示整体计数 `✗ 指纹 0/1`，要悬停才看得到每个模型的最高概率模型；现在直接显示 `models[0]` 的结果，如 `✗ gpt-5.6-luna 100.0%`，多模型时后跟整体 `M/T` 小徽章。口径由纯函数 `firstModelBadge`（`ui/native/src/host.ts`）给出，组件只渲染；浮层、键盘与触屏交互不变。
 - **顺序**：`/summary` 的 `models` 按 `rules.Config.Target` 的顺序生成（单账号自定义：覆盖里的模型顺序；跟随分组：配置里分组规则的顺序、规则内模型的顺序，去掉账号不支持的和重复的），确定且稳定，第一个就是规则里配置的第一个（账号支持的）模型；后端不改。
 
-### 164.14 0.3.4：一次检测只发 3 条、同时发出、失败不重发，取消轮次，检测对完全异步（2026-12-18，讨论串 #82；只改插件，无迁移，可滚动；插件协议（4）、Host API（11）、`hostCompat`（`>=0.3.15 <0.4.0`）不变；取代 §164.4 的“同号模型逐个、一轮做完再读 running”、§164.9/§164.10/§164.12 的补发、轮次计票、补发预算与运行窗口，以及 §164.3 的 `rounds`）
+### 164.14 0.3.4：一次检测只发 3 条、同时发出、失败不重发，取消轮次，检测对完全异步（2026-12-18；只改插件，无迁移，可滚动；插件协议（4）、Host API（11）、`hostCompat`（`>=0.3.15 <0.4.0`）不变；取代 §164.4 的“同号模型逐个、一轮做完再读 running”、§164.9/§164.10/§164.12 的补发、轮次计票、补发预算与运行窗口，以及 §164.3 的 `rounds`）
 
-起因：线上（server，账号 #150）一次检测要 11～21 分钟：3 轮串行，每轮等 3 条里最慢的一条，补发再逐条串行，回答停不下来的号每次都撞满超时。用户定的新口径：一个账号只发 3 条请求，同时发出，按这 3 条的结论判定；超时直接显示，不浪费时间。
+起因：线上一次检测要 11～21 分钟：3 轮串行，每轮等 3 条里最慢的一条，补发再逐条串行，回答停不下来的号每次都撞满超时。用户定的新口径：一个账号只发 3 条请求，同时发出，按这 3 条的结论判定；超时直接显示，不浪费时间。
 
 - **一次检测**（`ikale.Verify`）：每个（账号、模型）只生成一组 3 道题（`lmfpd.GenerateChallenges(3)`，`ikale.Challenges`），**同时发出**，每条最多 3 分钟（`probeTimeoutMax`，不晚于任务截止前 30 秒，`probeTimeout`）。**任何失败都不重发**：超时（`probe_timeout`、408、调用超过 deadline）、过载（529、503、429、`server_is_overloaded`、`overloaded_error`、`overloaded`、`rate_limit_*`）、回答无效（检测器不接受，数字不够）、其它错误，都记为这一条的结果。`verifier.Retry`、`verifier.Clock`、`WithProbeLimit`、`Retryable` 都已删除。
 - **判定**（`verifier.Judge`）：有效回答数 n = SDK 排名用到的回答数（`UsedOutputs`）。
@@ -11525,7 +11524,7 @@ Ikale 只有一轮 3 条回答都有效（数字个数 ≥ max(80, ⌈0.55 × �
 - **账号列表行内徽标自动刷新**：`ModelCheckAccountBadge.vue` 在 `summary.running > 0` 时每 10 秒自动重读 `/summary`（同一 tick 多行合并请求），并在同页交互探测更新规则纳管模型结果时即时刷新。
 - 测试：`manifest_test.go`（13 条路由与 `accounts` 声明、`accountActions[0].Component == "ModelCheckModal"`、`Confirm` 为空）、`TestRunTargetedAccountRefusesWhenNothingQueued`、`TestInteractiveProbeDiagnosisAndRuleSync`、`TestInteractiveProbeValidationAndCancel`、`modelCheckModal.spec.ts`、`statusTab.spec.ts`、`decorations.spec.ts`、控制台 `AccountsView.plugins.spec.ts`、`usePluginAccountActions.spec.ts`。
 
-## 165. 计费去热点：取消请求准入预扣，缓存余额准入加透支上限，每个请求一条自动提交的记账语句（2026-12-13，讨论串 #50，用户决定“混合方案，不用定时器”；核心迁移 0134（`users.overdraft_limit`）；改库，按 primary-first 发布；插件协议（4）、Host API（11）不变；改契约：`core.UsageBiller`、`core.APIKeyPrincipal.OverdraftLimit`，计费设置 `max_overdraft_per_user` 开始生效，`PATCH /users/:id` 加 `overdraft_limit`，新环境变量 `SUB2API_BILLING_WORKERS`、`SUB2API_BILLING_QUEUE`）
+## 165. 计费去热点：取消请求准入预扣，缓存余额准入加透支上限，每个请求一条自动提交的记账语句（2026-12-13，用户决定“混合方案，不用定时器”；核心迁移 0134（`users.overdraft_limit`）；改库，按 primary-first 发布；插件协议（4）、Host API（11）不变；改契约：`core.UsageBiller`、`core.APIKeyPrincipal.OverdraftLimit`，计费设置 `max_overdraft_per_user` 开始生效，`PATCH /users/:id` 加 `overdraft_limit`，新环境变量 `SUB2API_BILLING_WORKERS`、`SUB2API_BILLING_QUEUE`）
 
 - **行为**：准入、扣费、兜底的规则见 §63.7（取代 2026-11-08 的预扣与结算两条）和 §25.8（准入估算与透支上限）。不再预扣，"billing is busy" 的两处 503 不再出现；余额不足仍是 402 `insufficient_balance`。
 - **透支上限**：
@@ -11538,11 +11537,11 @@ Ikale 只有一轮 3 条回答都有效（数字个数 ≥ max(80, ⌈0.55 × �
   生效值 `COALESCE(users.overdraft_limit, max_overdraft_per_user)`；准入条件 `余额 − 估算 > min_balance − 透支上限`；记账正常时最终余额 ≥ `min_balance − 透支上限 − 在途请求数 × 单次费用`（§25.8）。记账连续失败时由记账熔断停止放行（§170），否则这个上界不成立。
 - **控制台**：「系统设置 → 计费」加“默认透支上限（美元）”；用户编辑弹窗加“透支上限（美元）”，留空表示跟随全局默认，填写后覆盖；设置页里 `pre_consume_tokens`、`output_reserve_tokens`、断开策略 `precharge` 的说明改为“准入估算”，不再出现预扣。
 - **配置**：`SUB2API_BILLING_WORKERS`（记账 worker 数，默认 `max(4, SUB2API_PG_MAX_CONNS/2)`，也是记账占用的连接上限）、`SUB2API_BILLING_QUEUE`（记账队列长度，默认 10000；队列满时在插入 worker 里同步执行，形成背压）。两者登记在网关的核心环境白名单里。
-- **滚动升级**：旧核心写下的 `request_precharges` 过期后由 `ReleaseExpiredPrecharges` 退回（最多晚 24 小时）。新旧核心混跑时旧核心按 `usage:{request_id}` 结算，新核心的状态闸门看到 billed 就跳过，不会重复扣。这段过渡代码和表已在讨论串 #78 删除：迁移 0137 退回剩下的预扣并删表（§170）。
-- **记账失败**（讨论串 #78 修正）：#50 的“重试 10 次后放弃、`total_cost` 置 0”会让 PG 抖动超过约 10 分钟时这段时间的用量永久不收钱，已改为保留费用、临时故障一直补记、只有确定性错误计次并放弃后报警、管理员可手动补记（§63.7），并加记账熔断（§170）。
+- **滚动升级**：旧核心写下的 `request_precharges` 过期后由 `ReleaseExpiredPrecharges` 退回（最多晚 24 小时）。新旧核心混跑时旧核心按 `usage:{request_id}` 结算，新核心的状态闸门看到 billed 就跳过，不会重复扣。这段过渡代码和表已删除：迁移 0137 退回剩下的预扣并删表（§170）。
+- **记账失败**（已修正）：原先“重试 10 次后放弃、`total_cost` 置 0”会让 PG 抖动超过约 10 分钟时这段时间的用量永久不收钱，已改为保留费用、临时故障一直补记、只有确定性错误计次并放弃后报警、管理员可手动补记（§63.7），并加记账熔断（§170）。
 - **压测**：`next/deploy/loadtest/`（`pgbench/hot_full.sql` 测单用户上限、`k6/billing.js` 端到端、`toxiproxy/compose.yml` 注入核心到 PG 的延迟），方法与通过标准见其 `README.md`。
 
-## 166. 插件 KV 条件写 `HostService.KVCompareAndSwap`（2026-12-16，讨论串 #63 块 A，codex 跨节点共享会话池、轮次池等状态需要原子操作；无迁移，可滚动，没有新的宿主权限；插件协议（4）、Host API（11）不变；改契约：`host.proto` 加 `KVCompareAndSwap`（`KVCompareAndSwapRequest` / `KVCompareAndSwapResponse`），SDK 加 `pluginsdk.KVCompareAndSwap` / `KVCAS` / `KVCASRequest` / `KVCASResult` / `ErrKVCASUnsupported`、`protocol.CheckKVCompareAndSwap`，`pluginsdktest.FakeHost.KVCompareAndSwap`）
+## 166. 插件 KV 条件写 `HostService.KVCompareAndSwap`（2026-12-16，codex 跨节点共享会话池、轮次池等状态需要原子操作；无迁移，可滚动，没有新的宿主权限；插件协议（4）、Host API（11）不变；改契约：`host.proto` 加 `KVCompareAndSwap`（`KVCompareAndSwapRequest` / `KVCompareAndSwapResponse`），SDK 加 `pluginsdk.KVCompareAndSwap` / `KVCAS` / `KVCASRequest` / `KVCASResult` / `ErrKVCASUnsupported`、`protocol.CheckKVCompareAndSwap`，`pluginsdktest.FakeHost.KVCompareAndSwap`）
 
 KV 原来只有无条件的读写（§27.4、§93），两个节点同时“读 → 改 → 写”会丢更新。本节加一个单键的原子条件写：宿主用自己的 Lua 脚本在 Redis 里一步完成比较和写入（或删除），插件只给参数，仍然不能提交脚本（§93.5）。
 
@@ -11619,9 +11618,9 @@ var ErrKVCASUnsupported = errors.New("pluginsdk: KV compare-and-swap is not supp
 - 宿主：`server/internal/plugin/grpcruntime/host.go`（`KVCompareAndSwap`、`kvCASLua`）。测试 `host_kv_cas_internal_test.go`：不存在时创建、冲突回现值、成功写入带 TTL（ttl 0 清掉过期时间）、成功删除与过期的删除、二进制与空值、64 KiB 上限、16 × 25 个 goroutine 并发自增最终计数正确、规则与大小校验不访问 Redis、两个插件和两个 namespace 隔离、授权（含 PG 里撤销后刷新快照；没有 PG 语句，一条 `EVALSHA`）、Redis 不可用、脚本自己的参数检查；`TestKVCompareAndSwapRealRedis` 在设了 `TEST_REDIS_URL` 时对真实 Redis 跑同一套语义、32 × 20 并发自增和脚本检查。`kv_batch_test.go` 的 `TestKVCompareAndSwapRealPlugin` 从真实插件进程经 broker 调用（含没有 `kv` 授权时被拒）。
 - SDK：`sdk/pluginsdk/kvcas.go`、测试 `kvcas_internal_test.go`（旧核心回 `UNIMPLEMENTED` 时 `ErrKVCASUnsupported`、不看 `HostInfo` 的版本、其他错误原样返回、没有 `KVCAS` 的 KV、请求字段、TTL 向上取整、规则）；替身 `sdk/pluginsdk/pluginsdktest/kvcas.go`，测试 `kvcas_test.go`（经 SDK 的全部语义、16 × 25 并发自增）。
 
-## 167. 请求路径的配置快照：一条查询全量载入、过期先用旧值后台刷新、单飞；`account:changed` 按账号失效（2026-12-16，讨论串 #66，盘点 `thread66/pg-hotpath.md` 第 6 节第 3–6 条，用户确认的方案；核心 0.3.14；无迁移，可滚动；插件协议（4）、Host API（11）不变；改契约：`internal/core` 的 `PublishAccountChanged(id)` / `ParseAccountChanged` 换成 `AccountChange`、`PublishAccountChange`、`ParseAccountChange`，`account:changed` 加 `group_ids`）
+## 167. 请求路径的配置快照：一条查询全量载入、过期先用旧值后台刷新、单飞；`account:changed` 按账号失效（2026-12-16，用户确认的方案；核心 0.3.14；无迁移，可滚动；插件协议（4）、Host API（11）不变；改契约：`internal/core` 的 `PublishAccountChanged(id)` / `ParseAccountChanged` 换成 `AccountChange`、`PublishAccountChange`、`ParseAccountChange`，`account:changed` 加 `group_ids`）
 
-**167.1 问题。** 各类配置缓存过期时，由碰上过期的那个请求同步重读 PG（ccp 到 PG 一次往返约 28ms）：网关设置每 10 秒串行 5 条（约 140ms，没有单飞），粘性规则每 30 秒、计费设置每 60 秒、价格每 60 秒、每个代理每 30 秒、每个分组的候选快照和每个账号的详情每 30 秒；任何非额度的 `account:changed` 还清空本节点全部分组和账号的快照；排序扩展点读额度镜像最多等 40ms（冷启动 500ms）。
+**167.1 问题。** 各类配置缓存过期时，由碰上过期的那个请求同步重读 PG（跨机房节点到 PG 一次往返约 28ms）：网关设置每 10 秒串行 5 条（约 140ms，没有单飞），粘性规则每 30 秒、计费设置每 60 秒、价格每 60 秒、每个代理每 30 秒、每个分组的候选快照和每个账号的详情每 30 秒；任何非额度的 `account:changed` 还清空本节点全部分组和账号的快照；排序扩展点读额度镜像最多等 40ms（冷启动 500ms）。
 
 **167.2 组件 `internal/snapshot`。** `snapshot.Value[V]`（一个整体载入的值）与 `snapshot.Map[K,V]`（按键的值）：
 
@@ -11659,7 +11658,7 @@ var ErrKVCASUnsupported = errors.New("pluginsdk: KV compare-and-swap is not supp
 
 **167.6 测试。** `snapshot/snapshot_test.go`（载入脱离读者但有时限、冷启动同步载入、过期返回旧值且后台只载入一次、并发冷读只查一次、失效后下一次读等新值且不并入旧载入、冷启动失败的错误与 `ErrorTTL`、刷新失败保留旧值、按键与按条件失效）；`gateway/settings_cache_test.go`（五行一条语句、SWR、失效后立即读到新值、冷启动读失败 503 语义、读过后失败沿用旧值）；`account/changed_test.go`（带 `group_ids` 只失效相关条目、旧格式与不带 id 的消息）；`account/quota_mirror_pg_test.go` `TestQuotaMirrorAcrossNodes`（跨节点只失效含该账号的分组）；`proxy/proxy_test.go`（直接改库后由后台复查生效）。
 
-**167.7 实时状态：`snapshot.Shared[K,V]`（2026-12-23，讨论串 #104）。** 选号要读全组账号的冷却和用量，账号多时每个请求各读一遍，开销随账号数成倍增长。`Shared` 让同一节点的并发请求共用一次批量读取。它与 `Map` 的区别是过期必等新值，不先返回旧值：
+**167.7 实时状态：`snapshot.Shared[K,V]`（2026-12-23）。** 选号要读全组账号的冷却和用量，账号多时每个请求各读一遍，开销随账号数成倍增长。`Shared` 让同一节点的并发请求共用一次批量读取。它与 `Map` 的区别是过期必等新值，不先返回旧值：
 
 - `NewShared(maxAge, load)`；`Get(ctx, keys)` 返回的每个值都是调用前 `maxAge` 以内开始读的（年龄从**开始读**算起，不是读完）；`Fresh(ctx, keys)` 只认调用之后才开始的读取；`Invalidate(keys...)` 丢掉值。实时状态统一用 `snapshot.LiveAge`（200 毫秒）。
 - 按键合并：同一个键同时只有一次读取，键部分重叠的两批读取各读自己缺的，再等对方的。
@@ -11681,7 +11680,7 @@ var ErrKVCASUnsupported = errors.New("pluginsdk: KV compare-and-swap is not supp
 
 测试：`snapshot/shared_test.go`（上面每条规则）、`ratelimit/shared_test.go`、`account/shared_test.go`（1000 个账号、100 个并发请求，冷却与每组计数器各只读一次；本节点的冷却立即生效）、`cluster/shared_test.go`、`gateway/pick_full_test.go`（全满时的占位和读取次数、别的节点刚释放的名额、两个节点不超上限、在用数读不到）、`gateway/confirm_test.go`（冷却刚结束的绑定账号、结算后立即可用、全部限流时的读取次数）、`gateway/unclaim_test.go`（别的节点刚用满绑定账号的 RPM / TPM）、`gateway/account_queue_stale_test.go`（别的节点刚排满的账号）。
 
-## 168. API Key 鉴权的节点缓存与 `apikey:changed` 失效（2026-12-16，讨论串 #66 优化②；无迁移，可滚动；插件协议（4）、Host API（11）不变；改契约：`internal/core` 加 `APIKeyChange`、`APIKeyInvalidator`、`InvalidateAPIKeys`、广播频道 `ChannelAPIKeyChanged`（`apikey:changed`））
+## 168. API Key 鉴权的节点缓存与 `apikey:changed` 失效（2026-12-16；无迁移，可滚动；插件协议（4）、Host API（11）不变；改契约：`internal/core` 加 `APIKeyChange`、`APIKeyInvalidator`、`InvalidateAPIKeys`、广播频道 `ChannelAPIKeyChanged`（`apikey:changed`））
 
 此前网关每个请求（WebSocket 每一轮）都同步读一次 `api_keys ⋈ users ⋈ groups ⋈ segment_groups`（`lookupQuery`），远离数据库的节点每次多一个往返。现在这条 SQL 的结果进各节点的进程内缓存，写入方在提交后显式失效（参照 Kong、AWS API Gateway、LiteLLM 的做法，用户 2026-12-16 定）。
 
@@ -11716,7 +11715,7 @@ var ErrKVCASUnsupported = errors.New("pluginsdk: KV compare-and-swap is not supp
 
 **测试**：`apikey/cache_test.go`（`TestDropIfExhausted` 用尽立即失效、未用尽不失效，`TestCacheReadDetachedButBounded` 读库脱离请求但有时限，命中不查库、未广播的写入到期后生效、额度 Key 2 秒、撤销禁用与停用用户立即拒绝且只失效该用户、跨节点广播与重连、代次防回填、负缓存与新建、singleflight、WebSocket 多轮只读一次且失效后下一轮被拒、LRU 淘汰）；`iam/users_apikeys_test.go`、`segment/keys_test.go`、`group/group_test.go`（各写入点失效）。
 
-## 169. 协议转换的缓存 key 取粘性会话值；Anthropic 入站剔除 Claude Code 计费头（2026-12-17，讨论串 #76，用户定的修法；无迁移，可滚动；插件协议（4）、Host API（11）不变；改契约：`convert.Options.SessionKey`、`canon.Request.SetSessionCacheKey`）
+## 169. 协议转换的缓存 key 取粘性会话值；Anthropic 入站剔除 Claude Code 计费头（2026-12-17，用户定的修法；无迁移，可滚动；插件协议（4）、Host API（11）不变；改契约：`convert.Options.SessionKey`、`canon.Request.SetSessionCacheKey`）
 
 **问题**：/v1/messages 经 IR 转成 OpenAI Responses 发给 codex 等账号时，转换不处理缓存 key：粘性规则（§5.6）取到的会话值只用来选号，转换后的请求没有 `prompt_cache_key`。另外 IR 不再像旧 `protocol-codec` 那样剔除 Claude Code 的 `x-anthropic-billing-header: ` 系统块，块里的 `cch` 每次请求都变，codex 插件的内容锚点每轮都变。
 
@@ -11736,9 +11735,9 @@ var ErrKVCASUnsupported = errors.New("pluginsdk: KV compare-and-swap is not supp
 
 **测试**：`sdk/irconv/canon/req_canon_test.go`（`TestAnthropicBillingHeaderLeftOut`、`TestSessionCacheKey`、`TestAnthropicMetadataUserIDToPromptCacheKey`：写入、`metadata.user_id` 直映 `prompt_cache_key`、超长取哈希、`SetSessionCacheKey` 优先与客户端不覆盖、空/空白值不写、Gemini 目标记 `metadata.user_id` 损失、Anthropic 目标不写且无损失）、`sdk/irconv/builtin_test.go`（`TestAnthropicMetadataUserIDPromptCacheKeyOverTheWire`）；`server/internal/gateway/session_cache_key_test.go`（`TestConversionSessionKey`：/v1/messages 的 `metadata.user_id` 原样到 `Options.SessionKey`，无值或粘性关闭为空；`TestBuiltinConversionCacheKey`：内置转换 messages→responses/chat、chat→responses 的出站 `prompt_cache_key` 与粘性覆盖优先级；`TestAnthropicMessagesToOpenAIPromptCacheKeyEndToEnd`：网关流水线端到端验证 `/v1/messages` 带 `metadata.user_id` 或 `x-claude-code-session-id` 调度至 OpenAI Responses / Chat 账号时的 `prompt_cache_key`）；验收 `e2e/ac47_conversion_cache_key_test.go`（`TestConversionCacheKey`，经真实网关和 mock 上游：openai 账号（/v1/messages 转 Chat）上游收到的 `prompt_cache_key` 为 user_id 原值或其 SHA-256、三轮一致、无 user_id 不写；codex 账号（转 Responses，插件按收到的 key 派生）三轮一致、随 user_id 而不随内容变、与客户端自带同值 `prompt_cache_key` 的 chat 请求得到同一个 key、cch 每轮变化时 key 不变；计费头不到上游、其余系统提示保留；两个账号时同一会话落在同一账号）。
 
-## 170. 记账补到成功、记账熔断、删除旧预扣（2026-12-17，讨论串 #78，修复 #77 审查的 P1、P2、S2，用户定“只改这两点，不做 Valkey 冻结额度、不加信任额度”；核心迁移 0137（删 `request_precharges`）；改库，按 primary-first 发布；插件协议（4）、Host API（11）不变；改契约：`core.PrechargeReleaser` 删除，`core.ErrBillingUnavailable`、`core.AnomalyBilling` / `AnomalyBillingError` / `BillingGaveUp` / `BillingRebilled`、`core.NotificationKindBillingGaveUp`，`gormpg.IsTransient`（`store.IsTransient`），`POST /usage/:id/rebill`，新环境变量 `SUB2API_BILLING_BREAKER_FAILURES`、`SUB2API_BILLING_BREAKER_PROBE`）
+## 170. 记账补到成功、记账熔断、删除旧预扣（2026-12-17，用户定“只改这两点，不做 Valkey 冻结额度、不加信任额度”；核心迁移 0137（删 `request_precharges`）；改库，按 primary-first 发布；插件协议（4）、Host API（11）不变；改契约：`core.PrechargeReleaser` 删除，`core.ErrBillingUnavailable`、`core.AnomalyBilling` / `AnomalyBillingError` / `BillingGaveUp` / `BillingRebilled`、`core.NotificationKindBillingGaveUp`，`gormpg.IsTransient`（`store.IsTransient`），`POST /usage/:id/rebill`，新环境变量 `SUB2API_BILLING_BREAKER_FAILURES`、`SUB2API_BILLING_BREAKER_PROBE`）
 
-**问题**：#50（§165）取消预扣后，准入只读缓存余额，缓存余额只在记上账后才变。PostgreSQL 记不上账时余额停着不动，用户在并发上限内会被一直放行（§25.8 的上界不成立）；而补记任务把超时这类临时故障也算一次重试，10 次后把行的 `total_cost` 置 0、永久不再捞起，这段时间的用量就不收钱了。旧预扣的清理（`ReleaseExpiredPrecharges`）出错还会让整轮补记都不跑。
+**问题**：§165取消预扣后，准入只读缓存余额，缓存余额只在记上账后才变。PostgreSQL 记不上账时余额停着不动，用户在并发上限内会被一直放行（§25.8 的上界不成立）；而补记任务把超时这类临时故障也算一次重试，10 次后把行的 `total_cost` 置 0、永久不再捞起，这段时间的用量就不收钱了。旧预扣的清理（`ReleaseExpiredPrecharges`）出错还会让整轮补记都不跑。
 
 ### 170.1 补记到成功
 
@@ -11764,10 +11763,9 @@ var ErrKVCASUnsupported = errors.New("pluginsdk: KV compare-and-swap is not supp
 
 - 删除：`request_precharges` 表（0025）、`billing` 的 `releaseSQL` / `releaseStmt` / `ReleasePrechargeTx` / `ReleaseExpiredPrecharges` 及其 CTE 片段、`core.PrechargeReleaser`、`usage.TxLedger` 里对它的依赖、补记任务开头的旧预扣清理、gormguard 允许列表里的 `internal/billing.releaseStmt`、生成的模型 `model.RequestPrecharge`。`core.RequestPrecharger` 保留原名，含义改为“准入估算”（不预留、不写库）。
 - 迁移 `0137_drop_request_precharges.sql` 先按原释放的语义退回剩下的预扣，再删表：对每一行（按用户、创建时间），若幂等键 `precharge_release:{request_id}` 的流水不存在，就给余额加上 `amount` 并写一条 `refund` 流水（`ref_type` `precharge`、`ref_id` 请求 id、`note` `release request precharge`），与 `releaseSQL` 写的一样；已经存在的只删行不再退。原释放会跳过“请求的使用记录还是 pending/failed”的预扣（旧核心在结算该行时一起释放），新核心结算不再释放任何东西，所以这类预扣也在这里退回，并把该使用记录的 `billing_detail.attempts` 清零，交给补记任务按 §63.7 补记（旧核心把临时故障也计次，这类行可能已经“用完次数”、`total_cost` 为 0 且不再被捞起）。迁移不写 `balance.changed` 事件，也不动 Valkey 的余额缓存：缓存最多 10 分钟内仍是退款前的余额（偏低，只会多拒、不会多放）。迁移可以重跑（表不在就什么都不做）。
-- 线上情况（组长只读核对，2026-12-17）：ec2pool 这张表为空；server 有 3 行（user 1，各 0.082，10-08 创建、10-09 过期、一直没有释放），迁移会给 user 1 退回共 0.246 并写 3 条退款流水。
 - **发布方式**：primary-first。0.3.16 及以前的核心只在补记任务里读这张表（`RetryPending` 开头的 `ReleaseExpiredPrecharges`），记账语句不碰它；表删掉后旧核心的补记任务每次都会报 `relation "request_precharges" does not exist` 并整轮不跑。primary-first 下迁移完成后不会再有旧核心运行，所以没有这个窗口；若改用 rolling，旧节点在被替换前不补记（新节点照常补记，不丢账）。0137 之后不能回退到 0.3.16 及以前的核心而不恢复备份（旧核心的补记会一直失败）。
 
-## 171. 站点配置：站点名称与 Logo（2026-12-18，讨论串 #84，用户决定：Logo 只支持上传图片，PNG/JPEG/WebP/GIF/ICO/SVG，最大 1 MB，版本号继续显示，有“恢复默认”；无迁移，可滚动；插件协议（4）、Host API（11）不变；不改 `internal/core`）
+## 171. 站点配置：站点名称与 Logo（2026-12-18，用户决定：Logo 只支持上传图片，PNG/JPEG/WebP/GIF/ICO/SVG，最大 1 MB，版本号继续显示，有“恢复默认”；无迁移，可滚动；插件协议（4）、Host API（11）不变；不改 `internal/core`）
 
 管理员在“系统设置 → 站点配置”设置站点名称、上传 Logo；控制台的侧栏左上角、登录页、浏览器标签页标题和 favicon 显示它们，未配置时保持默认（名称 sub2api，渐变 “S” 图标，favicon `/favicon.svg`）。侧栏的版本号照旧显示。
 
@@ -11852,7 +11850,7 @@ var ErrKVCASUnsupported = errors.New("pluginsdk: KV compare-and-swap is not supp
 - **清单与校验**（`sdk/manifest`、`sdk/manifest/check/ui.go`）：`manifest.AccountAction` 新增可选字段 `component`（`ui.accountActions[].component`）。条目须至少声明 `route` 或 `component` 之一；声明 `component` 时须同时具备 `ui.native` 与宿主权限 `ui.native`，若同时开启 `bulk: true` 仍须提供 `POST` `route`（无 `route` 时不可声明 `bulk: true` 或 `confirm`）。`GET /ui/plugins` 按原有权限过滤规则原样下发 `component`。
 - **控制台与版本**（`HOST_UI_VERSION`、`@sub2api/host`、`@sub2api/ui`、`@sub2api/vite-preset` 升至 `4.5.0`，核心 `0.3.24`）：账号列表单行菜单点击带 `component` 的插件操作时，`AccountsView.vue` 通过 `PluginAccountActionModal.vue` 直接挂载该原生组件并传入 `{ open: boolean, account: Account }`（监听 `@update:open` 与 `@changed`），未加载、加载异常或契约不匹配时在托管 `SModal` 内展示 `PluginComponent` 加载态或错误重试，不阻断核心页面；多选批量栏「更多操作」对同时声明 `bulk: true` 与 `route` 的条目继续投递 `POST /api/v1/p/<key><path>` `{"account_ids": [...]}`。老插件（`^4.0`–`^4.4`）无需重编原样兼容；使用 `ui.accountActions[].component` 的插件声明 `hostUICompat: "^4.5"`、`hostCompat: ">=0.3.24 <0.4.0"`（首个接入插件为 `modelcheck` 0.3.7，见 §164.16）。
 
-## 175. 续期令牌不再清空额度；账号测试、探测、额度查询遇到 401 先续期再试一次（2026-12-22，讨论串 #101；核心 0.3.25；核心迁移 0138，按 primary-first 发布，不能滚动；插件协议 4、Host API 11、`internal/core` 不变）
+## 175. 续期令牌不再清空额度；账号测试、探测、额度查询遇到 401 先续期再试一次（2026-12-22；核心 0.3.25；核心迁移 0138，按 primary-first 发布，不能滚动；插件协议 4、Host API 11、`internal/core` 不变）
 
 ### 175.1 账号变化与额度快照
 
