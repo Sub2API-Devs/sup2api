@@ -44,6 +44,9 @@ coverage/
 # Local config
 config.yaml
 config.local.yaml
+# 旧版目录已删除；旧检出里可能还留着含密钥的本地配置和数据，不进入构建上下文
+backend/
+deploy/
 
 # Logs
 *.log
