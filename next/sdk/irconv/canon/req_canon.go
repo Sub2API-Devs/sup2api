@@ -297,7 +297,7 @@ func (c *Request) SetSessionCacheKey(v string) {
 }
 
 // dropUntaken records every param no builder took as an "other" loss, but
-// one without a client path (SetSessionCacheKey).
+// one without a client path (SetSessionCacheKey, Gemini's includeThoughts).
 func (c *Request) dropUntaken(l *losses) {
 	for _, name := range typedParams {
 		if p := *c.typed(name); p != nil && !p.taken && p.Path != "" {
