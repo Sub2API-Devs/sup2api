@@ -23,6 +23,17 @@ func TestSQLMarkBuiltin(t *testing.T) {
 	gormtest.Assert(t, func(db *gorm.DB) *gorm.DB { return markBuiltin(db, "demo") })
 }
 
+func TestSQLUnmarkRemovedBuiltins(t *testing.T) {
+	gormtest.Assert(t, func(db *gorm.DB) *gorm.DB { return unmarkRemovedBuiltins(db, []string{"anthropic", "openai"}) })
+}
+
+func TestSQLRemovedBuiltins(t *testing.T) {
+	gormtest.Assert(t, func(db *gorm.DB) *gorm.DB {
+		var stale bool
+		return removedBuiltinsQuery(db, []string{"anthropic", "openai"}).Scan(&stale)
+	})
+}
+
 func TestSQLMarkInstalled(t *testing.T) {
 	gormtest.Assert(t, func(db *gorm.DB) *gorm.DB { return markInstalled(db, "demo", []byte(`{"en":"Demo"}`), 7) })
 }
