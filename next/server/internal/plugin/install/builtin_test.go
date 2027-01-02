@@ -86,6 +86,78 @@ func TestEnsureBuiltinInstallsEnablesAndBlocksUninstall(t *testing.T) {
 	}
 }
 
+// A built-in the next image no longer carries (codex, grok_build and
+// antigravity moved out) keeps running: starting that image neither disables
+// nor downgrades it, the image does not wait for it, and an operator can
+// still upload a newer version (approved at once: it asks for nothing new), which later starts keep.
+func TestEnsureBuiltinLeavesAPluginTheImageNoLongerCarries(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	image := func(keys ...string) string {
+		dir := t.TempDir()
+		for _, key := range keys {
+			data := pkgtest.Build(pkgtest.Guard(key, "0.1.0", "sub2api"), e.root)
+			if err := os.WriteFile(filepath.Join(dir, key+"-0.1.0.s2plugin"), data, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir
+	}
+	start := func(dir string) {
+		t.Helper()
+		if err := e.svc.EnsureBuiltin(ctx, dir, testLogger(t)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(when, version string) {
+		t.Helper()
+		var status, active string
+		if err := e.db.SQL.QueryRowContext(ctx, `SELECT status, active_version FROM plugins WHERE key = 'guard'`).Scan(&status, &active); err != nil {
+			t.Fatal(err)
+		}
+		if status != StatusEnabled || active != version || len(e.rollout.disabled) != 0 || len(e.schemas.dropped) != 0 || len(e.accounts.purged) != 0 {
+			t.Fatalf("%s: status=%s active=%s disabled=%v dropped=%v purged=%v", when, status, active, e.rollout.disabled, e.schemas.dropped, e.accounts.purged)
+		}
+	}
+
+	start(image("guard"))
+	check("bundled", "0.1.0")
+
+	next := image() // the next image: no package of guard
+	start(next)
+	check("no longer bundled", "0.1.0")
+	want, err := e.svc.BuiltinRequirements(next)
+	if err != nil || len(want) != 0 {
+		t.Fatalf("requirements = %v, %v", want, err)
+	}
+	for name, ready := range map[string]func() (bool, error){
+		"installed": func() (bool, error) { return e.svc.BuiltinsInstalled(ctx, want) },
+		"committed": func() (bool, error) { return e.svc.BuiltinsCommitted(ctx, want) },
+	} {
+		if ok, err := ready(); err != nil || !ok {
+			t.Fatalf("%s = %v, %v", name, ok, err)
+		}
+	}
+
+	newer := pkgtest.Build(pkgtest.Guard("guard", "0.2.0", "sub2api"), e.root)
+	if _, err := e.svc.Upload(ctx, newer, e.admin, UploadOptions{}); err != nil {
+		t.Fatalf("upload a newer version: %v", err)
+	}
+	var consent string
+	if err := e.db.SQL.QueryRowContext(ctx, `SELECT consent_status FROM plugin_versions WHERE plugin_key = 'guard' AND version = '0.2.0'`).Scan(&consent); err != nil || consent != ConsentApproved {
+		t.Fatalf("0.2.0 consent = %s, %v", consent, err)
+	}
+	check("uploaded, not upgraded yet", "0.1.0")
+
+	// The rollout (rollout package) switches an approved version; the fake
+	// one cannot, so its outcome is written here.
+	if _, err := e.db.SQL.ExecContext(ctx, `UPDATE plugins SET active_version = '0.2.0' WHERE key = 'guard'`); err != nil {
+		t.Fatal(err)
+	}
+	start(next)
+	check("restart after the upgrade", "0.2.0")
+}
+
 // testLogger sends EnsureBuiltin's log to the test output: it logs, and does
 // not return, the failure of a single package, so with a discarding logger a
 // package that never installed reads as "the core did not enable it".

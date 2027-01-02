@@ -14,9 +14,9 @@ func TestParseProxyURL(t *testing.T) {
 			// Some providers put routing options in the username with "___":
 			// it is the literal username, sent as is.
 			name:     "triple underscore kept",
-			raw:      "https://erio___accel.ipflygates.com___5001___gXJTnq2rsQhI2i:FgIkcAOi@host.clicodeplus.com:8443",
-			wantUser: "erio___accel.ipflygates.com___5001___gXJTnq2rsQhI2i",
-			wantPass: "FgIkcAOi",
+			raw:      "https://user___proxy.example.com___1234___a1b2c3d4e5f6:password@proxy.example.com:8443",
+			wantUser: "user___proxy.example.com___1234___a1b2c3d4e5f6",
+			wantPass: "password",
 		},
 		{
 			name:     "normal colon in password",
@@ -61,7 +61,7 @@ func TestMaskProxyPassword(t *testing.T) {
 		{"1234", "****"},
 		{"12345", "1****5"},
 		{"abcdefg", "a****g"},
-		{"FgIkcAOi", "Fg****Oi"},
+		{"password", "pa****rd"},
 		{"12345678901", "12****01"},
 		{"session-us-001", "ses****001"},
 	}
@@ -79,10 +79,10 @@ func TestFormatMaskedProxyURL(t *testing.T) {
 		user, masked   string
 		want           string
 	}{
-		{"http", "isp.decodo.com", 10148, "", "", "http://isp.decodo.com:10148"},
-		{"http", "isp.decodo.com", 10148, "erio", "", "http://erio@isp.decodo.com:10148"},
-		{"http", "isp.decodo.com", 10148, "erio", "Fg****Oi", "http://erio:Fg****Oi@isp.decodo.com:10148"},
-		{"socks5", "isp.decodo.com", 1080, "", "Fg****Oi", "socks5://:Fg****Oi@isp.decodo.com:1080"},
+		{"http", "proxy.example.com", 8080, "", "", "http://proxy.example.com:8080"},
+		{"http", "proxy.example.com", 8080, "user", "", "http://user@proxy.example.com:8080"},
+		{"http", "proxy.example.com", 8080, "user", "pa****rd", "http://user:pa****rd@proxy.example.com:8080"},
+		{"socks5", "proxy.example.com", 1080, "", "pa****rd", "socks5://:pa****rd@proxy.example.com:1080"},
 		{"http", "::1", 8080, "u@x", "p#****1", "http://u%40x:p%23****1@[::1]:8080"},
 	}
 	for _, tt := range tests {
