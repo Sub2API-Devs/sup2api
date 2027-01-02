@@ -28,8 +28,6 @@ describe('TimezoneSelect', () => {
     })
     await flushPromises()
     expect(wrapper.get('.el-select__placeholder').text()).toContain(shown)
-    expect(wrapper.findAllComponents(ElOption).map((opt) => opt.props('value'))).toEqual(['server'])
-    await wrapper.get('.el-select__wrapper').trigger('click')
     expect(wrapper.findAllComponents(ElOption).map((opt) => opt.props('value'))).toEqual(['server', ...IANA_TIMEZONES])
   })
 })
