@@ -191,8 +191,10 @@ func sharedModuleSource(rel string, d fs.DirEntry) bool {
 }
 
 // sharedUIName is the directory of UI sources several plugins build into their
-// own ui (package @subhub/plugin-ui). It is no Go module, so no replace tells
-// of it; sharedUIPrefix starts the hashed names of its files.
+// own ui (package @subhub/plugin-ui). This repository has none; first-party
+// plugins developed elsewhere are packed with this tool, and their released
+// digests are registered with these names. It is no Go module, so no replace
+// tells of it; sharedUIPrefix starts the hashed names of its files.
 const (
 	sharedUIName   = "subhub/plugin-ui"
 	sharedUIPrefix = "_shared_ui/" + sharedUIName + "/"

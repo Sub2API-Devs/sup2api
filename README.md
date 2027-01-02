@@ -256,7 +256,6 @@ sub2api/
 │   ├── gateway/            # Node gateway: public entry, core supervisor, managed upgrades
 │   ├── web/                # Console (Vue 3)
 │   ├── plugins/            # Official plugins
-│   ├── hubs/               # Standalone Hub services
 │   ├── tools/              # Plugin CLI and test tools
 │   ├── deploy/             # Image build and deployment
 │   ├── e2e/                # Acceptance tests

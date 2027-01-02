@@ -8,8 +8,7 @@ import { proxies, validateProxyURL } from './proxies'
 
 /** Plugins that test the proxy against their own upstream, and what they reach. */
 const OVERRIDES: Record<string, { target: string; via: string }> = {
-  codex: { target: 'https://chatgpt.com/backend-api/codex/models', via: 'codex-cli' },
-  grok_build: { target: 'https://cli-chat-proxy.grok.com/v1/models', via: 'grok-cli' }
+  hub_demo: { target: 'https://upstream.example.com/v1/models', via: 'hub' }
 }
 
 /** "host:port", "host:port:user:pass" or "user:pass@host:port" as a socks5 URL (the first protocol the core tries). */

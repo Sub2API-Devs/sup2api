@@ -85,10 +85,6 @@ dist/
 # The tracked placeholders; the .gitignore beside each dist/ ignores its built files.
 !next/server/web/dist/
 !next/server/web/dist/index.html
-!next/hubs/*/internal/webui/dist/
-!next/hubs/*/internal/webui/dist/index.html
-# Rust helpers copied in for go build -tags embedcli
-next/hubs/*/internal/clibin/bin/
 build/
 release/
 !next/gateway/internal/release/
@@ -121,9 +117,8 @@ CLAUDE.md
 code-reviews/
 AGENTS.md
 # The repository root's AGENTS.md is the shared rulebook and is tracked;
-# nested ones stay ignored unless their directory re-includes them.
+# nested ones stay ignored unless re-included here.
 !/AGENTS.md
-!next/plugins/codex/AGENTS.md
 .gocache/
 vite.config.js
 .serena/

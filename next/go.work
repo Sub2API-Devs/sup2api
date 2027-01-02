@@ -6,17 +6,11 @@ use (
 	./deploy/mock-upstream
 	./e2e
 	./gateway
-	./hubs/antigravity
-	./hubs/codex
-	./hubs/grok
 	./plugins/anthropic
-	./plugins/antigravity
 	./plugins/azure-openai
 	./plugins/bedrock
-	./plugins/codex
 	./plugins/dynweight
 	./plugins/gemini
-	./plugins/grok-build
 	./plugins/guard
 	./plugins/mailer
 	./plugins/modelcheck
@@ -28,8 +22,5 @@ use (
 	./plugins/typesafe
 	./plugins/vertex
 	./server
-	./subhub
-	./subhub-client
-	./tools/fpcapture
 	./tools/sub2api-plugin
 )

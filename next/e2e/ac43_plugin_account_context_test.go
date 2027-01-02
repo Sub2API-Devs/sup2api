@@ -11,10 +11,10 @@ import (
 )
 
 // AC 43: a plugin receives the accounts of its own account types without a
-// grant (CONTRACTS §124). A codex account behind the mock's proxy: the reset
+// grant (CONTRACTS §124). A remotehub account behind the mock's proxy: the
 // credit list route reads it with HostService.GetAccount, which writes a
-// plugin.account.read audit row naming no value, and the codex-hub request
-// the plugin describes is sent by the core through the account's proxy. A
+// plugin.account.read audit row naming no value, and the hub request
+// the plugin describes, sent by the core, tells the hub that proxy. A
 // package still asking for accounts.credentials or accounts.read is refused
 // at upload with the outdated-contract message.
 func TestAC43_PluginAccountContext(t *testing.T) {
@@ -22,33 +22,32 @@ func TestAC43_PluginAccountContext(t *testing.T) {
 	admin := e.Admin()
 	m := e.Mock()
 
-	t.Run("reset credits read the account and send through its proxy", func(t *testing.T) {
+	t.Run("the credits route reads the account with its proxy", func(t *testing.T) {
 		e := e.With(t)
 		e.RequireDocker()
-		e.EnsurePlugin(admin, "codex", "")
-		e.ensureCodexHubSettings(admin)
+		e.InstallRemoteHub(admin)
 		proxyID := createMockProxy(t, e, admin)
 		t.Cleanup(func() { admin.API(t, http.MethodDelete, fmt.Sprintf("/proxies/%d", proxyID), nil) })
-		token := "cxh_ak_" + e.Name("codex-token")
-		id := e.CreateAccount(admin, AccountSpec{PluginKey: "codex", Type: "codex_oauth", Credentials: codexCreds(token),
+		token := "hk-" + e.Name("token")
+		id := e.CreateAccount(admin, AccountSpec{PluginKey: e.remoteHub, Type: RemoteHubType, Credentials: hubCreds(token),
 			Extra: map[string]any{"proxy_id": proxyID}})
 		t.Cleanup(func() { admin.API(t, http.MethodDelete, fmt.Sprintf("/accounts/%d", id), nil) })
 
 		mark := m.Mark(t)
-		r := admin.API(t, http.MethodPost, "/p/codex/reset-credits/list", map[string]any{"account_id": id})
+		r := admin.API(t, http.MethodPost, e.hubRoute("/credits/list"), map[string]any{"account_id": id})
 		if r.Status != http.StatusOK {
-			t.Fatalf("reset credits: %s", r)
+			t.Fatalf("credits: %s", r)
 		}
-		calls := callsTo(t, m, mark, "/api/v1/account/reset-credits")
-		if len(calls) != 1 || !calls[0].Proxied || calls[0].APIKey != token {
-			t.Fatalf("codex-hub requests through the proxy: %+v", calls)
+		calls := callsTo(t, m, mark, "/hub/account/credits")
+		if len(calls) != 1 || calls[0].Header(hubProxyHeader) != e.MockInternalURL || calls[0].APIKey != token {
+			t.Fatalf("hub requests with the account's proxy: %+v", calls)
 		}
 
 		rows := e.SQL(fmt.Sprintf(`SELECT user_id IS NULL, detail::text FROM audit_logs WHERE action = 'plugin.account.read' AND target_type = 'account' AND target_id = %s ORDER BY id`, sqlText(itoa(id))))
 		if len(rows) != 1 {
 			t.Fatalf("plugin.account.read rows = %v, want one", rows)
 		}
-		for _, want := range []string{`"plugin_key": "codex"`, `"account_type": "codex_oauth"`, `"via": "host.GetAccount"`} {
+		for _, want := range []string{fmt.Sprintf(`"plugin_key": %q`, e.remoteHub), `"account_type": "hub_key"`, `"via": "host.GetAccount"`} {
 			if !strings.Contains(rows[0], want) {
 				t.Fatalf("audit row %q lacks %s", rows[0], want)
 			}
