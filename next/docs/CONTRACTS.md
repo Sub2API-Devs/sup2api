@@ -28,7 +28,7 @@
 
 ## 2. 构建与测试
 
-- Go 1.27；`next/go.work` 包含 `server`、`gateway`、仓库根目录的 `../runtime-contract` 与 `../sdk`（本文里以 `sdk/`、`runtime-contract/` 开头的路径都相对仓库根目录）、`tools/sub2api-plugin`、`e2e`、`deploy/mock-upstream`、`protocol-codec`（`next/` 里已没有模块 import 它，只剩根目录旧版 `backend/` 经 `replace`依赖它）、`subhub`、`subhub-client`、每个 `plugins/<name>` 和 `hubs/<name>`；新增的 Go module（插件、工具、Hub）加入 `go.work`，并在自己的 `go.mod` 里 `replace github.com/Sub2API-Devs/sup2api/sdk => ../../../sdk` 和 `replace github.com/Sub2API-Devs/sup2api/runtime-contract => ../../../runtime-contract`（按相对路径；SDK 从 0.1.290 起依赖 runtime-contract，`GOWORK=off` 构建缺了后一条会找不到它）
+- Go 1.27；`next/go.work` 包含 `server`、`gateway`、仓库根目录的 `../runtime-contract` 与 `../sdk`（本文里以 `sdk/`、`runtime-contract/` 开头的路径都相对仓库根目录）、`tools/sub2api-plugin`、`e2e`、`deploy/mock-upstream`、`subhub`、`subhub-client`、每个 `plugins/<name>` 和 `hubs/<name>`；新增的 Go module（插件、工具、Hub）加入 `go.work`，并在自己的 `go.mod` 里 `replace github.com/Sub2API-Devs/sup2api/sdk => ../../../sdk` 和 `replace github.com/Sub2API-Devs/sup2api/runtime-contract => ../../../runtime-contract`（按相对路径；SDK 从 0.1.290 起依赖 runtime-contract，`GOWORK=off` 构建缺了后一条会找不到它）
 - **SDK 的版本**：`sdk` 与 `runtime-contract` 的发布版本就是核心版本，用子目录标签 `sdk/vX.Y.Z`、`runtime-contract/vX.Y.Z` 发布在 `Sub2API-Devs/sup2api`，合到它的 `main` 后由 `sdk-release.yml` 自动打。各模块 `go.mod` 里的 `runtime-contract` 都写核心版本（仓库内仍由 `replace` 指向本地目录）；改核心版本用 `sh .github/next-ci/next-core-version.sh X.Y.Z` 一次改齐，不带参数是检查，CI 会跑。`pluginsdk.SDKVersion` 与 `irconv.LibraryVersion` 是 SDK 接口号，不随核心版本变，只上报和展示，不参与兼容判断。引用方法与发布步骤见 [PLUGIN-DEVELOPMENT.md](PLUGIN-DEVELOPMENT.md) 第 14 节
 - 下载依赖：`GOPROXY=https://goproxy.cn,direct`（只在命令里临时设置）；整理依赖用 `GOWORK=off go mod tidy`
 - 重新生成 proto：`cd sdk && buf generate`（工具在 `go env GOBIN`；版本 buf 1.47.2、protoc-gen-go v1.31.0、protoc-gen-go-grpc v1.2.0，输出与提交的生成代码逐字节相同，生成后 `git status --short gen` 应当没有意外的差异）
@@ -3036,7 +3036,7 @@ PUT 是补丁语义（省略的字段不变），响应为保存后的完整设�
 
 ## 44. 订阅账号套餐额度：被动采样、主动查询与重置状态（2026-10-05，用户要求）
 
-用户要求："加上套餐查询功能。如果是 apikey 的话就不管他；如果是订阅，能记录 周限制、5h 限制、周 Fable 限制，然后还能重置状态。关于限额查询参考 sub2api 实现，尽量不要频繁查询。"参考实现是本仓库 sub2api 后端：`backend/internal/service/account_usage_service.go`（缓存与 singleflight、被动/主动两条链路）、`backend/internal/repository/claude_usage_service.go`（`GET /api/oauth/usage`）、`backend/internal/service/ratelimit_service.go`（响应头被动采样、`ClearRateLimit`）。
+用户要求："加上套餐查询功能。如果是 apikey 的话就不管他；如果是订阅，能记录 周限制、5h 限制、周 Fable 限制，然后还能重置状态。关于限额查询参考 sub2api 实现，尽量不要频繁查询。"参考实现是本仓库的旧版 sub2api 后端（已删除，源码见 Git 历史 `03008d08d`）：`backend/internal/service/account_usage_service.go`（缓存与 singleflight、被动/主动两条链路）、`backend/internal/repository/claude_usage_service.go`（`GET /api/oauth/usage`）、`backend/internal/service/ratelimit_service.go`（响应头被动采样、`ClearRateLimit`）。
 
 ### 44.1 数据模型
 

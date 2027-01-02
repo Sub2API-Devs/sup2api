@@ -1,7 +1,7 @@
 # sub2api-next 架构设计
 
 > 状态：现行，随代码维护（生产运行中，核心 0.3.x）。与代码冲突时以代码为准并改正本文；接口与行为约定以 [CONTRACTS.md](CONTRACTS.md) 为准。§1、§17 记录的是初始版本的范围与实施计划，§18 是决策记录，现状以 §2–§16 为准。
-> 目标：基于"用户 / 角色 / 权限 + 插件"的架构，重写一个全新的服务。旧代码保留，仅作参考。
+> 目标：基于"用户 / 角色 / 权限 + 插件"的架构，重写一个全新的服务。旧代码已删除，只留在 Git 历史里（§16.1）。
 
 ---
 
@@ -1617,10 +1617,10 @@ anthropic 平台及其端点、用量规则、默认粘性规则由**核心内�
 
 ## 16. 代码仓库与技术选型
 
-### 16.1 旧代码备份与新代码位置
+### 16.1 旧代码与新代码位置
 
-- 备份：打 tag `legacy/v0.2.8`，创建分支 `legacy/main`，旧代码原样保留
-- 新代码：`next/` 目录，与仓库根目录的旧代码（`backend/`、`frontend/`）并存。开发分支是 `develop`（早期的 `feat/next-platform` 已不再使用），新工作从 `develop` 开分支，完成后合回 `develop`
+- 旧代码：仓库根目录的 `backend/`、`frontend/` 等（旧版 Sub2API）已从代码里删除，只留在 Git 历史里，最后的源码见 `03008d08d`
+- 新代码：`next/` 目录，以及仓库根目录的 `sdk/`、`runtime-contract/`。开发分支是 `develop`（早期的 `feat/next-platform` 已不再使用），新工作从 `develop` 开分支，完成后合回 `develop`
 
 ### 16.2 目录结构
 
@@ -1676,7 +1676,6 @@ next/
 │   ├── grok-build/                # 薄适配插件（无 exec、net.direct），请求交给 hubs/grok；含 ui/native
 │   ├── dynweight/  guard/  moderation/  modelcheck/   # 含 ui/native
 │   └── mailer/
-├── protocol-codec/                # 早期的协议转换库；next/ 内无人引用，只剩旧版 backend/ 依赖
 ├── tools/
 │   ├── sub2api-plugin/            # keygen / build / pack / platforms / compare / sign / verify / index / registry / released-check / manifest / validate / install / db diff|check / dev
 │   └── fpcapture/                 # TLS / HTTP / WebSocket 指纹抓包与比对工具（只用于测试）

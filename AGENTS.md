@@ -32,12 +32,11 @@
 | `next/web` | 控制台（Vue 3 + Vite + TS + Pinia + Tailwind），`packages/` 下是共享给插件的 `@sub2api/ui`、`@sub2api/host`、`@sub2api/vite-preset` |
 | `next/deploy` | 镜像构建脚本、网关托管部署（`gateway/`）、单机栈（`single/`）、e2e 栈、计费压测（`loadtest/`：pgbench、k6、toxiproxy，CONTRACTS §165）、单向发布进行中的发布与回退手册（`rollback/`，发布完成、不能再回退后删除） |
 | `next/e2e` | 验收测试，需要部署好的栈；CI 只编译不运行 |
-| `next/protocol-codec` | 早期为 ccgateway 引入的协议转换库。`next/` 里没有模块 import 它（next CI 仍按普通模块检查它）；但根目录旧版 `backend/` 经 `replace` 依赖它（根目录 `Dockerfile` 也复制它），所以暂不能删（CONVERT-MATRIX.md 开头）。不要在新代码里引用 |
 | `next/docs` | 契约、架构、协议转换与操作/插件手册 |
 
 CCGateway 插件（Claude Code 托管账号、它的 companions 与 `cli-reverse`、核心里的 `internal/ccgateway` 和只为它服务的 helper history、provider resources、fallback credits）已在 0.1.290 删除，只留在 Git 历史里：最后的源码是 `317b0c331`（`git show 317b0c331:next/plugins/ccgateway/manifest.json`）。迁移 0102 删掉了它的表和插件行（CONTRACTS §101.5）。
 
-**仓库根目录的 `backend/`、`frontend/` 是旧版 Sub2API**（Ent ORM + Gin，前端用 pnpm），连同根目录的 `Dockerfile`、`Makefile`、`deploy/`、`docs/`、`openspec/`、`DEV_GUIDE.md` 以及 `.github/workflows/backend-ci.yml`、`release.yml`。它们只作参考保留（ARCHITECTURE §16.1）：`next/` 不引用它们，`go.work` 不包含它们，2026-11-05 导入以来没有提交改动过它们。除非用户明确要求，不要改动、不要在它们上面开发新功能。`DEV_GUIDE.md` 描述的就是这套旧代码。旧版 CI（`backend-ci.yml`，workflow 名 `CI`）只在这套旧代码的路径变化时触发（`backend/`、`frontend/`、`deploy/`、`next/protocol-codec/`（旧 `backend/` 经 `replace` 依赖它）、根目录 `Dockerfile`、`Dockerfile.goreleaser`、`Makefile`、`.github/release-tools/` 和它自己），只改 `next/` 的提交不跑它。
+旧版 Sub2API（根目录的 `backend/`、`frontend/`，连同旧的 `Dockerfile`、`Makefile`、`deploy/`、`docs/`、`openspec/`、`DEV_GUIDE.md`、`backend-ci.yml`、`release.yml`）和只有它使用的 `next/protocol-codec` 已按用户决定从代码里删除，只留在 Git 历史里：最后的源码见 `03008d08d`（例如 `git show 03008d08d:backend/go.mod`）。不要再加回来。
 
 根目录的 `CHANGELOG.md` 记录的是 `next/` 的发布，属于现行文档。
 

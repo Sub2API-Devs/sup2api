@@ -28,7 +28,7 @@ var noGoDirs = map[string]bool{
 }
 
 // No Go file of the SDK, the plugins, the gateway, the tools, the end-to-end
-// tests, protocol-codec, runtime-contract, the shared Hub modules or the Hubs
+// tests, runtime-contract, the shared Hub modules or the Hubs
 // imports pgx but those of pgxDir,
 // test files, testdata and overlays included (CONTRACTS §2, "插件数据库"):
 // plugins speak GORM through Host.DB. The core has its own rule
@@ -43,7 +43,7 @@ func TestNoPgxImports(t *testing.T) {
 	fset := token.NewFileSet()
 	seen, roots := 0, 0
 	pluginsSeen := map[string]bool{}
-	for _, dir := range []string{"sdk", "runtime-contract", "next/plugins", "next/gateway", "next/tools", "next/e2e", "next/protocol-codec", "next/subhub", "next/subhub-client", "next/hubs"} {
+	for _, dir := range []string{"sdk", "runtime-contract", "next/plugins", "next/gateway", "next/tools", "next/e2e", "next/subhub", "next/subhub-client", "next/hubs"} {
 		root := filepath.Join(repo, dir)
 		if _, err := os.Stat(root); err != nil {
 			continue
