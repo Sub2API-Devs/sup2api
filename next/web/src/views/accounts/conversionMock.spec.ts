@@ -24,13 +24,13 @@ const protocol = async (id: string) => (await protocols()).find(p => p.protocol 
 describe('account types in the mock', () => {
   it('lists what a type declares, what its plugin suggests and what an account may open', async () => {
     const types = (await data('GET', '/account-types')) as AccountType[]
-    const codex = types.find(t => t.plugin_key === 'codex' && t.type === 'codex_oauth')!
-    expect(codex.declared_protocols).toEqual([{ protocol: 'openai.responses', endpoint_id: 'responses', answer: 'passthrough' }])
+    const hub = types.find(t => t.plugin_key === 'hub_demo' && t.type === 'hub_oauth')!
+    expect(hub.declared_protocols).toEqual([{ protocol: 'openai.responses', endpoint_id: 'responses', answer: 'passthrough' }])
     // The plugin suggests chat from the three families, and gpt-image-2 on Images only.
-    expect(codex.suggested_protocols).toEqual(['anthropic.messages', 'gemini.generate', 'openai.chat'])
-    expect(codex.suggested_model_protocols).toEqual([{ models: ['gpt-image-2'], protocols: ['openai.images'] }])
+    expect(hub.suggested_protocols).toEqual(['anthropic.messages', 'gemini.generate', 'openai.chat'])
+    expect(hub.suggested_model_protocols).toEqual([{ models: ['gpt-image-2'], protocols: ['openai.images'] }])
     // Same family first, then the other families, then plugin protocols.
-    expect(codex.selectable_protocols!.map(s => [s.protocol, s.family, s.grade, s.suggested])).toEqual([
+    expect(hub.selectable_protocols!.map(s => [s.protocol, s.family, s.grade, s.suggested])).toEqual([
       ['openai.chat', 'openai', 'good', true],
       ['openai.images', 'openai', 'good', false],
       ['openai.responses_ws', 'openai', 'good', false],
@@ -38,15 +38,15 @@ describe('account types in the mock', () => {
       ['gemini.generate', 'gemini', 'fair', true],
       ['acme.chat', 'acme', 'fair', false]
     ])
-    expect(codex.selectable_protocols![0]).toMatchObject({
+    expect(hub.selectable_protocols![0]).toMatchObject({
       label: { en: 'OpenAI Chat Completions' },
       target_protocol: 'openai.responses',
       inbound: { provider: 'core', version: '', third_party: false },
       outbound: { provider: 'core', version: '', third_party: false },
       legacy: true
     })
-    expect(codex.selectable_protocols![0].lossy_hints.length).toBeGreaterThan(0)
-    expect(codex.selectable_protocols!.at(-1)!.inbound).toEqual({ provider: CODEC, version: '1.2.0', third_party: true })
+    expect(hub.selectable_protocols![0].lossy_hints.length).toBeGreaterThan(0)
+    expect(hub.selectable_protocols!.at(-1)!.inbound).toEqual({ provider: CODEC, version: '1.2.0', third_party: true })
     // A type declaring every protocol of its platform has nothing suggested; one without a converting protocol has nothing to open.
     const openai = types.find(t => t.plugin_key === 'openai' && t.type === 'apikey')!
     expect(openai.suggested_protocols).toEqual([])
@@ -90,7 +90,7 @@ describe('extra_protocols in the mock', () => {
   })
 
   it('opens none on an account created without the field', async () => {
-    const created = await call('POST', '/accounts', { name: 'conv-new', plugin_key: 'codex', type: 'codex_oauth', credentials: { account_api_key: 'cxh_ak_test' } }, admin)
+    const created = await call('POST', '/accounts', { name: 'conv-new', plugin_key: 'hub_demo', type: 'hub_oauth', credentials: { account_key: 'hk-test' } }, admin)
     expect(created.status).toBe(200)
     expect(created.body.data.extra_protocols).toEqual([])
   })
@@ -153,7 +153,7 @@ describe('the protocols page in the mock', () => {
         accounts: 2,
         account_types: [
           { plugin_key: 'anthropic', type: 'apikey', label: { en: 'API Key', zh: 'API Key' }, accounts: 1 },
-          { plugin_key: 'codex', type: 'codex_oauth', label: expect.anything(), accounts: 1 }
+          { plugin_key: 'hub_demo', type: 'hub_oauth', label: expect.anything(), accounts: 1 }
         ]
       }
     })

@@ -13,7 +13,8 @@ import (
 )
 
 // First-party plugins are shipped in the image, in the official store or, as
-// grok_build, as packages uploaded by hand (developed outside this repository), under manifest.OfficialPublisher, whose plugin ids are
+// grok_build (developed outside this repository), as packages uploaded by
+// hand, under manifest.OfficialPublisher, whose plugin ids are
 // their bare keys (CONTRACTS §137). That publisher is reserved: a package
 // naming it installs only with official trust (an official signature, or
 // the official store's index listing the publisher as official, the
