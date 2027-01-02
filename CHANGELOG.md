@@ -13,6 +13,11 @@
 - **Gemini 请求只写 `includeThoughts: true` 就会请求思考摘要**（`CONVERT-MATRIX.md` §9.4）：这是 Google 官方文档的写法，以前还要同时给出 `thinkingLevel` 或非 0 的 `thinkingBudget`，否则转换到 Responses 上游（含 Codex）时拿不到摘要。现在转换后的请求带 `reasoning: {"summary": "auto"}`，思考强度用上游模型的默认值。没写 `includeThoughts`、写了 `false`，或用 `thinkingBudget: 0` 关闭思考的请求不变；转换到 Chat、Anthropic 上游的请求也不变。
 - ⚠️ 把这类请求转给不支持推理的 OpenAI 模型（如 `gpt-4o`）时，上游可能因为 `reasoning.summary` 返回 400，与给了 `thinkingLevel` 时一样；去掉 `includeThoughts` 即可。
 
+### 插件 SDK 0.2.0（未发布，标签还没打；只改 `go.mod` 与文档，不影响核心、网关和插件）：别的仓库可以按版本号引用 Go SDK
+
+- `next/sdk` 改为依赖 `runtime-contract v0.2.0`，以前写的是不存在的 `v0.0.0`，外部项目因此取不到。打上标签后，第三方插件在自己的 `go.mod` 里写版本号就能引用，写法见 `PLUGIN-DEVELOPMENT.md` 第 14 节。SDK 的接口和行为不变。
+- 仓库内的开发方式不变。新增依赖 SDK 的模块时，`go.mod` 里的 `runtime-contract` 要写 `v0.2.0`，不再是 `v0.0.0`。
+
 ### codex 0.9.12（未发布；无数据库迁移，只升级插件；核心与 `codex-hub` 都不用动）：在 sup2api 里设置 Codex 时区和单账号的在线会话保持
 
 - **在 sup2api 里就能设置 Codex 时区**（`PLUGIN-CODEX.md` §4.4）：插件设置里设全局时区（服务器时区或指定时区）；新建、编辑账号时可选跟随代理 IP、跟随全局或指定时区，编辑时显示当前生效的时区。以前只能在 Hub 管理台设置。
