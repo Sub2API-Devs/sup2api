@@ -8,7 +8,7 @@ replace github.com/Sub2API-Devs/sup2api/next/runtime-contract => ../runtime-cont
 
 require (
 	github.com/Masterminds/semver/v3 v3.5.0
-	github.com/Sub2API-Devs/sup2api/next/runtime-contract v0.0.0
+	github.com/Sub2API-Devs/sup2api/next/runtime-contract v0.2.0
 	github.com/Sub2API-Devs/sup2api/next/sdk v0.0.0-00010101000000-000000000000
 	github.com/alicebob/miniredis/v2 v2.39.0
 	github.com/boombuler/barcode v1.0.1-0.20190219062509-6c824513bacc
