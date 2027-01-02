@@ -8,8 +8,8 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/usagerules"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
 // Holding the head of a stream (CONTRACTS §138).

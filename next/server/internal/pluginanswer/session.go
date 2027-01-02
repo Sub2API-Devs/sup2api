@@ -16,9 +16,9 @@ import (
 	"strings"
 	"time"
 
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/execfetch"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
 )
 
 // MaxFrame is the most bytes of the upstream's answer one frame carries

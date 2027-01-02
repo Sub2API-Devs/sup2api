@@ -17,8 +17,8 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
 // fakeBalance is the plugin side of a balance query. BuildBalanceRequest

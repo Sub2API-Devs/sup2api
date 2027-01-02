@@ -11,10 +11,10 @@ import (
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/codexprim"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/simstate"
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 	subhubtest "github.com/Sub2API-Devs/sup2api/next/subhub/bridge/bridgetest"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/hubcore"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk"
 )
 
 func startGuardEngine(t *testing.T, settings string, accounts *MemoryAccountBackend) (*Engine, *scriptedBridge) {

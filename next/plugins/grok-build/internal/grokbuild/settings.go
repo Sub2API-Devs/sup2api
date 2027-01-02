@@ -10,11 +10,11 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/paramoverride"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/fieldcheck"
 	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/sdk/paramoverride"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/fieldcheck"
 )
 
 // Connection is all the plugin stores as its settings: where grok-hub is and

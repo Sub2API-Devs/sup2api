@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
 )
 
 func TestSubscriptionVerifiedAtQuotaAndRecordVerifiedPlan(t *testing.T) {

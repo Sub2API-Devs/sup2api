@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"strings"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk"
 )
 
 func initBasePreparedMeta(in PrepareInput, out *PrepareOutput, logicalInput, obsReqKind string, isAux bool) PreparedMeta {

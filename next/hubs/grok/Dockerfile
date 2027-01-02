@@ -1,11 +1,11 @@
 # syntax=docker/dockerfile:1.7
 # =============================================================================
 # Standalone grok-hub image (Grok Build single-client gateway + Vue 3 console).
-# Build context: next/ (sdk, runtime-contract, the shared Hub core subhub and the
+# Build context: the repository root (sdk, runtime-contract, the shared Hub core subhub and the
 # grok-cli Rust transport helper are siblings of this module).
 #
 #   docker build --build-arg REVISION=$(git rev-parse HEAD) \
-#     -f next/hubs/grok/Dockerfile next/ -t grok-hub:latest
+#     -f next/hubs/grok/Dockerfile . -t grok-hub:latest
 #
 # REVISION is the commit the startup log, /healthz and the image label
 # org.opencontainers.image.revision report; without it the Hub says "unknown".
@@ -14,7 +14,7 @@
 # only), so the image and a host deployment both ship one binary. Export it with:
 #
 #   docker build --build-arg REVISION=$(git rev-parse HEAD) \
-#     -f next/hubs/grok/Dockerfile next/ \
+#     -f next/hubs/grok/Dockerfile . \
 #     --target grok-hub-bin --output type=local,dest=out
 # =============================================================================
 
@@ -30,12 +30,12 @@ ARG RUNTIME_IMAGE=debian:bookworm-slim
 # -----------------------------------------------------------------------------
 FROM ${NODE_IMAGE} AS web-builder
 WORKDIR /src/hubs/grok/web
-COPY hubs/grok/web/package.json hubs/grok/web/package-lock.json ./
+COPY next/hubs/grok/web/package.json next/hubs/grok/web/package-lock.json ./
 RUN --mount=type=cache,id=grok-hub-npm,target=/root/.npm \
     npm ci
 # Shared console sources, imported through the Vite alias @subhub/web-kit.
-COPY subhub/web-kit /src/subhub/web-kit
-COPY hubs/grok/web/ ./
+COPY next/subhub/web-kit /src/subhub/web-kit
+COPY next/hubs/grok/web/ ./
 RUN npm run build
 
 # -----------------------------------------------------------------------------
@@ -44,11 +44,11 @@ RUN npm run build
 FROM ${RUST_IMAGE} AS cli-builder
 ARG TARGETARCH
 # Path dependencies of grok-cli (../subhub/rust-bridge, ../subhub/rust-net-policy).
-COPY subhub/rust-bridge /src/subhub/rust-bridge
-COPY subhub/rust-net-policy /src/subhub/rust-net-policy
+COPY next/subhub/rust-bridge /src/subhub/rust-bridge
+COPY next/subhub/rust-net-policy /src/subhub/rust-net-policy
 WORKDIR /src/grok-cli
-COPY grok-cli/Cargo.toml grok-cli/Cargo.lock ./
-COPY grok-cli/src ./src
+COPY next/grok-cli/Cargo.toml next/grok-cli/Cargo.lock ./
+COPY next/grok-cli/src ./src
 RUN --mount=type=cache,id=grok-hub-cargo-reg,sharing=locked,target=/usr/local/cargo/registry \
     --mount=type=cache,id=grok-hub-cargo-git,sharing=locked,target=/usr/local/cargo/git \
     --mount=type=cache,id=grok-hub-cargo-target-${TARGETARCH},sharing=locked,target=/src/grok-cli/target \
@@ -64,10 +64,11 @@ ARG TARGETOS
 ARG TARGETARCH
 ENV CGO_ENABLED=0 GOWORK=off GOFLAGS=-buildvcs=false
 WORKDIR /src
-COPY sdk ./sdk
-COPY runtime-contract ./runtime-contract
-COPY subhub ./subhub
-COPY hubs/grok ./hubs/grok
+# next/ is /src: the modules beside it are at ../ of it, as in the repository.
+COPY sdk /sdk
+COPY runtime-contract /runtime-contract
+COPY next/subhub ./subhub
+COPY next/hubs/grok ./hubs/grok
 COPY --from=web-builder /src/hubs/grok/internal/webui/dist ./hubs/grok/internal/webui/dist
 COPY --from=cli-builder /out/sub2api-grok-cli ./hubs/grok/internal/clibin/bin/${TARGETOS}-${TARGETARCH}/sub2api-grok-cli
 WORKDIR /src/hubs/grok

@@ -12,7 +12,7 @@ import (
 
 	"github.com/Masterminds/semver/v3"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pkgsig"
+	"github.com/Sub2API-Devs/sup2api/sdk/pkgsig"
 )
 
 func TestDevVersion(t *testing.T) {

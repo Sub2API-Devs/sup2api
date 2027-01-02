@@ -8,7 +8,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
 )
 
 func TestMergeWindows(t *testing.T) {

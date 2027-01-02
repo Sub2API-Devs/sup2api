@@ -8,8 +8,8 @@ import (
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/grok/internal/grok"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/grok/internal/identity"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/apikey"
 	subhubconfig "github.com/Sub2API-Devs/sup2api/next/subhub/config"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/apikey"
 )
 
 // Config is the runtime configuration of grok-hub.

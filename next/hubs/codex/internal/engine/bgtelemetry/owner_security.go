@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/persona"
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
 )
 
 func isCodexTUIPersona(p persona.Persona) bool {

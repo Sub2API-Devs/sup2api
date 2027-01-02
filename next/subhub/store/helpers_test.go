@@ -12,11 +12,11 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
-	"github.com/Sub2API-Devs/sup2api/next/runtime-contract/gormpg"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pgdb/pgdbtool"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/testpg"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/crypto"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/store"
+	"github.com/Sub2API-Devs/sup2api/runtime-contract/gormpg"
+	"github.com/Sub2API-Devs/sup2api/sdk/pgdb/pgdbtool"
+	"github.com/Sub2API-Devs/sup2api/sdk/testpg"
 )
 
 // deployedMigrations are the migration files of the deployed Codex Hub: the store must work on its real tables.

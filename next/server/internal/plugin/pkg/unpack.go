@@ -13,8 +13,8 @@ import (
 	"strings"
 	"unicode"
 
-	rc "github.com/Sub2API-Devs/sup2api/next/runtime-contract"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
+	rc "github.com/Sub2API-Devs/sup2api/runtime-contract"
 )
 
 // Limits bounds what an uploaded archive may expand to.

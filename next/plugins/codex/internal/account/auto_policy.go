@@ -8,8 +8,8 @@ import (
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/codexprim"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/persona"
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/accountform"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/accountform"
 )
 
 const (

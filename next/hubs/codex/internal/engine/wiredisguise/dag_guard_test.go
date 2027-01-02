@@ -17,11 +17,11 @@ func TestWireDisguiseStatelessDAGAndLineLimits(t *testing.T) {
 		"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/persona":   true,
 	}
 	allowedExternal := map[string]bool{
-		"github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1":       true,
-		"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/jsonedit": true,
-		"github.com/tidwall/gjson":                                    true,
-		"google.golang.org/grpc/codes":                                true,
-		"google.golang.org/grpc/status":                               true,
+		"github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1":       true,
+		"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/jsonedit": true,
+		"github.com/tidwall/gjson":                               true,
+		"google.golang.org/grpc/codes":                           true,
+		"google.golang.org/grpc/status":                          true,
 	}
 
 	entries, err := os.ReadDir(".")

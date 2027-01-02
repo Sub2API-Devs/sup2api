@@ -14,9 +14,9 @@ import (
 
 	"github.com/tidwall/gjson"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/x"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
 // For resolves the rules describing the responses of endpoint ep of protocol:

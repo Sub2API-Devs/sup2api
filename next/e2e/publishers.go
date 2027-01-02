@@ -16,7 +16,7 @@ import (
 
 	"github.com/tidwall/gjson"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
 )
 
 // PublisherID is a publisher id unique to the run (check.ValidatePublisherID:
@@ -200,7 +200,7 @@ func buildGuardBinary(t testing.TB, goos, goarch, id, version string, extra ...m
 	_, self, _, _ := runtime.Caller(0)
 	dir := filepath.Join(filepath.Dir(self), "..", "plugins", "guard")
 	out := filepath.Join(t.TempDir(), "plugin")
-	sdk := "github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	sdk := "github.com/Sub2API-Devs/sup2api/sdk/pluginsdk"
 	files := renamedTables(t, dir, id)
 	for _, e := range extra {
 		maps.Copy(files, e)

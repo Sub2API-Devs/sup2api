@@ -1,9 +1,13 @@
-# Build context: next/ (see Dockerfile).
+# Build context: the repository root (see Dockerfile).
+*
+!next
+!sdk
+!runtime-contract
 .git
 **/target
 **/node_modules
 **/.env
 **/.env.*
 # Made afresh by the image build: the Rust helper to embed and the web console.
-hubs/*/internal/clibin/bin
-hubs/*/internal/webui/dist/*
+next/hubs/*/internal/clibin/bin
+next/hubs/*/internal/webui/dist/*

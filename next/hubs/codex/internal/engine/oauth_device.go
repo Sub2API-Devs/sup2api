@@ -19,8 +19,8 @@ import (
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/account"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/codexprim"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/paramoverride"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/textutil"
+	"github.com/Sub2API-Devs/sup2api/sdk/paramoverride"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/textutil"
 )
 
 const (

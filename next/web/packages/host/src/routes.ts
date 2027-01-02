@@ -1,4 +1,4 @@
-// Core route prefixes, mirroring next/sdk/manifest/routes.go. The core owns
+// Core route prefixes, mirroring sdk/manifest/routes.go. The core owns
 // the first segment of these paths and nothing else; everything else belongs
 // to gateway endpoints and plugin routes (ARCHITECTURE 6.4).
 //

@@ -1,11 +1,11 @@
 # syntax=docker/dockerfile:1.7
 # =============================================================================
 # Standalone antigravity-hub image (Antigravity runtime on the official agy CLI + Vue 3 console).
-# Build context: next/ (sdk, runtime-contract, and the shared Hub core subhub are
+# Build context: the repository root (sdk, runtime-contract, and the shared Hub core subhub are
 # siblings of this module).
 #
 #   docker build --build-arg REVISION=$(git rev-parse HEAD) \
-#     -f next/hubs/antigravity/Dockerfile next/ -t antigravity-hub:latest
+#     -f next/hubs/antigravity/Dockerfile . -t antigravity-hub:latest
 #
 # REVISION is the commit the startup log, /healthz and the image label
 # org.opencontainers.image.revision report; without it the Hub says "unknown".
@@ -13,7 +13,7 @@
 # Export the standalone single binary for host deployments with:
 #
 #   docker build --build-arg REVISION=$(git rev-parse HEAD) \
-#     -f next/hubs/antigravity/Dockerfile next/ \
+#     -f next/hubs/antigravity/Dockerfile . \
 #     --target antigravity-hub-bin --output type=local,dest=out
 #
 # The image carries Google's official `agy` CLI. The installer always fetches the current release; pin it with
@@ -29,12 +29,12 @@ ARG RUNTIME_IMAGE=debian:bookworm-slim
 # -----------------------------------------------------------------------------
 FROM ${NODE_IMAGE} AS web-builder
 WORKDIR /src/hubs/antigravity/web
-COPY hubs/antigravity/web/package.json hubs/antigravity/web/package-lock.json ./
+COPY next/hubs/antigravity/web/package.json next/hubs/antigravity/web/package-lock.json ./
 RUN --mount=type=cache,id=antigravity-hub-npm,target=/root/.npm \
     npm ci
 # Shared console sources, imported through the Vite alias @subhub/web-kit.
-COPY subhub/web-kit /src/subhub/web-kit
-COPY hubs/antigravity/web/ ./
+COPY next/subhub/web-kit /src/subhub/web-kit
+COPY next/hubs/antigravity/web/ ./
 RUN npm run build
 
 # -----------------------------------------------------------------------------
@@ -45,10 +45,11 @@ ARG TARGETOS
 ARG TARGETARCH
 ENV CGO_ENABLED=0 GOWORK=off GOFLAGS=-buildvcs=false
 WORKDIR /src
-COPY sdk ./sdk
-COPY runtime-contract ./runtime-contract
-COPY subhub ./subhub
-COPY hubs/antigravity ./hubs/antigravity
+# next/ is /src: the modules beside it are at ../ of it, as in the repository.
+COPY sdk /sdk
+COPY runtime-contract /runtime-contract
+COPY next/subhub ./subhub
+COPY next/hubs/antigravity ./hubs/antigravity
 COPY --from=web-builder /src/hubs/antigravity/internal/webui/dist ./hubs/antigravity/internal/webui/dist
 WORKDIR /src/hubs/antigravity
 # Declared late: a new value invalidates every later step of a stage.

@@ -1,6 +1,6 @@
 # Antigravity：`antigravity` 插件与独立服务 `antigravity-hub`
 
-`antigravity`（目录 `next/plugins/antigravity`，发布者 `sub2api`，现为 `0.1.2`，`hostCompat: ">=0.3.34 <0.4.0"`）是薄适配插件：声明账号类型、端点和界面，把请求交给独立部署的 `antigravity-hub`。`antigravity-hub`（源码 `next/hubs/antigravity`）负责 Google AI Pro / Ultra 订阅账号的授权、令牌保管、出口检查、配额与转发。**所有发往 Google 的请求都由官方 `agy` 程序完成**，Hub 自己不向外发请求。
+`antigravity`（目录 `next/plugins/antigravity`，发布者 `sub2api`，现为 `0.1.3`，`hostCompat: ">=0.3.34 <0.4.0"`）是薄适配插件：声明账号类型、端点和界面，把请求交给独立部署的 `antigravity-hub`。`antigravity-hub`（源码 `next/hubs/antigravity`）负责 Google AI Pro / Ultra 订阅账号的授权、令牌保管、出口检查、配额与转发。**所有发往 Google 的请求都由官方 `agy` 程序完成**，Hub 自己不向外发请求。
 
 仅供账号所有者用自己的订阅自用。本文是部署与运维手册，设计约定见 CONTRACTS §181，共用底座见 §179。
 
@@ -33,17 +33,17 @@ Hub 显示的 `active`、`rate_limited`、`auth_expired`、`error` 是最近一�
 
 ### 2.1 构建镜像
 
-构建上下文是 `next/`：
+构建上下文是仓库根目录：
 
 ```sh
-docker build --build-arg REVISION=$(git rev-parse HEAD) -f next/hubs/antigravity/Dockerfile next/ -t antigravity-hub:latest
+docker build --build-arg REVISION=$(git rev-parse HEAD) -f next/hubs/antigravity/Dockerfile . -t antigravity-hub:latest
 ```
 
 - **单容器**：镜像里已装官方 `/usr/local/bin/agy`，不需要另起容器，也不用从宿主机挂载程序。
 - 安装脚本总是取 `agy` 的当前版本。构建日志会打印版本和 SHA-256；要保证重复构建得到同一个版本，用它锁定，对不上时构建失败：
 
   ```sh
-  docker build --build-arg REVISION=$(git rev-parse HEAD) -f next/hubs/antigravity/Dockerfile next/ -t antigravity-hub:latest \
+  docker build --build-arg REVISION=$(git rev-parse HEAD) -f next/hubs/antigravity/Dockerfile . -t antigravity-hub:latest \
     --build-arg AGY_SHA256=<构建日志里的 sha256>
   ```
 

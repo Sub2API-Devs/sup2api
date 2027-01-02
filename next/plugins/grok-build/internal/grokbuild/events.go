@@ -3,7 +3,7 @@ package grokbuild
 import (
 	"context"
 
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
 )
 
 // legacyQuotaReason starts the reason releases before 0.4.0 gave an account

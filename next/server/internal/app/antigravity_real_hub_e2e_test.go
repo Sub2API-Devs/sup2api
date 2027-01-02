@@ -32,11 +32,11 @@ import (
 	"github.com/alicebob/miniredis/v2"
 	"github.com/tidwall/gjson"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pgdb/pgdbtool"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pkgsig"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/testutil"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/sdk/pgdb/pgdbtool"
+	"github.com/Sub2API-Devs/sup2api/sdk/pkgsig"
 )
 
 // Contract reason prefixes from subhubclient.{ReasonVerificationRequired,ReasonAccountBanned,ReasonAccountQuota}
@@ -728,7 +728,7 @@ func compileSignedAntigravityPluginBundle() (pkgName string, pkgZip []byte, trus
 
 // TestAntigravityRealHubTwoNodeEndToEnd runs a real 4-process cluster pipeline:
 // two sup2api core nodes sharing PostgreSQL 16 and miniredis, each supervising a
-// signed antigravity 0.1.2 gRPC thin plugin subprocess, talking to a compiled
+// signed antigravity 0.1.3 gRPC thin plugin subprocess, talking to a compiled
 // antigravity-hub subprocess, whose only way to the mock Google is the compiled
 // fake-agy it starts for every account.
 func TestAntigravityRealHubTwoNodeEndToEnd(t *testing.T) {
@@ -750,14 +750,14 @@ func TestAntigravityRealHubTwoNodeEndToEnd(t *testing.T) {
 	api2 := node2.admin()
 	_ = api2.login()
 
-	// Verify thin antigravity 0.1.2 plugin holds zero exec, net.direct, or broadcast grants.
+	// Verify thin antigravity 0.1.3 plugin holds zero exec, net.direct, or broadcast grants.
 	plgDetail := api1.mustOK(http.MethodGet, "/plugins/antigravity", nil)
-	if gotVer := plgDetail.Get("active_version").String(); gotVer != "0.1.2" {
-		t.Fatalf("expected active_version=0.1.2, got %q (%s)", gotVer, plgDetail.Raw)
+	if gotVer := plgDetail.Get("active_version").String(); gotVer != "0.1.3" {
+		t.Fatalf("expected active_version=0.1.3, got %q (%s)", gotVer, plgDetail.Raw)
 	}
 	for _, forbidden := range []string{"exec", "net.direct", "broadcast"} {
 		if g := plgDetail.Get(fmt.Sprintf(`grants.#(permission==%q)`, forbidden)); g.Exists() {
-			t.Fatalf("thin antigravity 0.1.2 must not hold %s grant: %s", forbidden, plgDetail.Get("grants").Raw)
+			t.Fatalf("thin antigravity 0.1.3 must not hold %s grant: %s", forbidden, plgDetail.Get("grants").Raw)
 		}
 	}
 

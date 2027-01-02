@@ -7,8 +7,8 @@ import (
 	"regexp"
 	"slices"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/protocol"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
+	"github.com/Sub2API-Devs/sup2api/sdk/protocol"
 )
 
 const failurePolicyKey = protocol.SettingsFailurePolicy

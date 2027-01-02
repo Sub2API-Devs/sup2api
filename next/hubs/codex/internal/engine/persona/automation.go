@@ -3,7 +3,7 @@ package persona
 import (
 	"math"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/fieldcheck"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/fieldcheck"
 )
 
 const (

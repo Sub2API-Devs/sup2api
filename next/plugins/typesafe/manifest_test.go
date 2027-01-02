@@ -13,16 +13,16 @@ import (
 	"testing"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/typesafe/internal/typesafe"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest/check"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/apikey/apikeytest"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/pluginsdktest"
-	preset "github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/providers/typesafe"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/sdk/manifest/check"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/apikey/apikeytest"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/pluginsdktest"
+	preset "github.com/Sub2API-Devs/sup2api/sdk/pluginsdk/providers/typesafe"
 )
 
 const (
 	key     = "typesafe"
-	version = "0.3.1"
+	version = "0.3.2"
 )
 
 // TestManifest runs manifest.json through the checks the core runs before

@@ -4,7 +4,7 @@ import (
 	"context"
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/persona"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	"github.com/Sub2API-Devs/sup2api/sdk/pluginsdk"
 )
 
 // AutomationDefaults returns the active global automation settings snapshot.

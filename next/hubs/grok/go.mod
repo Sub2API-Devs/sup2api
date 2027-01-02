@@ -2,16 +2,16 @@ module github.com/Sub2API-Devs/sup2api/next/hubs/grok
 
 go 1.27.0
 
-replace github.com/Sub2API-Devs/sup2api/next/sdk => ../../sdk
+replace github.com/Sub2API-Devs/sup2api/sdk => ../../../sdk
 
 replace github.com/Sub2API-Devs/sup2api/next/subhub => ../../subhub
 
-replace github.com/Sub2API-Devs/sup2api/next/runtime-contract => ../../runtime-contract
+replace github.com/Sub2API-Devs/sup2api/runtime-contract => ../../../runtime-contract
 
 require (
-	github.com/Sub2API-Devs/sup2api/next/runtime-contract v0.0.0
-	github.com/Sub2API-Devs/sup2api/next/sdk v0.0.0
 	github.com/Sub2API-Devs/sup2api/next/subhub v0.0.0
+	github.com/Sub2API-Devs/sup2api/runtime-contract v0.3.38
+	github.com/Sub2API-Devs/sup2api/sdk v0.0.0
 	github.com/alicebob/miniredis/v2 v2.39.0
 	github.com/andybalholm/brotli v1.2.7
 	github.com/gin-gonic/gin v1.12.0

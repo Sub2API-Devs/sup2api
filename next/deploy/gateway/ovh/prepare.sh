@@ -39,7 +39,7 @@ chmod 711 certs
 if [ "${SKIP_GATEWAY_BUILD:-0}" = 1 ]; then
   docker image inspect "$GATEWAY_IMAGE" >/dev/null
 else
-  docker build -q -f "$SRC/deploy/gateway/Dockerfile" -t "$GATEWAY_IMAGE" "$SRC"
+  docker build -q -f "$SRC/deploy/gateway/Dockerfile" -t "$GATEWAY_IMAGE" "$SRC/.."
 fi
 for i in 1 2 3 4; do
   cat > config/sup2api-$i.json <<JSON
@@ -74,7 +74,7 @@ release() {
   if [ -f "publish/v$ver.digests" ]; then
     return 0
   fi
-  docker build -q --target build --build-arg VERSION="$ver" -t "sup2api-core-build:$ver" "$SRC" >/dev/null
+  docker build -q --target build --build-arg VERSION="$ver" -f "$SRC/Dockerfile" -t "sup2api-core-build:$ver" "$SRC/.." >/dev/null
   rm -rf "stage/$ver" && mkdir -p "stage/$ver"
   cid=$(docker create "sup2api-core-build:$ver")
   docker cp "$cid:/out/bin" "stage/$ver/bin"

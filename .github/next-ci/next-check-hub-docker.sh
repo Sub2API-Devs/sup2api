@@ -106,7 +106,7 @@ build() {
   if [ "$build_name" = antigravity ] && [ -n "${AGY_SHA256:-}" ]; then
     set -- --build-arg "AGY_SHA256=$AGY_SHA256" "$@"
   fi
-  docker buildx build --progress plain --build-arg "REVISION=$revision" -f "next/hubs/$build_name/Dockerfile" "$@" next
+  docker buildx build --progress plain --build-arg "REVISION=$revision" -f "next/hubs/$build_name/Dockerfile" "$@" .
 }
 
 # build_image <name> <tag>: the runtime image. Its build runs every stage, so

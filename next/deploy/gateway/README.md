@@ -12,10 +12,10 @@
 
 正式发布由 GitHub Actions 完成：推 tag `core-v<X.Y.Z>` 或 `gateway-v<X.Y.Z>`，流水线构建、打包并发布 GitHub Release，节点经更新源检测并一键更新（见 [github/README.md](github/README.md) 与下文“更新源与一键更新”）。本节其余内容是不经 GitHub 的离线、手工发布。
 
-从 `next/` 构建网关镜像（`--build-arg VERSION=<X.Y.Z>` 写入网关版本，不传时为 `0.0.0-dev`）：
+在仓库根目录构建网关镜像（`--build-arg VERSION=<X.Y.Z>` 写入网关版本，不传时为 `0.0.0-dev`）：
 
 ```sh
-docker build -f deploy/gateway/Dockerfile --build-arg VERSION=X.Y.Z -t sup2api-gateway:local .
+docker build -f next/deploy/gateway/Dockerfile --build-arg VERSION=X.Y.Z -t sup2api-gateway:local .
 ```
 
 网关镜像不包含业务核心。现有 `next/Dockerfile` 的 `build` 阶段继续用于构建带控制台的核心和插件；取出 `/out/bin/` 和需要随首装提供的 `/out/builtin/`，组成独立的暂存目录。不要把市场缓存、私钥或构建目录放入暂存目录。
@@ -26,9 +26,9 @@ docker build -f deploy/gateway/Dockerfile --build-arg VERSION=X.Y.Z -t sup2api-g
 
 | 服务 | 上游传输 / 子进程 | 镜像 | 只导出二进制时加 |
 |---|---|---|---|
-| `codex-hub` | 内嵌 `sub2api-codex-cli`（仅 `linux/amd64`） | `docker build --build-arg REVISION=$(git rev-parse HEAD) -f next/hubs/codex/Dockerfile next/ -t codex-hub:latest` | `--target codex-hub-bin --output type=local,dest=<目录>` |
-| `grok-hub` | 内嵌 `sub2api-grok-cli`（仅 `linux/amd64`） | `docker build --build-arg REVISION=$(git rev-parse HEAD) -f next/hubs/grok/Dockerfile next/ -t grok-hub:latest` | `--target grok-hub-bin --output type=local,dest=<目录>` |
-| `antigravity-hub` | 镜像内置官方 `/usr/local/bin/agy` 子进程 | `docker build --build-arg REVISION=$(git rev-parse HEAD) -f next/hubs/antigravity/Dockerfile next/ -t antigravity-hub:latest` | `--target antigravity-hub-bin --output type=local,dest=<目录>`（仅导出 Go 服务二进制，宿主机需另装官方 `agy`） |
+| `codex-hub` | 内嵌 `sub2api-codex-cli`（仅 `linux/amd64`） | `docker build --build-arg REVISION=$(git rev-parse HEAD) -f next/hubs/codex/Dockerfile . -t codex-hub:latest` | `--target codex-hub-bin --output type=local,dest=<目录>` |
+| `grok-hub` | 内嵌 `sub2api-grok-cli`（仅 `linux/amd64`） | `docker build --build-arg REVISION=$(git rev-parse HEAD) -f next/hubs/grok/Dockerfile . -t grok-hub:latest` | `--target grok-hub-bin --output type=local,dest=<目录>` |
+| `antigravity-hub` | 镜像内置官方 `/usr/local/bin/agy` 子进程 | `docker build --build-arg REVISION=$(git rev-parse HEAD) -f next/hubs/antigravity/Dockerfile . -t antigravity-hub:latest` | `--target antigravity-hub-bin --output type=local,dest=<目录>`（仅导出 Go 服务二进制，宿主机需另装官方 `agy`） |
 
 `sub2api-codex-cli` 在 Linux 下从源码静态编译 OpenSSL，没有缓存时构建较久（`PLUGIN-CODEX.md` 第 2.1 节）。`sub2api-grok-cli` 用纯 `rustls`，只动态链接 glibc；两者的构建镜像都是 Debian bookworm，导出的二进制要求宿主机 glibc 不低于 2.36。`grok-hub` 与 `antigravity-hub` 的环境变量、部署与升级顺序分别见 `PLUGIN-GROK-BUILD.md` 第 2、4 节与 `PLUGIN-ANTIGRAVITY.md`（CONTRACTS §179–§181）：**先部署并配置好对应的独立 Hub，再在插件设置中填入地址与管理密钥**。
 
@@ -211,8 +211,8 @@ docker compose exec node-a sub2api-gateway enable-node -id node-b
 
 ## 自动验证入口
 
-`go test -race ./gateway/... ./runtime-contract/... ./server/internal/app/...` 执行基础测试。设置 `TEST_DATABASE_URL`、`TEST_REDIS_URL` 可运行真实持久化/锁测试；Linux 下再设置 `TEST_CORE_V1`、`TEST_CORE_V2` 指向两个不同源快照构建的核心，执行 `TestRealCoreRollingUpgrade`。该测试需测试数据库用户具备 CREATEDB，仅使用隔离测试环境。
+`go test -race ./gateway/... ../runtime-contract/... ./server/internal/app/...` 执行基础测试。设置 `TEST_DATABASE_URL`、`TEST_REDIS_URL` 可运行真实持久化/锁测试；Linux 下再设置 `TEST_CORE_V1`、`TEST_CORE_V2` 指向两个不同源快照构建的核心，执行 `TestRealCoreRollingUpgrade`。该测试需测试数据库用户具备 CREATEDB，仅使用隔离测试环境。
 
 `TEST_SHELL_NODES=3` 可追加三节点验证。设置 `TEST_BUILTIN_DIR`（包含已签名 `.s2plugin`）和 `TEST_BUILTIN_KEY=keyId=base64-public-key` 后，会首装真实插件并验证升级前后插件批准版本/状态不变。`TEST_EXPECT_MIGRATION` 填写只加在 R2 独立源码副本中的测试迁移文件名（该迁移须创建只有一行的 `managed_upgrade_probe` 表），测试会确认它只应用一次。默认保留插件安全隔离；仅在明确不验证沙箱的环境中才使用 `TEST_PLUGIN_DEV_MODE`。再设置 `TEST_MOCK_URL`（用 `deploy/mock-upstream` 启动的模拟上游，核心须能访问）并让 R2 测试迁移包含 `pg_sleep`，会运行 `TestRealCoreFaultsDuringPrimaryFirstUpgrade`：网关重启、新节点加入、迁移中断、Redis 断连、跨停机的异步视频任务与跨登记过期的 SSE。
 
-全部 `TestRealCore*` 的准备与环境变量以 [check.sh](../ci/check.sh) 的 `plugins`、`realcore` 两步为准：两个核心的版本号（`-X main.Version`，R1 `0.3.900`、R2 `0.3.901`）须落在内置插件的 `hostCompat`（`>=0.3.0 <0.4.0`）里，否则核心拒装它们；R2 另带 `TEST_BUILTIN_NEXT_DIR` 里 dynweight 的升级夹具 `0.9.4-test`（`plugins/dynweight/testdata/upgrade`，迁移 0004）；插件包测试还要 `TEST_UPLOAD_PACKAGE`（带原生 UI 的 guard）、`TEST_MARKET_DIR`（包与 `index --dev` 生成的不签名索引）。测试数据库用户要有 CREATEROLE（或是超级用户），PostgreSQL 16 及以上：核心给每个用数据库的插件建自己的数据库身份，没有 CREATEROLE 时 dynweight、guard 等迁移失败，报 `plugin_db_isolation_unavailable`（CONTRACTS §130.1）。测试自己 `CREATE DATABASE`，所以这个用户是测试库的属主，核心启动时能收回 PUBLIC 的 `TEMPORARY`；`pg_hba.conf` 还要允许插件身份 `plg<库OID>_*` 以密码登录测试库。Redis 可带密码（`redis://:密码@主机:端口/0`）。
+全部 `TestRealCore*` 的准备与环境变量以 [check.sh](../ci/check.sh) 的 `plugins`、`realcore` 两步为准：两个核心的版本号（`-X main.Version`，R1 `0.3.900`、R2 `0.3.901`）须落在内置插件的 `hostCompat`（`>=0.3.0 <0.4.0`）里，否则核心拒装它们；R2 另带 `TEST_BUILTIN_NEXT_DIR` 里 dynweight 的升级夹具 `0.9.5-test`（`plugins/dynweight/testdata/upgrade`，迁移 0004）；插件包测试还要 `TEST_UPLOAD_PACKAGE`（带原生 UI 的 guard）、`TEST_MARKET_DIR`（包与 `index --dev` 生成的不签名索引）。测试数据库用户要有 CREATEROLE（或是超级用户），PostgreSQL 16 及以上：核心给每个用数据库的插件建自己的数据库身份，没有 CREATEROLE 时 dynweight、guard 等迁移失败，报 `plugin_db_isolation_unavailable`（CONTRACTS §130.1）。测试自己 `CREATE DATABASE`，所以这个用户是测试库的属主，核心启动时能收回 PUBLIC 的 `TEMPORARY`；`pg_hba.conf` 还要允许插件身份 `plg<库OID>_*` 以密码登录测试库。Redis 可带密码（`redis://:密码@主机:端口/0`）。

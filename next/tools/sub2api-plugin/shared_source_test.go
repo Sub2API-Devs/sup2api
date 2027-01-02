@@ -19,12 +19,12 @@ type sharedFixture struct {
 func newSharedFixture(t *testing.T) *sharedFixture {
 	t.Helper()
 	f := &sharedFixture{t: t, root: t.TempDir()}
-	f.write("sdk/go.mod", "module github.com/Sub2API-Devs/sup2api/next/sdk\n\ngo 1.27\n")
+	f.write("sdk/go.mod", "module github.com/Sub2API-Devs/sup2api/sdk\n\ngo 1.27\n")
 	f.write("sdk/sdk.go", "package sdk\n")
-	f.write("runtime-contract/go.mod", "module github.com/Sub2API-Devs/sup2api/next/runtime-contract\n\ngo 1.27\n")
+	f.write("runtime-contract/go.mod", "module github.com/Sub2API-Devs/sup2api/runtime-contract\n\ngo 1.27\n")
 	f.write("runtime-contract/rc.go", "package rc\n")
 	f.write("subhub-client/go.mod", "module "+sharedModulePath+"\n\ngo 1.27\n\n"+
-		"replace github.com/Sub2API-Devs/sup2api/next/sdk => ../sdk\n")
+		"replace github.com/Sub2API-Devs/sup2api/sdk => ../sdk\n")
 	f.write("subhub-client/client.go", "package subhubclient\n")
 	f.write("subhub-client/client_test.go", "package subhubclient\n")
 	f.write("subhub-client/README.md", "# client\n")
@@ -43,8 +43,8 @@ func (f *sharedFixture) write(name, body string) {
 func (f *sharedFixture) replaces(client string) {
 	f.t.Helper()
 	mod := "module example.com/demo\n\ngo 1.27\n\n" +
-		"replace github.com/Sub2API-Devs/sup2api/next/sdk => ../../sdk\n\n" +
-		"replace github.com/Sub2API-Devs/sup2api/next/runtime-contract => ../../runtime-contract\n"
+		"replace github.com/Sub2API-Devs/sup2api/sdk => ../../sdk\n\n" +
+		"replace github.com/Sub2API-Devs/sup2api/runtime-contract => ../../runtime-contract\n"
 	if client != "" {
 		mod += "\nreplace " + sharedModulePath + " => " + client + "\n"
 	}
@@ -232,8 +232,8 @@ func TestPluginDigestWithoutSharedModuleIsUnchanged(t *testing.T) {
 	writeFile(t, filepath.Join(dir, "manifest.json"), "{\"key\": \"demo\"}\n")
 	writeFile(t, filepath.Join(dir, "main.go"), "package main\n")
 	writeFile(t, filepath.Join(dir, "go.mod"), "module example.com/demo\n\ngo 1.27\n\n"+
-		"replace github.com/Sub2API-Devs/sup2api/next/sdk => ../../sdk\n\n"+
-		"replace github.com/Sub2API-Devs/sup2api/next/runtime-contract => ../../runtime-contract\n")
+		"replace github.com/Sub2API-Devs/sup2api/sdk => ../../sdk\n\n"+
+		"replace github.com/Sub2API-Devs/sup2api/runtime-contract => ../../runtime-contract\n")
 	if got, err := pluginDigest(dir); err != nil || got != want {
 		t.Fatalf("digest %s (%v), want %s", got, err, want)
 	}

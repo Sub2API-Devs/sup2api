@@ -7,9 +7,9 @@ import (
 	"slices"
 	"time"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/irwire"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert"
+	"github.com/Sub2API-Devs/sup2api/sdk/irconv/irwire"
 )
 
 // The converters in effect on this node (design #25 §C.3 and §D.3): the

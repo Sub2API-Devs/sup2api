@@ -3,7 +3,7 @@ package grok
 import (
 	"cmp"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/paramoverride"
+	"github.com/Sub2API-Devs/sup2api/sdk/paramoverride"
 )
 
 // Headers is a request header list in wire order. sub2api-grok-cli keeps the order and only appends content-encoding

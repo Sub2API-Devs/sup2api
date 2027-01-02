@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"time"
 
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/sdk/gen/pluginv1"
 )
 
 // How each verdict's reason on the account row starts. ClearIssueAndRestore

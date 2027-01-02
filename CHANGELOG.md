@@ -15,10 +15,18 @@
 - **包版本跟核心走**；插件清单的 `hostUICompat` 仍按界面契约版本（现为 4.6.0）填写，不填包版本。
 - **发布由 CI 完成**：核心的新版本合进 `Sub2API-Devs/sup2api` 的 `main` 时自动发布，同时给 Go SDK 打版本标签；仓库里不存 npm 令牌。
 
-### 核心 0.3.38（未发布；无核心与插件数据库迁移，多节点升级可走 rolling-v1；插件协议 4、Host API 11 不变，内置插件只有 `codex` 升到 0.9.12（见下一节））：Gemini 客户只写 includeThoughts 也能看到思考摘要
+### 核心 0.3.38（未发布；无核心与插件数据库迁移，多节点升级可走 rolling-v1；插件协议 4、Host API 11 不变，内置插件的版本见下面两节）：Gemini 客户只写 includeThoughts 也能看到思考摘要
 
 - **Gemini 请求只写 `includeThoughts: true` 就会请求思考摘要**（`CONVERT-MATRIX.md` §9.4）：这是 Google 官方文档的写法，以前还要同时给出 `thinkingLevel` 或非 0 的 `thinkingBudget`，否则转换到 Responses 上游（含 Codex）时拿不到摘要。现在转换后的请求带 `reasoning: {"summary": "auto"}`，思考强度用上游模型的默认值。没写 `includeThoughts`、写了 `false`，或用 `thinkingBudget: 0` 关闭思考的请求不变；转换到 Chat、Anthropic 上游的请求也不变。
 - ⚠️ 把这类请求转给不支持推理的 OpenAI 模型（如 `gpt-4o`）时，上游可能因为 `reasoning.summary` 返回 400，与给了 `thinkingLevel` 时一样；去掉 `includeThoughts` 即可。
+
+### 插件 SDK 搬到仓库根目录（未发布，标签还没打；无迁移；插件协议 4、Host API 11、gRPC 服务与握手都不变，新旧插件与新旧核心可以任意搭配）：别的仓库可以按版本号引用 Go SDK
+
+- **第三方插件可以直接 `go get github.com/Sub2API-Devs/sup2api/sdk@v0.3.38`**（打上标签后可用），不用写 `replace`，写法见 `PLUGIN-DEVELOPMENT.md` 第 14 节。
+- ⚠️ **SDK 换了位置和模块路径**：`next/sdk`、`next/runtime-contract` 搬到仓库根目录，模块路径去掉了 `next/`。已有的插件源码和开发分支先运行 `python3 tools/move_sdk_to_root.py`，再合 develop。它改写引用、`go.mod` 与生成代码，可以重复运行；代码里的相对路径（如 `../sdk/...`）和镜像构建上下文要手工改，`go.mod` 有冲突时取 develop 一侧，补回分支自己的依赖后执行 `GOWORK=off go mod tidy`。打包工具与 SDK 要用同一版：新版 `sub2api-plugin build` 不会把插件名和版本写进仍引用旧路径的插件。
+- **SDK 的发布版本跟核心版本一致**。合到 `Sub2API-Devs/sup2api` 的 `main` 后自动打标签。改核心版本改用 `sh .github/next-ci/next-core-version.sh X.Y.Z`，它会一起改好各模块的 `go.mod`；漏改时 CI 失败。插件上报的 `sdk_version` 仍是接口号 0.2.0。
+- ⚠️ **镜像的构建上下文改为仓库根目录**：`docker build -f next/Dockerfile .`，网关和三个 Hub 的镜像相同；仍以 `next/` 作上下文会因找不到文件而失败。各 compose 文件与部署脚本已改。
+- **16 个插件各升一个补丁版本**，只因为源码里的引用路径变了，功能不变：anthropic 0.6.5、antigravity 0.1.3、azure_openai 0.3.3、bedrock 0.3.3、dynweight 0.9.4、gemini 0.6.3、grok_build 0.4.3、mailer 0.3.2、modelcheck 0.3.9、moderation 0.16.5、newapi 0.3.3、openai 0.7.4、relay 0.6.4、sub2api 0.3.3、typesafe 0.3.2、vertex 0.3.3。codex 0.9.12 还没登记，guard 不在商店，版本不变。
 
 ### codex 0.9.12（未发布；无数据库迁移，只升级插件；核心与 `codex-hub` 都不用动）：在 sup2api 里设置 Codex 时区和单账号的在线会话保持
 
