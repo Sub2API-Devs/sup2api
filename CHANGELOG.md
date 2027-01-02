@@ -8,14 +8,22 @@
 
 记录已合入 `develop`（部分或全部生产环境已先行灰度上线核验、待晋升 `main` 打 tag 发 GitHub Release）或尚未上线的改动。晋升 `main` 发正式 Release 时改成对应发布日期的一节。
 
-### 核心 0.3.38（未上线；无核心与插件数据库迁移，多节点升级可走 rolling-v1；插件协议 4、Host API 11 与全部内置插件版本不变）：Gemini 客户只写 includeThoughts 也能看到思考摘要
+### 核心 0.3.38（未发布；无核心与插件数据库迁移，多节点升级可走 rolling-v1；插件协议 4、Host API 11 不变，内置插件只有 `codex` 升到 0.9.12（见下一节））：Gemini 客户只写 includeThoughts 也能看到思考摘要
 
 - **Gemini 请求只写 `includeThoughts: true` 就会请求思考摘要**（`CONVERT-MATRIX.md` §9.4）：这是 Google 官方文档的写法，以前还要同时给出 `thinkingLevel` 或非 0 的 `thinkingBudget`，否则转换到 Responses 上游（含 Codex）时拿不到摘要。现在转换后的请求带 `reasoning: {"summary": "auto"}`，思考强度用上游模型的默认值。没写 `includeThoughts`、写了 `false`，或用 `thinkingBudget: 0` 关闭思考的请求不变；转换到 Chat、Anthropic 上游的请求也不变。
 - ⚠️ 把这类请求转给不支持推理的 OpenAI 模型（如 `gpt-4o`）时，上游可能因为 `reasoning.summary` 返回 400，与给了 `thinkingLevel` 时一样；去掉 `includeThoughts` 即可。
 
-### codex-hub（未上线；无数据库迁移，更新 `codex-hub` 生效；核心、全部插件与 `sub2api-codex-cli` 版本不变）：同一条 WebSocket 连接换对话后不再沿用前一个对话的标识
+### codex 0.9.12（未发布；无数据库迁移，只升级插件；核心与 `codex-hub` 都不用动）：在 sup2api 里设置 Codex 时区和单账号的在线会话保持
 
-- **换了对话就用新对话自己的标识**：同一条 WebSocket 连接在首轮被拒或中途换对话后，不再沿用前一个对话的线程号和 turn-state。以前只会在同一客户的同一密钥内沿用，不涉及其他客户。
+- **在 sup2api 里就能设置 Codex 时区**（`PLUGIN-CODEX.md` §4.4）：插件设置里设全局时区（服务器时区或指定时区）；新建、编辑账号时可选跟随代理 IP、跟随全局或指定时区，编辑时显示当前生效的时区。以前只能在 Hub 管理台设置。
+- **账号表单新增“客户端在线会话保持”**：可选跟随全局、开启或关闭。
+- **只提交改过的项**：已有账号的时区不会因为改名称等操作而变化。`codex-hub` 版本较旧、没有这些设置时不显示，其他设置照常保存。
+
+### codex-hub（未发布；无数据库迁移，更新 `codex-hub` 生效；核心与插件都不用动）：同一条 WebSocket 连接换对话后不再沿用前一个对话的标识
+
+- **中途换成另一个对话时，不再沿用前一个对话的线程、turn 和 turn-state**：后续帧与握手的 `prompt_cache_key` 都有值且不同，就按另一个对话处理；相同或有一方没写时与以前一样。
+- **首轮被 Hub 拒绝后，迟到的上报不会再恢复它的 turn-state**。
+- 以上两种情况以前只影响同一客户的同一密钥。
 
 ### codex-hub 与 codex 0.9.11（2027-01-01 23:22–23:26 UTC 已在 server 环境上线（ec2pool 尚未升级），尚未晋升 main 发 Release；先升 `codex-hub`，自动执行自有迁移 0005，再升插件；无核心与插件数据库迁移；核心、其余插件与 `sub2api-codex-cli` 版本不变）：全局客户端身份必填，账号可以设置时区
 
