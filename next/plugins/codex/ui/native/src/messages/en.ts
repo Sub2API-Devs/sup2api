@@ -70,7 +70,7 @@ export const en: typeof zh = {
     invalid: 'Not a valid timezone name; use one like Asia/Shanghai'
   },
   session: {
-    hint: 'When on, the account keeps its client session online between requests and reports client activity to the upstream in the background. The global option uses the switch in the plugin settings.',
+    hint: 'When on, the account keeps its client session online between requests and reports client activity to the upstream in the background. "Follow Global" uses the switch in the plugin settings.',
     unsetHint: 'Both can be left unset: a new account then follows its proxy IP and the global session setting, and an account Codex Hub already has keeps its settings.'
   },
   settings: {
@@ -99,7 +99,7 @@ export const en: typeof zh = {
     clientGroupHint: 'The default client identity, timezone, sessions and turns, WebSocket connections, online session and encrypted content rectification of Codex Hub; saving writes them to Codex Hub.',
     upstreamIdentity: 'Default Client Identity',
     upstreamIdentityHint: 'Accounts without an identity of their own use this one (User-Agent and Originator) for authorization, forwarded requests, account tests, token refresh and usage resets.',
-    timezoneHint: 'Applies only to accounts whose timezone is set to "Follow global", and only changes the timezone and date in requests from OpenAI’s own Codex clients.',
+    timezoneHint: 'Applies only to accounts whose timezone is set to "Follow Global", and only changes the timezone and date in requests from OpenAI’s own Codex clients.',
     timezoneServer: 'Server timezone ({zone})',
     sessionPoolSize: 'Sessions per account',
     sessionPoolSizeHint: 'How many sessions an account keeps at the same time (default 4, range 0-64, 0 for no limit). Further conversations share the least recently used session; the context of each conversation stays separate.',

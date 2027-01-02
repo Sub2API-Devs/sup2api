@@ -83,6 +83,7 @@ const sessionModes = computed<SelectOption[]>(() => [
           :options="timezoneModes"
           :aria-label="t('timezone.label')"
           size="sm"
+          class="codex-wrap"
           data-testid="codex-timezone-mode"
           @update:model-value="pickTimezoneMode"
         />
@@ -91,9 +92,10 @@ const sessionModes = computed<SelectOption[]>(() => [
         <SSelect
           :model-value="timezone"
           :options="TIMEZONE_OPTIONS"
-          :placeholder="timezone ? undefined : t('timezone.placeholder')"
+          :placeholder="t('timezone.placeholder')"
           :aria-label="t('timezone.label')"
           searchable
+          clearable
           data-testid="codex-timezone-select"
           @update:model-value="pick('timezone', String($event ?? ''))"
         />

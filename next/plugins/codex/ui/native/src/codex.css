@@ -53,6 +53,10 @@
   height: 0.875rem;
   flex-shrink: 0;
 }
+/* A segmented control whose options do not fit a phone in one line. */
+.codex-wrap {
+  flex-wrap: wrap;
+}
 .codex-row-nowrap {
   display: flex;
   align-items: center;

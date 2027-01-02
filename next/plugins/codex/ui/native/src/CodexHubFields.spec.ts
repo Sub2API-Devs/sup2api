@@ -5,25 +5,28 @@ import type { PluginHost } from '@sub2api/host'
 import CodexAuthForm from './CodexAuthForm.vue'
 import { clearAutomation } from './automation'
 import { accountIssues, setHost } from './host'
+import messages from './messages'
 import { clearSubscriptions } from './subscription'
 
 type Model = Record<string, unknown>
 
 const KEY = { account_api_key: '******', remote_account_id: 7 }
-const REMOTE = {
+/** What a Hub without the two settings answers. */
+const OLD_REMOTE = {
   remote_account_id: 7,
   user_agent: '',
   originator: '',
   pin_user_agent_version: false,
   auto_reset_mode: 'inherit',
   auto_reset_days: null,
-  auto_credits_mode: 'inherit',
+  auto_credits_mode: 'inherit'
+}
+const REMOTE = {
+  ...OLD_REMOTE,
   timezone: 'Etc/UTC',
   effective_timezone: 'Etc/UTC',
   telemetry_mode: 'inherit'
 }
-/** What a Hub without the two settings answers. */
-const { timezone: _tz, effective_timezone: _eff, telemetry_mode: _mode, ...OLD_REMOTE } = REMOTE
 
 let wrapper: VueWrapper<any> | undefined
 
@@ -39,7 +42,11 @@ async function openForm(opts: { mode: 'create' | 'edit'; remote?: object | null;
     return { accounts: {} }
   })
   setHost({
-    t: (key: string, params?: object) => (params ? `${key}:${JSON.stringify(params)}` : key),
+    // The real placeholder names a time zone: a search for it must not find the placeholder.
+    t: (key: string, params?: object) => {
+      if (key === 'timezone.placeholder') return messages.en.timezone.placeholder
+      return params ? `${key}:${JSON.stringify(params)}` : key
+    },
     i18n: { locale: ref('en'), formatDateTime: String, t: (k: string) => k, text: String },
     can: () => opts.can ?? true,
     pluginApi: { get, post }

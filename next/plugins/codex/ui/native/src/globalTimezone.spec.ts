@@ -61,7 +61,8 @@ it('refuses an invalid time zone at its field', async () => {
 })
 
 it('neither shows, lists nor sends the time zone of an older Hub', async () => {
-  const { timezone: _, ...old } = REMOTE_DEFAULTS
+  const old: Record<string, unknown> = { ...REMOTE_DEFAULTS }
+  delete old.timezone
   const { puts, settings, w, field } = await openPage(old)
   expect(field().exists()).toBe(false)
   expect(w.find('[data-testid="codex-settings-remote-incomplete"]').exists()).toBe(false)
