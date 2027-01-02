@@ -25,7 +25,7 @@
 
 - **仓库里不再有旧版代码**：删除根目录的 `backend/`、`frontend/`，旧版的部署文件、文档、构建与发布流程，以及只有旧版使用的 `next/protocol-codec`、`skills/sub2api-admin`。旧版源码仍在 Git 历史里，例如 `git show 03008d08d:README.md`。
 - ⚠️ **`v*` 标签不再触发发布**，旧版镜像和安装包不会再构建。核心、网关和插件的发布方式不变。
-- ⚠️ **更新已有的检出时**，旧版目录里没有提交的本地文件（如 `backend/config.yaml`、`deploy/.env`）会留在原处，其中 `config.yaml` 不再被 `.gitignore` 忽略，不要误提交。
+- ⚠️ **更新已有的检出时**，旧版目录里没有提交的本地文件（如 `backend/config.yaml`、`deploy/.env`）会留在原处，`.gitignore` 仍忽略这些含密钥的配置和数据；确认不再需要后自行删除。
 - README 改为介绍现在的版本。
 
 ### codex 0.9.12（未发布；无数据库迁移，只升级插件；核心与 `codex-hub` 都不用动）：在 sup2api 里设置 Codex 时区和单账号的在线会话保持

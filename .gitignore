@@ -93,6 +93,18 @@ release/
 !next/gateway/internal/release/
 
 # ===================
+# 旧版（已删除的 backend/、deploy/）的本地配置与数据：旧检出里可能还留着密钥，防止误提交
+# ===================
+backend/config.yaml
+backend/.installed
+backend/data/
+deploy/config.yaml
+deploy/data/
+deploy/postgres_data/
+deploy/redis_data/
+deploy/*.backup
+
+# ===================
 # 其他
 # ===================
 tests

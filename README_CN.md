@@ -192,6 +192,14 @@ Sub2API 是一个 AI API 网关平台，用于分发和管理 AI 产品订阅的
 - **插件** - 独立进程，经 gRPC 与核心通信，有签名包和插件商店
 - **多节点** - 多个节点共用 PostgreSQL 和 Redis/Valkey，新版本经节点网关安装
 
+## 生态项目
+
+围绕 Sub2API 的社区扩展与集成项目：
+
+| 项目 | 说明 | 功能 |
+|------|------|------|
+| [sub2api-mobile](https://github.com/ckken/sub2api-mobile) | 移动端管理控制台 | 跨平台应用（iOS/Android/Web），支持用户管理、账号管理、监控看板、多后端切换；基于 Expo + React Native 构建 |
+
 ## 技术栈
 
 | 组件 | 技术 |
