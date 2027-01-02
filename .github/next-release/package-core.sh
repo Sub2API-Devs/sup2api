@@ -33,7 +33,7 @@ sub2api-release pubkey --key "$keys/plugin.key" > "$builtin/trust.pub"
 printf '%s\n' "$plugin_key_id" > "$builtin/trust.keyid"
 trust=$(sha256sum "$builtin/trust.pub" | cut -d ' ' -f1)
 if [ -n "${PREV_TRUST_SHA256:-}" ] && [ "$trust" != "$PREV_TRUST_SHA256" ]; then
-  echo "::error::SUB2API_PLUGIN_SIGNING_KEY is not the key whose public half the previous core release ships as builtin/trust.pub; installed plugins would no longer verify (prepare-core-release.sh refused this too)" >&2
+  echo "::error::SUB2API_PLUGIN_SIGNING_KEY is not the key whose public half the previous core release ships as builtin/trust.pub; installed plugins would no longer verify" >&2
   exit 1
 fi
 sub2api-plugin sign --key "$keys/plugin.key" --key-id "$plugin_key_id" "$builtin"/*.s2plugin

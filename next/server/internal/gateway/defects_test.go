@@ -17,8 +17,8 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// Regression tests of the gateway defects of the survey of thread 26 (t2,
-// .project-files/thread25-full/defects.md).
+// Regression tests of the gateway defects found by the survey of
+// the protocol conversions.
 
 // cutJSONUpstream is a Gemini upstream whose first cuts answers a JSON body
 // halfway (a 200 promising more than it sends); later calls answer whole.
