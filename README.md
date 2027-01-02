@@ -189,6 +189,14 @@ The current version lives in `next/`, `sdk/` and `runtime-contract/`. The previo
 - **Plugins** - Separate processes over gRPC, with signed packages and a plugin store
 - **Multi-Node** - Several nodes share PostgreSQL and Redis/Valkey; releases are installed through the node gateway
 
+## Ecosystem
+
+Community projects that extend or integrate with Sub2API:
+
+| Project | Description | Features |
+|---------|-------------|----------|
+| [sub2api-mobile](https://github.com/ckken/sub2api-mobile) | Mobile admin console | Cross-platform app (iOS/Android/Web) for user management, account management, monitoring dashboard, and multi-backend switching; built with Expo + React Native |
+
 ## Tech Stack
 
 | Component | Technology |
@@ -248,7 +256,6 @@ sub2api/
 │   ├── gateway/            # Node gateway: public entry, core supervisor, managed upgrades
 │   ├── web/                # Console (Vue 3)
 │   ├── plugins/            # Official plugins
-│   ├── hubs/               # Standalone Hub services
 │   ├── tools/              # Plugin CLI and test tools
 │   ├── deploy/             # Image build and deployment
 │   ├── e2e/                # Acceptance tests
