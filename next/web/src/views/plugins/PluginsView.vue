@@ -9,7 +9,6 @@ import type { PluginSummary } from '@/api/types'
 import { lt } from '@/i18n'
 import { notifyError } from '@/utils/errors'
 import { fetchFirstPage } from '@/composables/lookups'
-import { P } from '@/generated/permissions'
 import { useAuthStore } from '@/stores/auth'
 import { UPLOAD_INSTALL_PATH, consentPath } from './consent/paths'
 import { setPendingUpload } from './consent/pendingUpload'
@@ -102,10 +101,7 @@ function review(p: PluginSummary) {
   if (v) router.push(consentPath(p.key, v))
 }
 
-const canManualUpload = computed(() => auth.has(P.PluginInstall) && auth.has(P.PluginGrantCritical))
-
 function pickFile() {
-  if (!canManualUpload.value) return
   fileInput.value?.click()
 }
 
@@ -114,7 +110,7 @@ function onFile(e: Event) {
   const input = e.target as HTMLInputElement
   const file = input.files?.[0]
   input.value = ''
-  if (!file || !canManualUpload.value) return
+  if (!file) return
   if (!/\.s2plugin$/i.test(file.name)) {
     toast(t('plugins.list.badFile'), 'error')
     return
@@ -137,15 +133,7 @@ onMounted(() => Promise.all([load(), upgrades.load()]))
           {{ t('market.title') }}
           <SBadge v-if="upgrades.count.value" tone="warning" class="ml-1" data-testid="plugins-updatable">{{ t('market.updatable', { n: upgrades.count.value }) }}</SBadge>
         </SButton>
-        <SButton
-          v-if="auth.has('plugin:install')"
-          variant="primary"
-          icon="upload"
-          :disabled="!canManualUpload"
-          :title="canManualUpload ? undefined : t('plugins.list.uploadSuperadminOnly')"
-          data-testid="plugins-upload"
-          @click="pickFile"
-        >
+        <SButton v-if="auth.has('plugin:install')" variant="primary" icon="upload" @click="pickFile">
           {{ t('plugins.list.upload') }}
         </SButton>
         <input ref="fileInput" type="file" accept=".s2plugin" class="hidden" @change="onFile" />

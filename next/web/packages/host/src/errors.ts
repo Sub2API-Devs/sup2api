@@ -14,17 +14,13 @@ const KNOWN_ERRORS: Record<string, string> = {
   package_gone: 'plugins.errors.packageGone',
   cluster_change_busy: 'plugins.errors.clusterChangeBusy',
   plugin_publisher_reserved: 'plugins.errors.publisherReserved',
-  'permission_denied manual_upload_superadmin': 'plugins.errors.manualUploadSuperadmin',
   'permission_denied proxy:manage:own': 'proxies.cannotCreate'
 }
 
 /** Human readable, localized error message (`t`: the console's translation, host.i18n.t). */
 export function errorMessage(e: unknown, t: Translate): string {
   if (isApiError(e)) {
-    const known =
-      KNOWN_ERRORS[e.code] ??
-      (e.details.reason ? KNOWN_ERRORS[`${e.code} ${e.details.reason}`] : undefined) ??
-      KNOWN_ERRORS[`${e.code} ${e.details.permission}`]
+    const known = KNOWN_ERRORS[e.code] ?? KNOWN_ERRORS[`${e.code} ${e.details.permission}`]
     if (known) return t(known)
     return e.message && e.message !== e.code ? e.message : t(`auth.errors.${e.code}`)
   }

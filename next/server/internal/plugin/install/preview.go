@@ -19,9 +19,6 @@ import (
 // (approved: installing it takes no consent), else empty; it has no
 // uploaded_at.
 func (s *Service) ReviewPackage(ctx context.Context, data []byte, actorID int64, opt UploadOptions) (*Review, error) {
-	if err := s.requireManualUpload(ctx, actorID, opt); err != nil {
-		return nil, err
-	}
 	p, err := s.openAndValidate(ctx, data, opt)
 	if err != nil {
 		return nil, err

@@ -326,31 +326,19 @@ func TestAnswerRiskTakesGrantHigh(t *testing.T) {
 		}
 	}
 	pkgBytes := pkgtest.Build(codec("codec"), root)
-	next := codec("codec")
-	next.Version = "0.2.0"
-	converting := codec("plain")
-	converting.Version = "0.2.0"
-	src := h.serveMarketPackages("sub2api", pkg.TrustOfficial, map[string]map[string][]byte{
-		"codec": {"0.1.0": pkgBytes, "0.2.0": pkgtest.Build(next, root)},
-		"plain": {"0.1.0": pkgtest.Build(pkgtest.Minimal("plain", "0.1.0", "sub2api"), root), "0.2.0": pkgtest.Build(converting, root)},
-	})
-	mkt := func(key, ver string) map[string]any {
-		return map[string]any{"source_id": src, "publisher": "sub2api", "key": key, "version": ver}
-	}
 	consent := install.ConsentRequest{Grants: []install.GrantInput{{Permission: "kv"}}}
 
 	// An install carrying the consent: refused, and nothing stays recorded.
-	withConsent := mkt("codec", "0.1.0")
-	withConsent["consent"] = install.InstallConsent{PackageSHA256: pkg.SHA256Hex(pkgBytes), ConsentRequest: consent}
-	code, out := h.do("POST", "/plugins/install-from-market", "installer", withConsent)
+	carried, _ := json.Marshal(install.InstallConsent{PackageSHA256: pkg.SHA256Hex(pkgBytes), ConsentRequest: consent})
+	code, out := h.do("POST", "/plugins/upload", "installer", consentFileBody(t, pkgBytes, string(carried)))
 	forbidden("install with consent", code, out)
 	if p, v := h.pluginRows(); p != 0 || v != 0 {
 		t.Fatalf("the refused install left %d plugins, %d versions", p, v)
 	}
 
 	// The consent of a recorded version: refused, the version still waits.
-	if code, out = h.do("POST", "/plugins/install-from-market", "installer", mkt("codec", "0.1.0")); code != 200 {
-		t.Fatalf("market install = %d %v", code, out)
+	if code, out = h.do("POST", "/plugins/upload", "installer", fileBody(t, pkgBytes)); code != 200 {
+		t.Fatalf("upload = %d %v", code, out)
 	}
 	code, out = h.do("POST", "/plugins/codec/versions/0.1.0/consent", "installer", consent)
 	forbidden("consent", code, out)
@@ -367,9 +355,11 @@ func TestAnswerRiskTakesGrantHigh(t *testing.T) {
 	}
 
 	// The next version converts as the approved one does: no new risk, nothing more to hold.
-	code, out = h.do("POST", "/plugins/install-from-market", "installer", mkt("codec", "0.2.0"))
+	next := codec("codec")
+	next.Version = "0.2.0"
+	code, out = h.do("POST", "/plugins/upload", "installer", fileBody(t, pkgtest.Build(next, root)))
 	if code != 200 {
-		t.Fatalf("install of the next version = %d %v", code, out)
+		t.Fatalf("upload of the next version = %d %v", code, out)
 	}
 	if data(out)["consent_status"] != install.ConsentApproved {
 		t.Fatalf("the next version is not approved by the approval it replaces: %v", out)
@@ -377,8 +367,9 @@ func TestAnswerRiskTakesGrantHigh(t *testing.T) {
 
 	// An upgrade of a plugin that converted nothing to a version that
 	// converts: the risk is new, and held like a first install's.
-	if code, out = h.do("POST", "/plugins/install-from-market", "installer", mkt("plain", "0.1.0")); code != 200 {
-		t.Fatalf("install of the plain version = %d %v", code, out)
+	plain := pkgtest.Minimal("plain", "0.1.0", "sub2api")
+	if code, out = h.do("POST", "/plugins/upload", "admin", fileBody(t, pkgtest.Build(plain, root))); code != 200 {
+		t.Fatalf("upload of the plain version = %d %v", code, out)
 	}
 	if code, out = h.do("POST", "/plugins/plain/versions/0.1.0/consent", "admin", consent); code != 200 {
 		t.Fatalf("consent of the plain version = %d %v", code, out)
@@ -386,9 +377,11 @@ func TestAnswerRiskTakesGrantHigh(t *testing.T) {
 	if code, out = h.do("POST", "/plugins/plain/enable", "installer", nil); code != 200 {
 		t.Fatalf("enable of the plain version = %d %v", code, out)
 	}
-	code, out = h.do("POST", "/plugins/install-from-market", "installer", mkt("plain", "0.2.0"))
+	converting := codec("plain")
+	converting.Version = "0.2.0"
+	code, out = h.do("POST", "/plugins/upload", "installer", fileBody(t, pkgtest.Build(converting, root)))
 	if code != 200 || data(out)["consent_status"] != install.ConsentAwaiting {
-		t.Fatalf("install of the converting version = %d %v", code, out)
+		t.Fatalf("upload of the converting version = %d %v", code, out)
 	}
 	code, out = h.do("POST", "/plugins/plain/versions/0.2.0/consent", "installer", consent)
 	forbidden("consent of the converting upgrade", code, out)

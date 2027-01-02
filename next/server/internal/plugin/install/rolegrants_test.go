@@ -155,7 +155,6 @@ func TestUpgradeRoleGrantsNeedConsent(t *testing.T) {
 	// Without role:define nothing is nameable: the consent goes through,
 	// both grants withheld and the catalog never asked.
 	consent := ConsentRequest{Grants: explicitGuardGrants()}
-	e.authz.perms[e.limited][PermGrantCritical] = true
 	e.authz.perms[e.limited]["role:define"] = false
 	res, err := e.svc.Consent(ctx, "guard", "0.1.2", consent, e.limited)
 	require.NoError(t, err)
