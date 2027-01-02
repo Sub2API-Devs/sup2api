@@ -8,9 +8,8 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// Regression tests of the defects found by the survey of thread 26 (t2,
-// .project-files/thread25-full/defects.md), one per defect number. Each
-// failed before its fix.
+// Regression tests of conversion defects, one per defect number (D1, D2,
+// ...). Each failed before its fix.
 
 const (
 	pGemini = "gemini.generate"
