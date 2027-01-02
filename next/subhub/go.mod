@@ -7,7 +7,7 @@ replace github.com/Sub2API-Devs/sup2api/next/sdk => ../sdk
 replace github.com/Sub2API-Devs/sup2api/next/runtime-contract => ../runtime-contract
 
 require (
-	github.com/Sub2API-Devs/sup2api/next/runtime-contract v0.2.0
+	github.com/Sub2API-Devs/sup2api/next/runtime-contract v0.3.38
 	github.com/Sub2API-Devs/sup2api/next/sdk v0.0.0
 	github.com/alicebob/miniredis/v2 v2.39.0
 	github.com/andybalholm/brotli v1.2.7

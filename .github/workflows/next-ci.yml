@@ -126,6 +126,8 @@ jobs:
           cache: false
       - name: Verify the Go version matches next/go.work
         run: sh .github/next-ci/next-go-version.sh
+      - name: Verify the core version is the same everywhere (Go SDK modules included)
+        run: sh .github/next-ci/next-core-version.sh
       - name: Restore the Go module cache
         id: gomod-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

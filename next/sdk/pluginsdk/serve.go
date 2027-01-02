@@ -21,7 +21,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/sdk/protocol"
 )
 
-// SDKVersion is reported in GetInfoResponse.sdk_version.
+// SDKVersion (GetInfoResponse.sdk_version) numbers the SDK API, not the release: that is the module tag.
 const SDKVersion = "0.2.0"
 
 // Build-time overrides, set by `sub2api-plugin build` with

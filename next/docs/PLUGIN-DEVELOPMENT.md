@@ -1024,33 +1024,28 @@ SUB2API_ACCESS_KEY=sak_… sub2api-plugin install --server <核心地址> --appr
 
 ## 14. 在别的仓库里引用 SDK，以及发布 SDK 新版本
 
-`next/sdk` 和它依赖的 `next/runtime-contract` 是两个独立的 Go 模块，用子目录标签发布：`next/runtime-contract/vX.Y.Z` 和 `next/sdk/vX.Y.Z`，两者总是同一个版本号。可用的版本以仓库里的标签为准。
+`next/sdk` 和它依赖的 `next/runtime-contract` 是两个独立的 Go 模块，用子目录标签发布在 `Sub2API-Devs/sup2api`：`next/sdk/vX.Y.Z` 和 `next/runtime-contract/vX.Y.Z`。版本号就是核心版本号，从 0.3.38 开始；可用的版本以那个仓库里的标签为准。
 
-**引用。** 代码里的 import 路径始终是 `github.com/Sub2API-Devs/sup2api/next/sdk/...`。标签先打在开发仓库 `touwaeriol/sup2api`，所以插件自己的 `go.mod` 要加两行 `replace`（缺一不可，Go 不读依赖里的 `replace`），然后执行 `go mod tidy`：
+**引用。** 在插件模块里执行下面的命令，不用写 `replace`，`runtime-contract` 会自动带上：
 
-```
-require github.com/Sub2API-Devs/sup2api/next/sdk v0.2.0
-
-replace github.com/Sub2API-Devs/sup2api/next/sdk => github.com/touwaeriol/sup2api/next/sdk v0.2.0
-
-replace github.com/Sub2API-Devs/sup2api/next/runtime-contract => github.com/touwaeriol/sup2api/next/runtime-contract v0.2.0
+```sh
+go get github.com/Sub2API-Devs/sup2api/next/sdk@v0.3.38
+go mod tidy
 ```
 
-`Sub2API-Devs/sup2api` 上也有同名标签的版本不用写 `replace`，直接 `go get github.com/Sub2API-Devs/sup2api/next/sdk@vX.Y.Z`。升级时三处版本号一起改。打包工具 `next/tools/sub2api-plugin` 不能用 `go install` 安装（它的 `go.mod` 里有 `replace`），要克隆本仓库后在该目录 `go build`。
+打包工具 `next/tools/sub2api-plugin` 不能用 `go install` 安装（它的 `go.mod` 里有 `replace`），要克隆仓库后在该目录 `go build`。
 
-**发布新版本。** SDK 有自己的版本线，不跟核心版本走，只在 SDK 或 `runtime-contract` 有外部需要的改动时才发。1.0 之前，不兼容的改动升次版本，其余升补丁版本；发过的版本不改、不删标签，有问题就发下一个。
+SDK 版本跟着核心走，补丁版本也可能带不兼容的改动，升级前先看 `CHANGELOG.md`。`pluginsdk.SDKVersion`（现为 0.2.0，与 `irconv.LibraryVersion` 相同）是 SDK 接口号，不是发布版本号：插件用它上报、控制台用它展示，不参与兼容判断，只在 SDK 接口不兼容时才改。它编进每个插件的二进制，跟着每个核心版本改会让没有变化的插件也重新生成出不同的包。
 
-1. 把 `pluginsdk.SDKVersion` 和 `irconv.LibraryVersion` 改成新版本（测试要求两者相等），再把各模块 `go.mod` 里的 `runtime-contract` 一起改成它。只改 `next/sdk/go.mod` 不够：其他模块写的版本低于 SDK 要求的，`GOWORK=off` 构建和 `go mod tidy -diff` 都会失败。在仓库根执行（以 0.2.0 升到 0.3.0 为例）：
+**发布新版本。**
 
-   ```sh
-   git grep -l 'next/runtime-contract v0\.2\.0' -- 'next/**/go.mod' | xargs sed -i 's#next/runtime-contract v0\.2\.0#next/runtime-contract v0.3.0#'
-   ```
-
-2. 合并并通过 CI 后，在**同一个提交**上打两个标签，先推 `runtime-contract`，再推 `sdk`（反过来的话，中间这段时间取 SDK 会找不到依赖，Go 模块代理还会把“找不到”缓存一段时间）：
+1. 改核心版本号，在仓库根执行 `sh .github/next-ci/next-core-version.sh X.Y.Z`。它把 `main.go`、`Dockerfile`、`build-go.sh` 和各模块 `go.mod` 里的 `runtime-contract` 一起改好；不带参数时只检查是否一致，CI 也跑这项检查。然后照常合并。
+2. 把这个提交同步到 `Sub2API-Devs/sup2api`。
+3. 在 `Sub2API-Devs/sup2api` 的**同一个提交**上先打 `runtime-contract` 标签，再打 `sdk` 标签。顺序反了，中间这段时间取 SDK 会找不到依赖，Go 模块代理还会把“找不到”缓存一段时间。下面的 `<远程>` 是指向该仓库的 git 远程名：
 
    ```sh
-   git tag next/runtime-contract/v0.3.0 <提交> && git push origin next/runtime-contract/v0.3.0
-   git tag next/sdk/v0.3.0 <提交> && git push origin next/sdk/v0.3.0
+   git tag next/runtime-contract/vX.Y.Z <提交> && git push <远程> next/runtime-contract/vX.Y.Z
+   git tag next/sdk/vX.Y.Z <提交> && git push <远程> next/sdk/vX.Y.Z
    ```
 
-3. 在仓库外建一个临时模块，按上面的写法引用新版本，确认 `go mod tidy` 和 `go build` 通过。
+4. 在仓库外建一个临时模块，按上面的写法引用新版本，确认 `go mod tidy` 和 `go build` 通过。发过的标签不改、不删，有问题就发下一个版本。

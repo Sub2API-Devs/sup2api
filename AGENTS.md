@@ -202,7 +202,7 @@ CI 只跑 `npm ci`、`typecheck`、`test`；`lint` 本地也要跑。
 - 提交说明用英文，格式是 `<范围>: <小写开头的短句>`，范围写模块或包名，多个用逗号分开，例如 `authz: lazy enforcer users, in-place reloads`、`store, billing: ...`、`web(session): ...`、`docs: ...`；发布用 `release 0.1.290: ...`。说清楚改了什么、为什么，不写空泛的 `fix bug`。
 - 推送前先问用户。
 - `Sub2API-Devs/sup2api` 只在用户明确要求时同步。
-- 发布（核心、网关、插件三条版本线）按 `next/deploy/` 下的手册做：`deploy/gateway/README.md`（发布包与托管升级）、`deploy/gateway/*/README.md`（各环境的部署记录）、`deploy/rollback/<版本>-*.md`（单向迁移的发布与回退）。发布后更新 `CHANGELOG.md`；插件版本变了的，用 `sub2api-plugin registry add-version` 向 touwaeriol/sup2api-plugin 的 `develop` 提 PR 登记（测试通过后由 `develop` 合进 `main` 进入正式频道）。
+- 发布（核心、网关、插件三条版本线）按 `next/deploy/` 下的手册做：`deploy/gateway/README.md`（发布包与托管升级）、`deploy/gateway/*/README.md`（各环境的部署记录）、`deploy/rollback/<版本>-*.md`（单向迁移的发布与回退）。改核心版本号用 `sh .github/next-ci/next-core-version.sh X.Y.Z`（Go SDK 与核心同版本，CONTRACTS §2）。发布后更新 `CHANGELOG.md`；插件版本变了的，用 `sub2api-plugin registry add-version` 向 touwaeriol/sup2api-plugin 的 `develop` 提 PR 登记（测试通过后由 `develop` 合进 `main` 进入正式频道）。
 
 ## 读代码从哪里开始
 

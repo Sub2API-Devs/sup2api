@@ -4,7 +4,7 @@ go 1.27
 
 require (
 	github.com/Masterminds/semver/v3 v3.5.0
-	github.com/Sub2API-Devs/sup2api/next/runtime-contract v0.0.0
+	github.com/Sub2API-Devs/sup2api/next/runtime-contract v0.3.38
 	github.com/alicebob/miniredis/v2 v2.39.0
 	github.com/go-redsync/redsync/v4 v4.18.0
 	github.com/redis/go-redis/v9 v9.22.0
