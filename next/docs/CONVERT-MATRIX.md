@@ -90,11 +90,11 @@
 - 转换器不判断策略：只把每个字段归为“映射 / 有损（带类别）/ 不可能”，策略由网关按账号判断。
 - 转换留在核心（`server/internal/gateway/convert`），在交给插件之前完成：转发 V2 起平台插件的 `Execute` 拿到的是已经转换成上游协议、改写完的完整请求体，响应的转换也由核心在中继时做（CONTRACTS §112.2）。
 - 推理内容跨协议只传文本，签名和加密推理状态不跨协议携带（参考 new-api，§3.2）；例外是 Gemini 签名经 Anthropic 客户端的 gts1 往返（§9.10）。
-- 现有两个严格转换（chat/responses → anthropic）重写为宽松转换；`protocol-codec`（含 `strict`）在本期末删除。现状（2026-11-16）：`a853227ff` 已删掉 `protocol-codec/strict` 和 `convert/openai_anthropic.go`，`server/go.mod` 不再引用 `protocol-codec`，`next/` 里也没有别的模块 import 它；模块本身和 `go.work` 里的条目仍保留，因为根目录旧版 `backend/` 经 `replace` import 它的根包和 `modelpolicy`（`backend/internal/pkg/apicompat`、`claude`、`openai`），根目录 `Dockerfile`、`deploy/Dockerfile`、`backend/Dockerfile` 也复制它，`backend-ci.yml` 每次推送都会构建。要删它，得先让旧代码不再依赖它（需要用户决定是否动旧代码）。
+- 现有两个严格转换（chat/responses → anthropic）重写为宽松转换；`protocol-codec`（含 `strict`）已删除：`strict` 和 `convert/openai_anthropic.go` 在 `a853227ff` 删除，模块其余部分只有旧版 `backend/` 使用，已随它一起删除。
 
 ## 1. 现状
 
-> 本节是第 3 期开工时（2026-11-09）的历史基线快照，仅供理解演进背景，其中提到的 `volcengine`、`custom`、`SamePlatformConversions` 等均已删除（CONTRACTS §83.3、§106、§128）；现行架构见 §2–§10。之后的变化：手写的 chat → responses 已删除（#26 P3b），WebSocket 客户端可经 HTTP 逐轮转换（#26 B1，§3.5），计数端点可互转（#26 B3，§8）。
+> 本节是第 3 期开工时（2026-11-09）的历史基线快照，仅供理解演进背景，其中提到的 `volcengine`、`custom`、`SamePlatformConversions`、`protocol-codec` 等均已删除（CONTRACTS §83.3、§106、§128）；现行架构见 §2–§10。之后的变化：手写的 chat → responses 已删除（#26 P3b），WebSocket 客户端可经 HTTP 逐轮转换（#26 B1，§3.5），计数端点可互转（#26 B3，§8）。
 
 ### 1.1 代码
 
@@ -985,7 +985,7 @@ testdata/ir/<upstream protocol>/<case>.{json,sse}.txt   reader 输出的 IR 快�
 
 ## 11. 施工分工（已完成归档）
 
-第 3 期并行开发期（T1–T4）的任务拆分已全部合入并由 §4 的双侧 IR 架构取代；`next/protocol-codec` 在 `next/` 内已无模块引用，仅因根目录冻结旧版 `backend/` 的 `replace` 依赖而保留（见文首定案）。
+第 3 期并行开发期（T1–T4）的任务拆分已全部合入并由 §4 的双侧 IR 架构取代；`next/protocol-codec` 已随旧版 `backend/` 一起删除（§0 末尾）。
 
 ## 12. 风险
 
