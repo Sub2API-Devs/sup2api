@@ -174,7 +174,7 @@ Please read the following carefully before using this project:
 
 Sub2API is an AI API gateway platform designed to distribute and manage API quotas from AI product subscriptions. Users can access upstream AI services through platform-generated API Keys, while the platform handles authentication, billing, load balancing, and request forwarding.
 
-The current version lives in `next/`, `sdk/` and `runtime-contract/`. The previous version (`backend/` and `frontend/` at the repository root) has been removed from the tree and stays in the Git history; `git show 03008d08d:README.md` prints its README.
+The current version lives in `next/`, `sdk/` and `runtime-contract/`. The previous version (`backend/` and `frontend/` at the repository root) has been removed from the tree and stays in the Git history; `git show 2855866f2:README.md` prints its README.
 
 ## Features
 
